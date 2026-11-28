@@ -23,6 +23,13 @@ public class SharpDemo : ModuleRules
 		if (Target.bBuildEditor)
 		{
 			PrivateDependencyModuleNames.AddRange(new string[] { "UnrealEd", "LevelEditor" });
+
+			// Native directory picker for choosing the PAL3/PAL3A data folder in the editor.
+			if (Target.Platform == UnrealTargetPlatform.Mac || Target.Platform == UnrealTargetPlatform.Win64 ||
+				Target.Platform == UnrealTargetPlatform.Linux)
+			{
+				PrivateDependencyModuleNames.Add("DesktopPlatform");
+			}
 		}
 
 		// Desktop UAT writes its standard archive layout. Stage those project

@@ -4,6 +4,14 @@
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/Paths.h"
 
+#if PLATFORM_DESKTOP && WITH_EDITOR
+#include "DesktopPlatformModule.h"
+#include "Framework/Application/SlateApplication.h"
+#include "GenericPlatform/GenericWindow.h"
+#include "IDesktopPlatform.h"
+#include "Widgets/SWindow.h"
+#endif
+
 #if PLATFORM_ANDROID
 #include "Android/AndroidApplication.h"
 #include "Android/AndroidJNI.h"
@@ -61,3 +69,39 @@ void UProjectStorageLibrary::RequestPal3FolderSelection(const FString&) {}
 void UProjectStorageLibrary::RequestFolderSelection(const FString&, const FString&) {}
 EPal3FolderSelectionResult UProjectStorageLibrary::ConsumePal3FolderSelectionResult() { return EPal3FolderSelectionResult::None; }
 #endif
+
+bool UProjectStorageLibrary::SupportsDesktopFolderSelection()
+{
+#if PLATFORM_DESKTOP && WITH_EDITOR
+	return FDesktopPlatformModule::Get() != nullptr;
+#else
+	return false;
+#endif
+}
+
+FString UProjectStorageLibrary::SelectDesktopFolder(const FString& Title, const FString& DefaultPath)
+{
+#if PLATFORM_DESKTOP && WITH_EDITOR
+	if (IDesktopPlatform* DesktopPlatform = FDesktopPlatformModule::Get())
+	{
+		const void* ParentWindowHandle = nullptr;
+		if (FSlateApplication::IsInitialized())
+		{
+			if (TSharedPtr<SWindow> ActiveWindow = FSlateApplication::Get().GetActiveTopLevelWindow())
+			{
+				if (TSharedPtr<FGenericWindow> NativeWindow = ActiveWindow->GetNativeWindow())
+				{
+					ParentWindowHandle = NativeWindow->GetOSWindowHandle();
+				}
+			}
+		}
+
+		FString SelectedFolder;
+		if (DesktopPlatform->OpenDirectoryDialog(ParentWindowHandle, Title, DefaultPath, SelectedFolder))
+		{
+			return SelectedFolder;
+		}
+	}
+#endif
+	return FString();
+}

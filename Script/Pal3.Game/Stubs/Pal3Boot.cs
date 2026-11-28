@@ -255,9 +255,50 @@ namespace Pal3.Game
 
         private static bool _fullBootStarted;
         private static IGameEntity? _resourceInitializer;
+        private static string? _sessionDataPath;
         public static string? BootError { get; private set; }
         public static bool StoragePermissionRequired { get; private set; }
         public static bool CanSelectPal3Folder { get; private set; }
+        /// <summary>True when the desktop editor can browse for the data folder.</summary>
+        public static bool CanBrowseForDataFolder { get; private set; }
+
+        private static string DesktopDataPathFile => System.IO.Path.Combine(
+            Application.persistentDataPath, $"Pal3DataPath-{GameDataFolderName}.txt");
+
+        private static string? ReadPersistedDesktopDataPath()
+        {
+            try
+            {
+                string path = System.IO.File.ReadAllText(DesktopDataPathFile).Trim();
+                return path.Length > 0 && System.IO.Directory.Exists(path) ? path : null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        public static void SetDesktopDataPath(string folder)
+        {
+            _sessionDataPath = folder;
+            try
+            {
+                System.IO.File.WriteAllText(DesktopDataPathFile, folder);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[Pal3Boot] Failed to persist game data folder path: {ex.Message}");
+            }
+        }
+
+        /// <summary>Checks the marker files the CPK initializer needs for this variant.</summary>
+        public static bool HasRequiredGameData(string folder)
+        {
+            if (string.IsNullOrWhiteSpace(folder)) return false;
+            if (!System.IO.File.Exists(System.IO.Path.Combine(folder, RequiredDataFile))) return false;
+            return string.Equals(RequiredDataFile, FileConstants.BaseDataCpkFileRelativePath, StringComparison.Ordinal) ||
+                   System.IO.File.Exists(System.IO.Path.Combine(folder, FileConstants.BaseDataCpkFileRelativePath));
+        }
 
         /// <summary>
         /// Boots the real game: GameResourceInitializer mounts the CPK file system
@@ -316,10 +357,22 @@ namespace Pal3.Game
         {
             if (_fullBootStarted) return;
 
-            string dataPath = Environment.GetEnvironmentVariable(GameDataFolderName + "_DATA_PATH");
+            // Precedence: folder picked this session > env var > persisted pick > platform default.
+            string dataPath = _sessionDataPath ??
+                Environment.GetEnvironmentVariable(GameDataFolderName + "_DATA_PATH") ?? string.Empty;
             string platform = UnrealSharp.Engine.UGameplayStatics.PlatformName;
             bool isAndroid = platform == "Android";
+            bool isDesktop = platform is "Mac" or "Windows" or "Linux";
             CanSelectPal3Folder = platform == "IOS" && string.IsNullOrWhiteSpace(dataPath);
+            CanBrowseForDataFolder = isDesktop &&
+                UnrealSharp.SharpDemo.UProjectStorageLibrary.SupportsDesktopFolderSelection();
+
+            if (string.IsNullOrWhiteSpace(dataPath) && isDesktop)
+            {
+                string? persisted = ReadPersistedDesktopDataPath();
+                if (!string.IsNullOrWhiteSpace(persisted)) dataPath = persisted;
+            }
+
             if (string.IsNullOrWhiteSpace(dataPath))
             {
                 dataPath = platform switch
@@ -351,6 +404,12 @@ namespace Pal3.Game
                  !System.IO.File.Exists(System.IO.Path.Combine(dataPath, RequiredDataFile))))
             {
                 BootError = $"请选择包含原版 {GameDataFolderName} 数据（{RequiredDataFile}）的文件夹，或将数据放到 Documents/{GameDataFolderName} 后重试。";
+                return;
+            }
+
+            if (CanBrowseForDataFolder && !HasRequiredGameData(dataPath))
+            {
+                BootError = $"请选择包含原版 {GameDataFolderName} 数据（{RequiredDataFile}）的文件夹，或将其放到 {dataPath} 后重试。";
                 return;
             }
 

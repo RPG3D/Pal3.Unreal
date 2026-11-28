@@ -44,8 +44,10 @@ internal sealed class Pal3BootRecovery : IDisposable
         {
             _shownError = error;
             _widget.SetElementText("boot_error", error);
-            _widget.SetElementVisible("boot_permission", Pal3Boot.StoragePermissionRequired || Pal3Boot.CanSelectPal3Folder);
-            if (Pal3Boot.CanSelectPal3Folder) _widget.SetElementText("boot_permission", $"选择 {Pal3Boot.DataFolderDisplayName} 文件夹");
+            _widget.SetElementVisible("boot_permission",
+                Pal3Boot.StoragePermissionRequired || Pal3Boot.CanSelectPal3Folder || Pal3Boot.CanBrowseForDataFolder);
+            if (Pal3Boot.CanSelectPal3Folder || Pal3Boot.CanBrowseForDataFolder)
+                _widget.SetElementText("boot_permission", $"选择 {Pal3Boot.DataFolderDisplayName} 文件夹");
             UpdateVariantButton();
         }
 
@@ -71,6 +73,9 @@ internal sealed class Pal3BootRecovery : IDisposable
             case "boot_permission" when Pal3Boot.CanSelectPal3Folder:
                 UProjectStorageLibrary.RequestFolderSelection(Pal3Boot.DataFolderStorageKey, Pal3Boot.RequiredDataFile);
                 break;
+            case "boot_permission" when Pal3Boot.CanBrowseForDataFolder:
+                BrowseForDesktopDataFolder();
+                break;
             case "boot_permission":
                 if (!UProjectStorageLibrary.RequestSharedStorageAccess())
                     _widget.SetElementText("boot_error", "无法打开授权设置。请在系统设置里授权后重试。");
@@ -84,6 +89,31 @@ internal sealed class Pal3BootRecovery : IDisposable
                 break;
         }
         return true;
+    }
+
+    /// <summary>
+    /// Desktop editor/standalone: open the native directory picker, validate the
+    /// selection, persist it for later launches and retry the boot.
+    /// </summary>
+    private void BrowseForDesktopDataFolder()
+    {
+        if (_widget == null) return;
+
+        string title = $"请选择包含原版 {Pal3Boot.DataFolderDisplayName} 数据的文件夹";
+        string initialPath = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string selected = UProjectStorageLibrary.SelectDesktopFolder(title, initialPath);
+        if (string.IsNullOrEmpty(selected)) return; // cancelled
+
+        if (!Pal3Boot.HasRequiredGameData(selected))
+        {
+            _widget.SetElementText("boot_error",
+                $"所选文件夹缺少 {Pal3Boot.RequiredDataFile}。请选择包含原版 {Pal3Boot.DataFolderDisplayName} 数据的文件夹。");
+            return;
+        }
+
+        Pal3Boot.SetDesktopDataPath(selected);
+        _shownError = null;
+        Pal3Boot.RunFullBoot();
     }
 
     /// <summary>
