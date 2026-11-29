@@ -162,6 +162,13 @@ public partial class AGameHostDriver : AActor
     public override void Tick(float deltaTime)
     {
         base.Tick(deltaTime);
+        if (_session?.ReturnToLauncherRequested == true)
+        {
+            StopSession();
+            ShowLauncher();
+            return;
+        }
+
         if (_launcher == null || _catalog == null) return;
         if (!_launcher.ConsumeClickedButton(out var id)) return;
         try
@@ -184,8 +191,8 @@ public partial class AGameHostDriver : AActor
         }
         else if (action == "host_start")
         {
-            StartSelected();
             CloseLauncher();
+            StartSelected();
         }
         else throw new ArgumentException("Unknown game-list action: " + action);
     }
@@ -226,8 +233,8 @@ public partial class AGameHostDriver : AActor
                                 selected = game.Id == _catalog.SelectedGame, bounds = Bounds(GameLauncherLayout.GameButtonPrefix + game.Id) }),
                             nextButton = Bounds("host_next") } });
                     case "host-start":
-                        StartSelected();
                         CloseLauncher();
+                        StartSelected();
                         break;
                     default: throw new ArgumentException("Unknown host command: " + command);
                 }
@@ -246,7 +253,8 @@ public partial class AGameHostDriver : AActor
 
     private void CloseLauncher()
     {
-        if (_launcher != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_launcher);
+        if (_launcher == null) return;
+        URuntimeJsonWidgetLibrary.RemoveJsonWidget(_launcher);
         _launcher = null;
         var pc = UGameplayStatics.GetPlayerController(0);
         if (pc != null) WidgetLibrary.SetInputMode_GameOnly(pc, flushInput: true);
@@ -254,11 +262,17 @@ public partial class AGameHostDriver : AActor
 
     public override void EndPlay(EEndPlayReason endPlayReason)
     {
-        _session?.Dispose();
-        _session = null;
-        _runningGame = null;
+        StopSession();
         if (_launcher != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_launcher);
         _launcher = null;
         base.EndPlay(endPlayReason);
+    }
+
+    private void StopSession()
+    {
+        IGameSession? session = _session;
+        _session = null;
+        _runningGame = null;
+        session?.Dispose();
     }
 }

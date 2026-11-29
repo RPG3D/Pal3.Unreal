@@ -1,0 +1,63 @@
+using Pal4.Core.Game;
+using UnrealSharp.Log;
+using UnrealSharp.SharpDemo;
+
+namespace ManagedSharpDemo;
+
+internal sealed class Pal4MusicPlayback(string dataRoot) : IDisposable
+{
+    private const float MusicVolume = 0.4f;
+    private Task<byte[]>? _pending;
+    private string? _track;
+    private int _revision;
+    private int _handle;
+    private bool _muted;
+
+    public void Tick(string? track, int revision, bool muted)
+    {
+        if (_track != track || _revision != revision)
+        {
+            Stop();
+            _track = track;
+            _revision = revision;
+            if (track != null) _pending = Task.Run(() => Pal4MusicLibrary.ReadTrack(dataRoot, track));
+        }
+
+        if (_handle != 0 && _muted != muted)
+        {
+            UPal3AudioHelper.SetAudioVolume(_handle, muted ? 0f : MusicVolume);
+        }
+        _muted = muted;
+
+        if (_pending is not { IsCompleted: true } pending) return;
+        _pending = null;
+        try
+        {
+            byte[] music = pending.GetAwaiter().GetResult();
+            _handle = UPal3AudioHelper.PlayAudio(music, APal4Driver.MpegAudioType, muted ? 0f : MusicVolume, -1);
+            if (_handle != 0) UnrealLogger.Log("Pal4", $"[pal4] playing BGM '{track}'");
+            else UnrealLogger.LogWarning("Pal4", $"[pal4] audio could not start for BGM '{track}'");
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+        {
+            UnrealLogger.LogWarning("Pal4", $"[pal4] cannot read BGM '{track}': {error.Message}");
+        }
+    }
+
+    public void Stop()
+    {
+        if (_handle != 0) UPal3AudioHelper.StopAudio(_handle);
+        _handle = 0;
+        if (_pending is { } pending)
+        {
+            // A superseded read has no playback consumer, but its failure must still be observed.
+            _ = pending.ContinueWith(task => _ = task.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            _pending = null;
+        }
+        _track = null;
+        _revision = 0;
+    }
+
+    public void Dispose() => Stop();
+}

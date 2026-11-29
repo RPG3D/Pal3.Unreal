@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Pal4.Core</AssemblyName>
+    <RootNamespace>Pal4.Core</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Shared managed LZO1X decompressor already used by the PAL3 CPK reader.
+         PAL4 CPK entries are LZO-compressed with the same variant. -->
+    <Compile Include="../Pal3.Core/DataReader/Cpk/Lzo/MiniLzo.cs" Link="Archive/MiniLzo.cs" />
+  </ItemGroup>
+</Project>

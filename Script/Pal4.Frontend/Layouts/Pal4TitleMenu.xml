@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GUILayout>
+  <Window Type="DefaultWindow" Name="title_root">
+    <Window Type="DefaultWindow" Name="title_backdrop" />
+    <Window Type="DefaultWindow" Name="title_panel">
+      <Property Name="UnifiedAreaRect" Value="{{0.5,-500},{0.5,-246},{0.5,500},{0.5,246}}" />
+      <Window Type="DefaultWindow" Name="title_art_backdrop">
+        <Property Name="UnifiedSize" Value="{{0,568},{1,0}}" />
+      </Window>
+      <Window Type="StaticImage" Name="title_art">
+        <Property Name="UnifiedSize" Value="{{0,568},{1,0}}" />
+      </Window>
+      <Window Type="StaticText" Name="title_heading">
+        <Property Name="UnifiedAreaRect" Value="{{0,611},{0,52},{0,962},{0,116}}" />
+        <Property Name="Text" Value="仙剑奇侠传四" />
+      </Window>
+      <Window Type="DefaultWindow" Name="title_rule">
+        <Property Name="UnifiedAreaRect" Value="{{0,612},{0,133},{0,664},{0,135}}" />
+      </Window>
+      <Window Type="PushButton" Name="title_new">
+        <Property Name="UnifiedAreaRect" Value="{{0,611},{0,169},{0,955},{0,227}}" />
+        <Property Name="Text" Value="开始新游戏" />
+      </Window>
+      <Window Type="DefaultWindow" Name="title_load_panel">
+        <Property Name="UnifiedAreaRect" Value="{{0,611},{0,237},{0,955},{0,291}}" />
+        <Window Type="StaticText" Name="title_load">
+          <Property Name="UnifiedAreaRect" Value="{{0,0},{0,9},{1,0},{1,0}}" />
+          <Property Name="Text" Value="读取存档（未开放）" />
+        </Window>
+      </Window>
+      <Window Type="PushButton" Name="title_return">
+        <Property Name="UnifiedAreaRect" Value="{{0,611},{0,301},{0,955},{0,355}}" />
+        <Property Name="Text" Value="返回游戏列表" />
+      </Window>
+      <Window Type="StaticText" Name="title_error">
+        <Property Name="UnifiedAreaRect" Value="{{0,611},{0,378},{0,955},{0,468}}" />
+      </Window>
+    </Window>
+  </Window>
+</GUILayout>

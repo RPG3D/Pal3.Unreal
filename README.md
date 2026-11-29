@@ -6,6 +6,8 @@
 
 SharpDemo 是 **UnrealSharp 移动平台移植项目**的配套工程，用来验证 UnrealSharp 在 Android、iOS 等移动平台上的运行。项目将 Pal3.Unity 移植到 UE5，通过实际游戏流程验证运行时宿主、C# 与 UE 的绑定、托管程序集的发布与打包，以及调试和诊断。工程也用于验证移动端 CoreCLR 适配。 [UnrealSharp 上游仓库](https://github.com/UnrealSharp/UnrealSharp)
 
+`pal4` 开发分支也支持仙剑四的 Win64 序章验证。[PAL4 开发入口](Docs/PAL4/README.md)
+
 [![SharpDemo 在 Android 平板上运行《仙剑奇侠传三》的剧情对白画面，点击查看原图](Docs/images/pal3-android-preview.png)](Docs/images/pal3-android.png)
 
 ## 为什么选择 UnrealSharp
@@ -71,9 +73,8 @@ $env:PAL3A_DATA_PATH = 'E:\Program Files (x86)\Steam\steamapps\common\PAL3A'
 & "$ue\Build\BatchFiles\Build.bat" SharpDemoEditor Win64 Development "-Project=$project" -WaitMutex
 if ($LASTEXITCODE -ne 0) { throw 'SharpDemoEditor build failed' }
 
-$scriptDir = Join-Path $projectDir 'Plugins\UnrealSharp\Build\Scripts'
 $managedDir = Join-Path $projectDir 'Binaries\Managed\net10.0'
-& "$ue\Build\BatchFiles\RunUAT.bat" BuildUserSolution "-ScriptDir=$scriptDir" "-Project=$project" "-OutputPath=$managedDir" -TargetConfiguration=Development -WaitForUATMutex
+& "$ue\Build\BatchFiles\RunUAT.bat" BuildUserSolution "-ScriptDir=$projectDir" "-ScriptsForProject=$project" "-Project=$project" "-OutputPath=$managedDir" -TargetConfiguration=Development -WaitForUATMutex
 if ($LASTEXITCODE -ne 0) { throw 'Managed publish failed' }
 
 dotnet run --project tools/ManagedModules/ModulePublisher.csproj -- Editor all --verify
@@ -82,7 +83,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Managed delivery verification failed' }
 & "$ue\Binaries\Win64\UnrealEditor.exe" $project -game -RCWebControlEnable -log
 ```
 
-也可用编辑器打开 `SharpDemo.uproject`，在默认地图 `LV_Pal3` 开始 PIE。`BuildUserSolution` 正常构建并装载两套游戏工程；菜单只选择启动哪个会话。游戏使用不同的程序集名和 UE 类型名，复用源码，不向插件添加集合加载器或热重载锁。C# 热重载沿用 UnrealSharp 原有流程；重复 PIE 会重新创建游戏会话。改原生 `UFUNCTION` 时，先关闭编辑器或测试进程，再重新构建原生模块及生成绑定。详见 [工程组成和验证](Docs/MANAGED_GAME_MODULES.md)。
+也可用编辑器打开 `SharpDemo.uproject`，在默认地图 `LV_Pal3` 开始 PIE。UnrealSharp 按普通 LoadOrder 装载托管程序集，GameHost 菜单负责选择并创建游戏会话。C# 热重载沿用 UnrealSharp 流程，改动在结束 PIE 后应用。改原生 `UFUNCTION` 时，先关闭编辑器或测试进程，再重新构建原生模块及生成绑定。[工程组成和验证](Docs/MANAGED_GAME_MODULES.md)
 
 如果增量构建漏发了 `RuntimeWidgetLayout.dll`，可在 `Script` 目录单独发布对应绑定。
 
@@ -96,9 +97,9 @@ dotnet publish ..\Intermediate\UnrealSharp\UHT\Editor\RuntimeWidgetLayout\Runtim
 
 PAL3 的宿主地图、材质和字体资产放在 `Content/PAL3`，由 `DefaultGame.ini` 的 `DirectoriesToAlwaysCook` 指定 Cook 目录。JSON-UMG 默认字体在同一文件的 `[RuntimeWidgetLayout.Fonts]` 中配置，目前指向方正魏碑。其他机器可将字体文件命名为 `Pal3Weibei.ttf`，在编辑器中导入 `Content/PAL3/Fonts`，并选择同时创建 Font 资产。未导入时使用 UE 默认字体。
 
-默认先显示游戏列表，选中并开始后才加载对应游戏 DLL。传入 `-GameHostAutostart` 可跳过游戏列表；配合 `PAL3_AUTOSTART=1` 或 `-PAL3Autostart` 可进一步跳过 PAL3 标题菜单，直接进入开场并启用自动对白。
+默认先显示游戏列表，选中并点开始后才创建对应会话并读取游戏数据。传入 `-GameHostAutostart` 可跳过游戏列表。PAL3 可配合 `PAL3_AUTOSTART=1` 或 `-PAL3Autostart` 跳过标题菜单，直接进入开场并启用自动对白。
 
-## 玩法与调试入口
+## PAL3 玩法与调试入口
 
 | 操作 | 入口 |
 |---|---|

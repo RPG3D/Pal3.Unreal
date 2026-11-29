@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Text.Json;
+using GameHost.Contracts;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using ManagedModules;
@@ -55,19 +56,61 @@ var shipping=ManagedBuildPlan.Create(root,"Android",new Dictionary<string,string
 Check(shipping.DotNetConfiguration=="Release" && shipping.TargetType=="Game", "normal mobile plan preserves the requested build configuration");
 var simulator=ManagedBuildPlan.Create(root,"IOS",new Dictionary<string,string>{{"architecture","IOSSimulator"}});
 Check(simulator.RuntimeIdentifier=="iossimulator-arm64", "simulator architecture is modeled without starting a simulator");
-string package=Path.Combine(fixture,"Package");Directory.CreateDirectory(package);
-string[] names=ManagedPackage.GameAssemblies.Concat(["GameHost","GameHost.Contracts","ManagedSharpDemo"]).ToArray();
-foreach(string name in names)File.WriteAllBytes(Path.Combine(package,name+".dll"),Compile(name,"namespace ManagedSharpDemo { public class Pal3GameModule {} }"));
-string manifest=Path.Combine(package,"UserCode.LoadOrder.json");
-File.WriteAllText(manifest,JsonSerializer.Serialize(new {Collectible=true,Priority=0,LoadOrder=names}));
-ManagedPackage.Verify(package,true);Check(true,"both game variants use an ordinary startup manifest and normal filenames");
-File.WriteAllText(manifest,JsonSerializer.Serialize(new {Collectible=false,Priority=0,LoadOrder=names}));
-Reject(()=>ManagedPackage.Verify(package,true),"editor package cannot silently disable upstream unload/reload");
-File.WriteAllText(manifest,JsonSerializer.Serialize(new {Collectible=true,Priority=0,LoadOrder=names.Where(n=>n!="Pal3A.Frontend")}));
-Reject(()=>ManagedPackage.Verify(package,true),"missing second game is rejected by project delivery checks");
-File.WriteAllText(manifest,JsonSerializer.Serialize(new {Collectible=true,Priority=0,LoadOrder=names}));
-File.WriteAllBytes(Path.Combine(package,"Pal3.Core.dll"),Compile("Wrong.Identity","public class Entry {}"));
-Reject(()=>ManagedPackage.Verify(package,true),"mismatched physical and CLR assembly names are rejected");
+string catalog = File.ReadAllText(Path.Combine(root, GameCatalogReader.DefaultPath));
+var windowsGames = GameCatalogReader.ReadGames(catalog, "Win64");
+Check(windowsGames.Select(game => game.Id).SequenceEqual(["pal3", "pal3a", "pal4"]), "Win64 catalog exposes all three games");
+Check(GameCatalogReader.ReadGames(catalog, "Windows").Select(game => game.Id)
+    .SequenceEqual(windowsGames.Select(game => game.Id)), "Windows runtime and Win64 publisher use the same catalog");
+foreach (string platform in new[] { "Android", "IOS", "Mac" })
+{
+    Check(GameCatalogReader.ReadGames(catalog, platform).Select(game => game.Id).SequenceEqual(["pal3", "pal3a"]),
+        platform + " catalog exposes PAL3 and PAL3A");
+}
+
+void WriteManifest(string directory, bool collectible, IEnumerable<string> names) =>
+    File.WriteAllText(Path.Combine(directory, "UserCode.LoadOrder.json"),
+        JsonSerializer.Serialize(new { Collectible = collectible, Priority = 0, LoadOrder = names }));
+
+(string Directory, string[] Names) CreatePackage(string name, IReadOnlyList<GameDescriptor> games, bool editor)
+{
+    string directory = Path.Combine(fixture, name);
+    Directory.CreateDirectory(directory);
+    var entryTypes = games.ToDictionary(game => game.EntryAssembly, game => game.EntryType);
+    string[] names = games.SelectMany(game => game.StartupAssemblies)
+        .Concat(["GameHost.Contracts", "GameHost", "ManagedSharpDemo"]).Concat(entryTypes.Keys).ToArray();
+    foreach (string assembly in names)
+    {
+        string declarations = "public class Entry {}";
+        if (entryTypes.TryGetValue(assembly, out string? entryType))
+        {
+            int separator = entryType.LastIndexOf('.');
+            declarations = $"namespace {entryType[..separator]}; public class {entryType[(separator + 1)..]} {{}}";
+        }
+        File.WriteAllBytes(Path.Combine(directory, assembly + ".dll"), Compile(assembly, declarations));
+    }
+    WriteManifest(directory, editor, names);
+    return (directory, names);
+}
+
+var androidGames = GameCatalogReader.ReadGames(catalog, shipping.Platform);
+var (mobilePackage, _) = CreatePackage("MobilePackage", androidGames, editor: false);
+ManagedPackage.Verify(mobilePackage, false, androidGames);
+ManagedPackage.Verify(mobilePackage, false, GameCatalogReader.ReadGames(catalog, simulator.Platform));
+Check(!File.Exists(Path.Combine(mobilePackage, "Pal4.Frontend.dll")), "Android and iOS verify a package with only the two supported games");
+
+var (package, names) = CreatePackage("EditorPackage", windowsGames, editor: true);
+ManagedPackage.Verify(package, true, windowsGames);
+Check(true, "Win64 editor verifies all three games in the ordinary startup manifest");
+WriteManifest(package, false, names);
+Reject(() => ManagedPackage.Verify(package, true, windowsGames), "editor package cannot silently disable upstream unload/reload");
+foreach (string omitted in new[] { "Pal3A.Frontend", "Pal4.Frontend", "Pal4.Core" })
+{
+    WriteManifest(package, true, names.Where(name => name != omitted));
+    Reject(() => ManagedPackage.Verify(package, true, windowsGames), omitted + " on disk still requires a startup manifest entry");
+}
+WriteManifest(package, true, names);
+File.WriteAllBytes(Path.Combine(package, "Pal3.Core.dll"), Compile("Wrong.Identity", "public class Entry {}"));
+Reject(() => ManagedPackage.Verify(package, true, windowsGames), "mismatched physical and CLR assembly names are rejected");
 ManagedPackage.ValidateVerificationOptions(new Dictionary<string,string> { ["verify"]="true" });
 Check(true,"layout verification accepts its supported parameter set");
 foreach (string option in new[] { "configuration", "architecture", "target-type", "framework", "backend", "publish-host", "plan" })

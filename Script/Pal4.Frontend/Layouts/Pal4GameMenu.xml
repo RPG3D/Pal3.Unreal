@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GUILayout>
+  <Window Type="DefaultWindow" Name="pal4_menu_root">
+    <Window Type="DefaultWindow" Name="pal4_menu_backdrop" />
+    <Window Type="DefaultWindow" Name="pal4_menu_panel">
+      <Property Name="UnifiedAreaRect" Value="{{0.5,-244},{0.5,-126},{0.5,244},{0.5,126}}" />
+      <Window Type="StaticText" Name="pal4_menu_heading">
+        <Property Name="UnifiedAreaRect" Value="{{0,30},{0,22},{1,-30},{0,72}}" />
+        <Property Name="Text" Value="游戏菜单" />
+      </Window>
+      <Window Type="PushButton" Name="pal4_menu_auto">
+        <Property Name="UnifiedAreaRect" Value="{{0,34},{0,86},{1,-34},{0,142}}" />
+        <Property Name="Text" Value="自动对话 · 开" />
+      </Window>
+      <Window Type="PushButton" Name="pal4_menu_resume">
+        <Property Name="UnifiedAreaRect" Value="{{0,34},{0,160},{1,-34},{0,216}}" />
+        <Property Name="Text" Value="返回游戏" />
+      </Window>
+    </Window>
+  </Window>
+</GUILayout>

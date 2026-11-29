@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../Script/GameHost.Contracts/GameHost.Contracts.csproj" />
     <Compile Remove="Tests/**/*.cs" />
   </ItemGroup>
 </Project>

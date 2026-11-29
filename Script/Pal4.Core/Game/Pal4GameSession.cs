@@ -1,0 +1,1289 @@
+namespace Pal4.Core.Game
+{
+    using System;
+    using System.Collections.Generic;
+    using System.Numerics;
+    using Pal4.Core.AngelScript;
+    using Pal4.Core.Formats;
+
+    public sealed record Pal4PlayerAction(string Animation, int RepeatCount);
+
+    public readonly record struct Pal4CharacterPose(
+        Vector3 Position, float Angle, bool Visible, bool Moving, bool Running, Pal4PlayerAction? Action);
+
+    /// <summary>PAL4 script host and session state shared by the CLI and UE driver.</summary>
+    public sealed class Pal4GameSession
+    {
+        private readonly Pal4ScriptLibrary _library;
+        private readonly PlayerState _leader = new PlayerState();
+        private readonly Dictionary<int, PlayerState> _otherPlayers = new Dictionary<int, PlayerState>();
+        private readonly AsGlobalContext _context = new AsGlobalContext();
+        private readonly AsVm _vm;
+        private readonly AsVm _periodicVm;
+        private readonly float _dialogSeconds;
+        private float _dialogRemaining;
+        private string? _nextDialogPortrait;
+        private bool _nextDialogPortraitLeft;
+        private bool _selectSceneMusic;
+        private bool _scriptMusicActive;
+        private (AsModule Module, int Index, float Period)? _periodicScript;
+        private float _periodicElapsed;
+
+        private readonly Dictionary<string, bool> _objectVisible =
+            new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, bool> _objectResearch = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<int, int> _inventory = new();
+        private readonly Dictionary<string, PlayerState> _npcs =
+            new Dictionary<string, PlayerState>(StringComparer.OrdinalIgnoreCase);
+        private IReadOnlyDictionary<string, Pal4CameraShot>? _cameraShots;
+        private string? _cameraName;
+        private CameraMotion? _cameraMotion;
+
+        private readonly List<string> _transitions = new List<string>();
+
+        public Pal4GameSession(Pal4ScriptLibrary library, float dialogSeconds = 2f / 60f)
+        {
+            _library = library;
+            _dialogSeconds = dialogSeconds;
+            _vm = new AsVm(_context)
+            {
+                Log = message => Log?.Invoke(message),
+            };
+            _periodicVm = new AsVm(_context)
+            {
+                Log = message => Log?.Invoke(message),
+            };
+            InstallHostFunctions();
+        }
+
+        public event Action<string>? Log;
+
+        public Pal4SceneData? SceneData { get; set; }
+
+        public IReadOnlyList<string> Transitions => _transitions;
+
+        public AsVm Vm => _vm;
+
+        public int FaultCount => _vm.FaultCount + _periodicVm.FaultCount;
+        public int AbortCount => _vm.AbortCount + _periodicVm.AbortCount;
+        public int StubbedHostCalls => _vm.StubbedHostCalls + _periodicVm.StubbedHostCalls;
+
+        public string? Scene { get; private set; }
+
+        public string? Block { get; private set; }
+
+        public string? DataBlock { get; private set; }
+
+        public Pal4ScenePopulation Population { get; private set; } = Pal4ScenePopulation.Empty;
+
+        public Vector3 PlayerPosition => _leader.Position;
+
+        public bool IsPlayerMoving => _leader.Move.HasValue;
+
+        public bool IsPlayerRunning => _leader.Move is { Speed: RunSpeed };
+
+        public Pal4PlayerAction? PlayerAction => _leader.Action;
+
+        public bool PlayerVisible => _leader.Visible;
+
+        public float PlayerAngle => _leader.Angle;
+
+        public bool IsPlayerLocked { get; private set; }
+
+        public bool CanWalk => !IsPlayerLocked && !_vm.IsRunning && !IsPlayerMoving && PendingMovie == null && _cameraMotion == null;
+
+        public Pal4CameraPose? ScriptCameraPose { get; private set; }
+        public Pal4CameraPose? FollowCameraPose { private get; set; }
+        public string? ScriptCameraShot { get; private set; }
+        public bool IsCameraMoving => _cameraMotion != null;
+        public int CameraMode { get; private set; }
+
+        public bool WaitForMoviePlayback { get; init; }
+
+        public string? PendingMovie { get; private set; }
+
+        public string? CurrentMusic { get; private set; }
+
+        public int MusicRevision { get; private set; }
+
+        public string? LastDialogText { get; private set; }
+
+        public string? LastDialogVoice { get; private set; }
+
+        public string? LastDialogPortrait { get; private set; }
+        public bool LastDialogPortraitLeft { get; private set; }
+
+        public bool IsDialogVoicePlaying { get; set; }
+
+        public bool AutoDialogueEnabled { get; set; } = true;
+
+        public bool IsDialogVisible { get; private set; }
+
+        public int DialogCount { get; private set; }
+
+        public int Ticks { get; private set; }
+
+        public bool TraceHostCalls
+        {
+            get => _vm.TraceHostCalls;
+            set => _vm.TraceHostCalls = _periodicVm.TraceHostCalls = value;
+        }
+
+        public bool TraceInstructions
+        {
+            get => _vm.TraceInstructions;
+            set => _vm.TraceInstructions = _periodicVm.TraceInstructions = value;
+        }
+
+        public bool StartNewGame()
+        {
+            if (Scene != null || _vm.IsRunning || !StartFunction("script", "NewGame", setScene: false))
+            {
+                return false;
+            }
+
+            IsPlayerLocked = true;
+            return true;
+        }
+
+        public bool StartScene(string scene, string block)
+        {
+            AsModule? module = _library.GetModule(scene);
+            if (module == null)
+            {
+                Log?.Invoke($"[game] module '{scene}' not found");
+                return false;
+            }
+
+            int index = FindSceneEntry(module, scene, block, block);
+            if (index < 0)
+            {
+                Log?.Invoke($"[game] entry '{scene}_{block}_init' not found");
+                return false;
+            }
+
+            if (!EnterBlock(scene, block, block))
+            {
+                return false;
+            }
+            IsPlayerLocked = false;
+            CompleteMovie();
+            _vm.Reset();
+            _vm.SetFunction(module, index);
+            Log?.Invoke($"[game] enter {module.Functions[index].Name} ({scene}/{block})");
+            return true;
+        }
+
+        /// <summary>
+        /// Fires an EVF trigger of the current block by calling its script
+        /// function (the equivalent of the player walking into the volume).
+        /// </summary>
+        public bool FireTrigger(string triggerName)
+        {
+            if (SceneData == null || Scene == null || Block == null)
+            {
+                Log?.Invoke($"[game] cannot fire '{triggerName}': no scene data/active scene");
+                return false;
+            }
+
+            if (_vm.IsRunning || PendingMovie != null)
+            {
+                Log?.Invoke($"[game] cannot fire '{triggerName}': a script is running");
+                return false;
+            }
+
+            string triggerBlock = GetTriggerBlock(SceneData, Scene, Block);
+            EvfEvent? trigger = SceneData.FindTrigger(Scene, triggerBlock, triggerName);
+            if (trigger == null)
+            {
+                Log?.Invoke($"[game] trigger '{triggerName}' not found in {Scene}/{Block}");
+                return false;
+            }
+
+            return StartTrigger(trigger);
+        }
+
+        /// <summary>Moves the unlocked leader in PAL4's XZ plane and checks the travelled segment for events.</summary>
+        public bool TryWalkPlayer(Vector2 delta)
+        {
+            if (!CanWalk ||
+                !float.IsFinite(delta.X) || !float.IsFinite(delta.Y) || delta == Vector2.Zero ||
+                SceneData is not { } data || Scene is not { } scene || Block is not { } block)
+            {
+                return false;
+            }
+
+            Vector3 from = PlayerPosition;
+            Pal4BlockCollision? collision = data.GetCollision(scene, block);
+            if (collision == null || !collision.TryWalk(from, delta, out Vector3 to))
+            {
+                return false;
+            }
+
+            _leader.Position = to;
+            _leader.Angle = MathF.Atan2(delta.X, delta.Y) * (180f / MathF.PI);
+            IReadOnlyList<EvfEvent>? triggers = data.GetTriggers(scene, GetTriggerBlock(data, scene, block));
+            var probeHeight = Vector3.UnitY * 10f;
+            if (triggers != null &&
+                Pal4BlockCollision.FindCrossedTrigger(triggers, from + probeHeight, to + probeHeight) is { } trigger)
+            {
+                Log?.Invoke($"[game] crossed {trigger.Name} on foot");
+                StartTrigger(trigger);
+            }
+
+            return true;
+        }
+
+        public GobPlacement? GetInteractionTarget()
+        {
+            if (!CanWalk) return null;
+
+            GobPlacement? nearest = null;
+            float nearestDistance = float.PositiveInfinity;
+            foreach (GobPlacement placement in Population.Objects)
+            {
+                if (placement.ExamineFunction.Length == 0 || !float.IsFinite(placement.InteractionDistance) ||
+                    placement.InteractionDistance <= 0 ||
+                    !_objectVisible.GetValueOrDefault(placement.Name, placement.InitiallyVisible) ||
+                    !_objectResearch.GetValueOrDefault(placement.Name, placement.InitiallyResearchable))
+                {
+                    continue;
+                }
+
+                float distance = Vector3.DistanceSquared(PlayerPosition, placement.Position);
+                if (!float.IsFinite(distance) || distance > placement.InteractionDistance * placement.InteractionDistance ||
+                    distance >= nearestDistance)
+                {
+                    continue;
+                }
+                nearest = placement;
+                nearestDistance = distance;
+            }
+            return nearest;
+        }
+
+        public bool TryInteract()
+        {
+            if (Scene == null || GetInteractionTarget() is not { } target || _library.GetModule(Scene) is not { } module ||
+                !_vm.SetFunctionByName(module, target.ExamineFunction))
+            {
+                return false;
+            }
+
+            Log?.Invoke($"[game] interact {target.Name} -> {target.ExamineFunction}");
+            return true;
+        }
+
+        public int GetItemCount(int item) => _inventory.GetValueOrDefault(item);
+
+        private string GetTriggerBlock(Pal4SceneData data, string scene, string block) =>
+            DataBlock is { } subBlock && subBlock != block && data.GetTriggers(scene, subBlock) != null
+                ? subBlock
+                : block;
+
+        private bool StartTrigger(EvfEvent trigger)
+        {
+            string triggerName = trigger.Name;
+            string functionName = trigger.Function.Function;
+            Log?.Invoke($"[game] fire {triggerName} -> {functionName}");
+            if (string.IsNullOrEmpty(functionName))
+            {
+                Log?.Invoke($"[game] fire {triggerName}: no function bound");
+                return true;
+            }
+
+            AsModule? module = _library.GetModule(
+                string.IsNullOrEmpty(trigger.Function.Scene) ? Scene! : trigger.Function.Scene);
+            if (module == null)
+            {
+                Log?.Invoke($"[game] fire {triggerName}: module missing");
+                return false;
+            }
+
+            int index = module.FunctionIndex(functionName);
+            if (index < 0)
+            {
+                Log?.Invoke($"[game] fire {triggerName}: function '{functionName}' missing");
+                return false;
+            }
+
+            _vm.SetFunction(module, index);
+            return true;
+        }
+
+        /// <summary>Runs until no script is active (or the frame budget is spent).</summary>
+        public int RunUntilIdle(int maxFrames, float deltaSeconds = 1f / 60f)
+        {
+            int frames = 0;
+            while (frames < maxFrames && _vm.IsRunning)
+            {
+                Tick(deltaSeconds);
+                frames++;
+            }
+
+            return frames;
+        }
+
+        public bool StartFunction(string scene, string functionName) => StartFunction(scene, functionName, setScene: true);
+
+        private bool StartFunction(string scene, string functionName, bool setScene)
+        {
+            AsModule? module = _library.GetModule(scene);
+            if (module == null)
+            {
+                Log?.Invoke($"[game] module '{scene}' not found");
+                return false;
+            }
+
+            int index = module.FunctionIndex(functionName);
+            if (index < 0)
+            {
+                Log?.Invoke($"[game] function '{functionName}' not found in {scene}");
+                return false;
+            }
+
+            if (setScene) Scene = scene;
+            CompleteMovie();
+            _vm.Reset();
+            _vm.SetFunction(module, index);
+            Log?.Invoke($"[game] enter {module.Functions[index].Name}");
+            return true;
+        }
+
+        public void SetSharedGlobal(int slot, uint value)
+        {
+            if (slot < 0 || slot >= _context.Vars.Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(slot));
+            }
+
+            _context.Vars[slot] = value;
+        }
+
+        public uint GetSharedGlobal(int slot) => _context.Vars[slot];
+
+        public void AdvanceDialog()
+        {
+            _dialogRemaining = 0;
+            IsDialogVoicePlaying = false;
+            IsDialogVisible = false;
+        }
+
+        public void CompleteMovie() => PendingMovie = null;
+
+        public void Tick(float deltaSeconds)
+        {
+            Ticks++;
+            TickCamera(deltaSeconds);
+            if (IsDialogVisible)
+            {
+                _dialogRemaining = Math.Max(0, _dialogRemaining - deltaSeconds);
+                if (AutoDialogueEnabled && _dialogRemaining == 0 && !IsDialogVoicePlaying)
+                {
+                    AdvanceDialog();
+                }
+            }
+            AdvancePlayerMove(_leader, deltaSeconds);
+            foreach (PlayerState player in _otherPlayers.Values)
+            {
+                AdvancePlayerMove(player, deltaSeconds);
+            }
+
+            foreach (PlayerState npc in _npcs.Values)
+            {
+                AdvancePlayerMove(npc, deltaSeconds);
+                if (npc.HideRemaining is float remaining)
+                {
+                    float left = remaining - deltaSeconds;
+                    npc.HideRemaining = left > 0 ? left : null;
+                    if (left <= 0)
+                    {
+                        npc.Visible = false;
+                    }
+                }
+            }
+            _vm.Execute(deltaSeconds);
+            if (_vm.IsRunning)
+            {
+                return;
+            }
+
+            if (CanWalk && ScriptCameraPose != null) ClearActiveCamera();
+
+            if (_selectSceneMusic)
+            {
+                _selectSceneMusic = false;
+                if (Scene != null && _library.GetModule("Music") is { } music &&
+                    _vm.SetFunctionByName(music, $"{Scene}_MUSIC"))
+                {
+                    _vm.Execute(deltaSeconds);
+                    if (_vm.IsRunning) return;
+                }
+            }
+
+            // A repeating task may yield indefinitely until it is cancelled by a story event.
+            // Run it on a separate stack so foreground input and EVF can still start that event.
+            if (!_periodicVm.IsRunning && _periodicScript is { } periodic)
+            {
+                _periodicElapsed += deltaSeconds;
+                if (_periodicElapsed >= periodic.Period)
+                {
+                    _periodicElapsed = 0;
+                    _periodicVm.SetFunction(periodic.Module, periodic.Index);
+                }
+            }
+
+            _periodicVm.Execute(deltaSeconds);
+        }
+
+        public void Run(int frames, float deltaSeconds = 1f / 60f)
+        {
+            for (int i = 0; i < frames && _vm.IsRunning; i++)
+            {
+                Tick(deltaSeconds);
+            }
+        }
+
+        public bool TryGetObjectVisible(string name, out bool visible) =>
+            _objectVisible.TryGetValue(name, out visible);
+
+        public bool TryGetNpcPose(string name, out Pal4CharacterPose pose) =>
+            GetPose(_npcs.GetValueOrDefault(name), out pose);
+
+        public bool TryGetPlayerPose(int id, out Pal4CharacterPose pose) =>
+            GetPose(id is 0 or -1 ? _leader : _otherPlayers.GetValueOrDefault(id), out pose);
+
+        private static bool GetPose(PlayerState? state, out Pal4CharacterPose pose)
+        {
+            pose = state == null ? default : new Pal4CharacterPose(
+                state.Position, state.Angle, state.Visible, state.Move.HasValue,
+                state.Move is { Speed: RunSpeed }, state.Action);
+            return state != null;
+        }
+
+        // ---- host API -----------------------------------------------------
+
+        private void InstallHostFunctions()
+        {
+            Dictionary<string, AsHostFn> implementations =
+                new Dictionary<string, AsHostFn>(StringComparer.Ordinal)
+                {
+                    ["giArenaLoad"] = ArenaLoad,
+                    ["giArenaReady"] = NoOp,
+                    ["giArenaReadyRestore"] = NoOp,
+                    ["giArenaHint"] = NoOp,
+                    ["giWait"] = Wait,
+                    ["giTalk"] = Talk,
+                    ["giTalkWait"] = (vm, name) => WaitForDialog(),
+                    ["giIMMBegin"] = NoOp,
+                    ["giIMMEnd"] = NoOp,
+                    ["giPlayerLock"] = PlayerLock,
+                    ["giPlayerUnLock"] = PlayerUnlock,
+                    ["giPlayerSetPos"] = PlayerSetPos,
+                    ["giPlayerCurrentSetPos"] = PlayerCurrentSetPos,
+                    ["giPlayerSetDir"] = PlayerSetDir,
+                    ["giPlayerSetAng"] = PlayerSetAng,
+                    ["giPlayerCurrentSetAng"] = PlayerCurrentSetAng,
+                    ["giPlayerWalkTo"] = PlayerMoveTo,
+                    ["giPlayerRunTo"] = PlayerMoveTo,
+                    ["giPlayerEndMove"] = PlayerEndMove,
+                    ["giPlayerDoAction"] = PlayerDoAction,
+                    ["giPlayerEndAction"] = PlayerEndAction,
+                    ["giPlayerCurrentSetVisible"] = PlayerCurrentSetVisible,
+                    ["giPlayerSetVisible"] = PlayerSetVisible,
+                    ["giCurrentPlayerFaceToNpc"] = FaceToNpc,
+                    ["giNpcFaceToCurrentPlayer"] = NpcFaceToPlayer,
+                    ["giNpcResetDir"] = NpcResetDir,
+                    ["giNpcSetPos"] = NpcSetPos,
+                    ["giNpcSetDir"] = NpcSetDir,
+                    ["giNpcWalkTo"] = NpcMoveTo,
+                    ["giNpcRunTo"] = NpcMoveTo,
+                    ["giNpcDoAction"] = NpcDoAction,
+                    ["giNpcEndAction"] = NpcEndAction,
+                    ["giNpcBlendOut"] = NpcBlendOut,
+                    ["giSetObjectVisible"] = SetObjectVisible,
+                    ["giGameObjectSetResearch"] = SetObjectResearch,
+                    ["giAddProperty"] = AddProperty,
+                    ["giUnknown"] = UnidentifiedHostCall,
+                    ["giSetNpcVisible"] = SetNpcVisible,
+                    ["giScriptMusicPlay"] = ScriptMusicPlay,
+                    ["giPlayMovie"] = PlayMovie,
+                    ["giScriptMusicStop"] = ScriptMusicStop,
+                    ["giArenaMusicStop"] = ScriptMusicStop,
+                    ["giBGMConfigIsInArea"] = MusicIsInArea,
+                    ["giBGMConfigSetMusic"] = SetSceneMusic,
+                    ["gi2DSoundPlay"] = SoundPlay,
+                    ["giSetPortrait"] = SetPortrait,
+                    ["giFlashInBlack"] = NoOp,
+                    ["giFlashOutBlack"] = NoOp,
+                    ["giFlashInWhite"] = NoOp,
+                    ["giFlashOutWhite"] = NoOp,
+                    ["giCameraPrepare"] = CameraPrepare,
+                    ["giCameraRunSingle"] = CameraRunSingle,
+                    ["giCameraWait"] = (vm, name) => WaitForCamera(),
+                    ["giCameraSeekToPlayer"] = (vm, name) => { ClearActiveCamera(); return AsHostResult.Completed; },
+                    ["giCameraAutoSeek"] = CameraAutoSeek,
+                    ["giCameraSetMode"] = CameraSetMode,
+                    ["giSetTempGameState"] = SetTempGameState,
+                    ["giCheckMagicMastered"] = SkipMagicTutorial,
+                    ["giTimeScript"] = TimeScript,
+                    ["giTimeScriptTerminate"] = TimeScriptTerminate,
+                };
+
+            foreach (AsHostEntry entry in _context.Functions)
+            {
+                if (implementations.TryGetValue(entry.Name, out AsHostFn? implementation))
+                {
+                    entry.Impl = implementation;
+                }
+            }
+        }
+
+        private static AsHostResult NoOp(AsVm vm, string name)
+        {
+            vm.PopArguments(FindEntry(vm, name).Parameters, name);
+            return AsHostResult.Completed;
+        }
+
+        private static AsHostEntry FindEntry(AsVm vm, string name)
+        {
+            foreach (AsHostEntry entry in vm.Context.Functions)
+            {
+                if (string.Equals(entry.Name, name, StringComparison.Ordinal))
+                {
+                    return entry;
+                }
+            }
+
+            throw new InvalidOperationException($"host entry '{name}' not found");
+        }
+
+        private static string ResolveString(AsVm vm, uint word)
+        {
+            // Script string arguments arrive as object handles: either a
+            // heap index or the address of a stack slot holding one.
+            int? index = vm.ResolveObjectIndex(word);
+            if (index == null)
+            {
+                vm.Log?.Invoke($"[as] unresolved string handle {word:x}");
+                return string.Empty;
+            }
+
+            return vm.GetObject(index.Value) ?? string.Empty;
+        }
+
+        private AsHostResult PlayMovie(AsVm vm, string name)
+        {
+            string movie = ResolveString(vm, vm.PopU32());
+            Log?.Invoke($"[game] play movie '{movie}'");
+            if (!WaitForMoviePlayback || string.IsNullOrEmpty(movie))
+            {
+                return AsHostResult.Completed;
+            }
+
+            PendingMovie = movie;
+            return AsHostResult.Yield((_, _) => PendingMovie != null
+                ? AsContinuationState.Loop : AsContinuationState.Completed);
+        }
+
+        private AsHostResult ArenaLoad(AsVm vm, string name)
+        {
+            string scene = ResolveString(vm, vm.PopU32());
+            string block = ResolveString(vm, vm.PopU32());
+            string data = ResolveString(vm, vm.PopU32());
+            bool showLoading = vm.PopBool();
+            Log?.Invoke(
+                $"[game] giArenaLoad(scene='{scene}', block='{block}', data='{data}', loading={showLoading})");
+
+            AsModule? module = _library.GetModule(scene);
+            string dataBlock = string.IsNullOrEmpty(data) ? block : data;
+            int index = module == null ? -1 : FindSceneEntry(module, scene, block, dataBlock);
+            if (module == null || index < 0)
+            {
+                vm.AbortScript($"giArenaLoad: entry for '{scene}/{block}' (data '{dataBlock}') missing");
+                return AsHostResult.Completed;
+            }
+
+            return AsHostResult.Yield((v, delta) =>
+            {
+                string from = $"{Scene}/{Block}";
+                if (!EnterBlock(scene, block, dataBlock))
+                {
+                    v.AbortScript($"giArenaLoad: invalid placements for '{scene}/{block}'");
+                    return AsContinuationState.Completed;
+                }
+                _transitions.Add($"{from} -> {scene}/{block}");
+                AsVm target = ReferenceEquals(v, _periodicVm) ? _vm : v;
+                target.SetFunction(module, index);
+                Log?.Invoke($"[game] enter {module.Functions[index].Name}");
+                return AsContinuationState.Completed;
+            });
+        }
+
+        private static int FindSceneEntry(AsModule module, string scene, string block, string dataBlock)
+        {
+            int index = module.FunctionIndex($"{scene}_{dataBlock}_init");
+            if (index < 0 && dataBlock != block)
+            {
+                index = module.FunctionIndex($"{scene}_{block}_init");
+            }
+
+            return index >= 0 ? index : module.FunctionIndex($"{scene}_1_init");
+        }
+
+        private bool EnterBlock(string scene, string block, string dataBlock)
+        {
+            Pal4ScenePopulation population;
+            try
+            {
+                population = SceneData?.GetPopulation(scene, block, dataBlock) ?? Pal4ScenePopulation.Empty;
+            }
+            catch (Exception error) when (error is System.IO.IOException or System.IO.InvalidDataException)
+            {
+                Log?.Invoke($"[game] invalid scene placements for {scene}/{dataBlock}: {error.Message}");
+                return false;
+            }
+
+            Scene = scene;
+            Block = block;
+            DataBlock = dataBlock;
+            _scriptMusicActive = false;
+            _selectSceneMusic = true;
+            Population = population;
+            _leader.Move = null;
+            _leader.Action = null;
+            foreach (PlayerState player in _otherPlayers.Values)
+            {
+                player.Move = null;
+                player.Action = null;
+            }
+            ClearPeriodicScript();
+            AdvanceDialog();
+            _objectVisible.Clear();
+            _objectResearch.Clear();
+            _nextDialogPortrait = null;
+            LastDialogPortrait = null;
+            _cameraShots = null;
+            _cameraName = null;
+            FollowCameraPose = null;
+            CameraMode = 0;
+            ClearActiveCamera();
+            _npcs.Clear();
+            foreach (NpcPlacement placement in population.Npcs)
+            {
+                _npcs.TryAdd(placement.Name, new PlayerState
+                {
+                    Position = placement.Position,
+                    Angle = placement.Rotation.Y,
+                    InitialAngle = placement.Rotation.Y,
+                    Visible = placement.InitiallyVisible,
+                });
+            }
+
+            return true;
+        }
+
+        private static AsHostResult Wait(AsVm vm, string name)
+        {
+            double remaining = vm.PopF64();
+            return AsHostResult.Yield((v, delta) =>
+            {
+                remaining -= delta;
+                return remaining <= 0 ? AsContinuationState.Completed : AsContinuationState.Loop;
+            });
+        }
+
+        private AsHostResult Talk(AsVm vm, string name)
+        {
+            string text = ResolveString(vm, vm.PopU32());
+            string voice = ResolveString(vm, vm.PopU32());
+            LastDialogText = text;
+            LastDialogVoice = voice;
+            LastDialogPortrait = _nextDialogPortrait;
+            LastDialogPortraitLeft = _nextDialogPortraitLeft;
+            _nextDialogPortrait = null;
+            DialogCount++;
+            _dialogRemaining = _dialogSeconds;
+            IsDialogVisible = !AutoDialogueEnabled || _dialogRemaining > 0;
+            Log?.Invoke($"[dialog] {text}{(string.IsNullOrEmpty(voice) ? string.Empty : $" (voice {voice})")}");
+
+            return WaitForDialog();
+        }
+
+        private AsHostResult WaitForDialog() => IsDialogVisible
+            ? AsHostResult.Yield((v, delta) => IsDialogVisible ? AsContinuationState.Loop : AsContinuationState.Completed)
+            : AsHostResult.Completed;
+
+        private AsHostResult PlayerLock(AsVm vm, string name)
+        {
+            IsPlayerLocked = true;
+            Log?.Invoke("[game] player control locked");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult PlayerUnlock(AsVm vm, string name)
+        {
+            IsPlayerLocked = false;
+            Log?.Invoke("[game] player control unlocked");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult PlayerSetPos(AsVm vm, string name)
+        {
+            int playerId = vm.PopI32();
+            float x = vm.PopF32();
+            float y = vm.PopF32();
+            float z = vm.PopF32();
+            PlayerState player = GetPlayer(playerId);
+            player.Position = new Vector3(x, y, z);
+            player.Move = null;
+            Log?.Invoke($"[game] player {playerId} set pos ({x}, {y}, {z})");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult PlayerCurrentSetPos(AsVm vm, string name)
+        {
+            float x = vm.PopF32();
+            float y = vm.PopF32();
+            float z = vm.PopF32();
+            _leader.Position = new Vector3(x, y, z);
+            _leader.Move = null;
+            Log?.Invoke($"[game] player set pos ({x}, {y}, {z})");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult PlayerSetDir(AsVm vm, string name)
+        {
+            int playerId = vm.PopI32();
+            float angle = vm.PopF32();
+            bool sync = vm.PopBool();
+            GetPlayer(playerId).Angle = angle;
+            Log?.Invoke($"[game] player {playerId} dir {angle} (sync={sync})");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult PlayerSetAng(AsVm vm, string name)
+        {
+            int playerId = vm.PopI32();
+            float angle = vm.PopF32();
+            GetPlayer(playerId).Angle = angle;
+            Log?.Invoke($"[game] player {playerId} ang {angle}");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult PlayerCurrentSetAng(AsVm vm, string name)
+        {
+            float angle = vm.PopF32();
+            _leader.Angle = angle;
+            return AsHostResult.Completed;
+        }
+
+        private const float WalkSpeed = 260f;
+        private const float RunSpeed = 420f;
+
+        private AsHostResult PlayerMoveTo(AsVm vm, string name)
+        {
+            int playerId = vm.PopI32();
+            float x = vm.PopF32();
+            float y = vm.PopF32();
+            float z = vm.PopF32();
+            bool sync = vm.PopBool();
+            // Placeholder speeds in PAL4 world units per second.
+            PlayerState player = GetPlayer(playerId);
+            player.Move = (new Vector3(x, y, z), name == "giPlayerRunTo" ? RunSpeed : WalkSpeed);
+            Log?.Invoke($"[game] {name} player {playerId} -> ({x}, {y}, {z}) sync={sync}");
+            return sync
+                ? AsHostResult.Yield((v, delta) => player.Move.HasValue ? AsContinuationState.Loop : AsContinuationState.Completed)
+                : AsHostResult.Completed;
+        }
+
+        private static void AdvancePlayerMove(PlayerState player, float deltaSeconds)
+        {
+            if (player.Move is not { } move)
+            {
+                return;
+            }
+
+            Vector3 offset = move.Target - player.Position;
+            float distance = offset.Length();
+            float step = move.Speed * deltaSeconds;
+            if (distance <= step)
+            {
+                player.Position = move.Target;
+                player.Move = null;
+                return;
+            }
+
+            player.Position += offset * (step / distance);
+            if (offset.X != 0 || offset.Z != 0)
+            {
+                player.Angle = MathF.Atan2(offset.X, offset.Z) * (180f / MathF.PI);
+            }
+        }
+
+        private AsHostResult PlayerEndMove(AsVm vm, string name)
+        {
+            GetPlayer(vm.PopI32()).Move = null;
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult PlayerDoAction(AsVm vm, string name)
+        {
+            int playerId = vm.PopI32();
+            string action = ResolveString(vm, vm.PopU32());
+            int times = vm.PopI32();
+            bool sync = vm.PopBool();
+            if (action.Length != 0)
+            {
+                GetPlayer(playerId).Action = new Pal4PlayerAction(action, times);
+            }
+
+            Log?.Invoke($"[game] player {playerId} action '{action}' times={times} sync={sync}");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult PlayerEndAction(AsVm vm, string name)
+        {
+            int playerId = vm.PopI32();
+            GetPlayer(playerId).Action = null;
+
+            Log?.Invoke($"[game] player {playerId} end action");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult PlayerSetVisible(AsVm vm, string name)
+        {
+            int playerId = vm.PopI32();
+            bool visible = vm.PopBool();
+            GetPlayer(playerId).Visible = visible;
+            Log?.Invoke($"[game] player {playerId} visible={visible}");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult PlayerCurrentSetVisible(AsVm vm, string name)
+        {
+            _leader.Visible = vm.PopBool();
+            return AsHostResult.Completed;
+        }
+
+        private PlayerState GetPlayer(int id)
+        {
+            // The current playable segment follows Yun Tianhe (slot 0).
+            if (id is 0 or -1)
+            {
+                return _leader;
+            }
+
+            if (!_otherPlayers.TryGetValue(id, out PlayerState? player))
+            {
+                player = new PlayerState { Visible = false };
+                _otherPlayers.Add(id, player);
+            }
+
+            return player;
+        }
+
+        private sealed class PlayerState
+        {
+            public Vector3 Position;
+            public float Angle;
+            public float InitialAngle;
+            public bool Visible = true;
+            public float? HideRemaining;
+            public Pal4PlayerAction? Action;
+            public (Vector3 Target, float Speed)? Move;
+        }
+
+        private AsHostResult FaceToNpc(AsVm vm, string name)
+        {
+            string npc = ResolveString(vm, vm.PopU32());
+            bool sync = vm.PopBool();
+            if (_npcs.TryGetValue(npc, out PlayerState? target))
+            {
+                Face(_leader, target.Position);
+            }
+
+            Log?.Invoke($"[game] player faces '{npc}' sync={sync}");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult NpcFaceToPlayer(AsVm vm, string name)
+        {
+            string npc = ResolveString(vm, vm.PopU32());
+            bool sync = vm.PopBool();
+            if (_npcs.TryGetValue(npc, out PlayerState? state))
+            {
+                Face(state, _leader.Position);
+            }
+
+            Log?.Invoke($"[game] npc '{npc}' faces player sync={sync}");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult NpcResetDir(AsVm vm, string name)
+        {
+            string npc = ResolveString(vm, vm.PopU32());
+            if (_npcs.TryGetValue(npc, out PlayerState? state))
+            {
+                state.Angle = state.InitialAngle;
+            }
+
+            Log?.Invoke($"[game] npc '{npc}' reset dir");
+            return AsHostResult.Completed;
+        }
+
+        private static void Face(PlayerState actor, Vector3 point)
+        {
+            Vector3 offset = point - actor.Position;
+            if (offset.X != 0 || offset.Z != 0)
+            {
+                actor.Angle = MathF.Atan2(offset.X, offset.Z) * (180f / MathF.PI);
+            }
+        }
+
+        private AsHostResult NpcSetPos(AsVm vm, string name)
+        {
+            string npc = ResolveString(vm, vm.PopU32());
+            var position = new Vector3(vm.PopF32(), vm.PopF32(), vm.PopF32());
+            if (_npcs.TryGetValue(npc, out PlayerState? state))
+            {
+                state.Position = position;
+                state.Move = null;
+            }
+
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult NpcSetDir(AsVm vm, string name)
+        {
+            string npc = ResolveString(vm, vm.PopU32());
+            float angle = vm.PopF32();
+            vm.PopBool();
+            if (_npcs.TryGetValue(npc, out PlayerState? state))
+            {
+                state.Angle = angle;
+            }
+
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult NpcMoveTo(AsVm vm, string name)
+        {
+            string npc = ResolveString(vm, vm.PopU32());
+            var position = new Vector3(vm.PopF32(), vm.PopF32(), vm.PopF32());
+            bool sync = vm.PopBool();
+            if (!_npcs.TryGetValue(npc, out PlayerState? state))
+            {
+                return AsHostResult.Completed;
+            }
+
+            state.Move = (position, name == "giNpcRunTo" ? RunSpeed : WalkSpeed);
+            return sync
+                ? AsHostResult.Yield((v, delta) => state.Move.HasValue ? AsContinuationState.Loop : AsContinuationState.Completed)
+                : AsHostResult.Completed;
+        }
+
+        private AsHostResult NpcDoAction(AsVm vm, string name)
+        {
+            string npc = ResolveString(vm, vm.PopU32());
+            string action = ResolveString(vm, vm.PopU32());
+            int times = vm.PopI32();
+            vm.PopBool();
+            if (_npcs.TryGetValue(npc, out PlayerState? state) && action.Length != 0)
+            {
+                state.Action = new Pal4PlayerAction(action, times);
+            }
+
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult NpcEndAction(AsVm vm, string name)
+        {
+            string npc = ResolveString(vm, vm.PopU32());
+            vm.PopBool();
+            if (_npcs.TryGetValue(npc, out PlayerState? state))
+            {
+                state.Action = null;
+            }
+
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult NpcBlendOut(AsVm vm, string name)
+        {
+            string npc = ResolveString(vm, vm.PopU32());
+            float seconds = vm.PopF32();
+            bool sync = vm.PopBool();
+            if (!_npcs.TryGetValue(npc, out PlayerState? state))
+            {
+                return AsHostResult.Completed;
+            }
+
+            if (!float.IsFinite(seconds) || seconds <= 0 || !state.Visible)
+            {
+                state.Visible = false;
+                state.HideRemaining = null;
+                return AsHostResult.Completed;
+            }
+
+            state.HideRemaining = seconds;
+            return sync
+                ? AsHostResult.Yield((v, delta) => state.HideRemaining.HasValue ? AsContinuationState.Loop : AsContinuationState.Completed)
+                : AsHostResult.Completed;
+        }
+
+        private AsHostResult SetObjectVisible(AsVm vm, string name)
+        {
+            string objectName = ResolveString(vm, vm.PopU32());
+            bool visible = vm.PopBool();
+            if (objectName.Length != 0)
+            {
+                _objectVisible[objectName] = visible;
+                Log?.Invoke($"[game] object '{objectName}' visible={visible}");
+            }
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult SetObjectResearch(AsVm vm, string name)
+        {
+            string obj = ResolveString(vm, vm.PopU32());
+            bool enabled = vm.PopBool();
+            _objectResearch[obj] = enabled;
+            Log?.Invoke($"[game] object '{obj}' interactable={enabled}");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult AddProperty(AsVm vm, string name)
+        {
+            int item = vm.PopI32();
+            int count = vm.PopI32();
+            vm.PopBool(); // Show the notification.
+            if (item > 0 && count > 0)
+            {
+                _inventory[item] = (int)Math.Min(int.MaxValue, (long)GetItemCount(item) + count);
+                Log?.Invoke($"[game] inventory item {item} +{count}");
+            }
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult UnidentifiedHostCall(AsVm vm, string name)
+        {
+            // The room pickup's func2002 calls slot 90 without arguments or a
+            // return value. Its effect is still unknown, so keep other sites guarded.
+            if (vm.CurrentFunctionName == "func2002" && ReferenceEquals(vm.Module, _library.GetModule("Q01")))
+            {
+                vm.LogHostStub(name);
+                return AsHostResult.Completed;
+            }
+
+            vm.AbortScript($"host function '{name}' has no known signature");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult SetNpcVisible(AsVm vm, string name)
+        {
+            string npcName = ResolveString(vm, vm.PopU32());
+            bool visible = vm.PopBool();
+            if (_npcs.TryGetValue(npcName, out PlayerState? state))
+            {
+                state.Visible = visible;
+                state.HideRemaining = null;
+            }
+            Log?.Invoke($"[game] npc '{npcName}' visible={visible}");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult ScriptMusicPlay(AsVm vm, string name)
+        {
+            string music = ResolveString(vm, vm.PopU32());
+            vm.PopI32(); // mode
+            vm.PopF32(); // fade in
+            vm.PopF32(); // fade out
+            _scriptMusicActive = true;
+            RequestMusic(music, restart: true);
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult ScriptMusicStop(AsVm vm, string name)
+        {
+            vm.PopArguments(FindEntry(vm, name).Parameters, name);
+            _scriptMusicActive = false;
+            RequestMusic(string.Empty, restart: false);
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult MusicIsInArea(AsVm vm, string name)
+        {
+            string area = ResolveString(vm, vm.PopU32());
+            vm.SetReturnI32(string.Equals(area, Block, StringComparison.OrdinalIgnoreCase) ? 1 : 0);
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult SetSceneMusic(AsVm vm, string name)
+        {
+            string track = ResolveString(vm, vm.PopU32());
+            if (!_scriptMusicActive) RequestMusic(track, restart: false);
+            return AsHostResult.Completed;
+        }
+
+        private void RequestMusic(string track, bool restart)
+        {
+            string normalized = Pal4MusicLibrary.NormalizeTrackName(track);
+            string? requested = normalized.Length > 0 ? normalized : null;
+            if (!restart && CurrentMusic == requested) return;
+
+            CurrentMusic = requested;
+            MusicRevision++;
+            Log?.Invoke(requested == null ? "[game] music stop" : $"[game] music '{requested}'");
+        }
+
+        private AsHostResult SoundPlay(AsVm vm, string name)
+        {
+            string sound = ResolveString(vm, vm.PopU32());
+            vm.PopI32();
+            vm.SetReturnI32(0);
+            Log?.Invoke($"[game] sound '{sound}'");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult SetPortrait(AsVm vm, string name)
+        {
+            string portrait = ResolveString(vm, vm.PopU32());
+            _nextDialogPortraitLeft = vm.PopBool();
+            _nextDialogPortrait = portrait.Length == 0 ? null : portrait;
+            Log?.Invoke($"[game] portrait '{portrait}' left={_nextDialogPortraitLeft}");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult CameraPrepare(AsVm vm, string name)
+        {
+            string camera = ResolveString(vm, vm.PopU32());
+            _cameraShots = null;
+            _cameraName = camera;
+            if (SceneData != null && Scene is { } scene && Block is { } block)
+            {
+                try
+                {
+                    _cameraShots = SceneData.GetCamera(scene, block, DataBlock ?? block, camera);
+                }
+                catch (Exception error) when (error is System.IO.IOException or System.IO.InvalidDataException)
+                {
+                    Log?.Invoke($"[game] invalid camera '{camera}' in {scene}/{block}: {error.Message}");
+                }
+                if (_cameraShots == null) Log?.Invoke($"[game] camera '{camera}' not available in {scene}/{block}");
+            }
+            vm.SetReturnI32(_cameraShots != null || SceneData == null ? 1 : 0);
+            Log?.Invoke($"[game] camera prepare '{camera}'");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult CameraRunSingle(AsVm vm, string name)
+        {
+            string camera = ResolveString(vm, vm.PopU32());
+            bool sync = vm.PopBool();
+            Log?.Invoke($"[game] camera run '{camera}' sync={sync}");
+            if (_cameraShots == null || !_cameraShots.TryGetValue(camera, out Pal4CameraShot shot))
+            {
+                vm.SetReturnI32(SceneData == null ? 1 : 0);
+                return AsHostResult.Completed;
+            }
+
+            ScriptCameraShot = $"{_cameraName}/{camera}";
+            Pal4CameraPose from = ScriptCameraPose ?? FollowCameraPose ?? shot.Pose;
+            ScriptCameraPose = shot.Cut || shot.Seconds <= 0 ? shot.Pose : from;
+            _cameraMotion = shot.Cut || shot.Seconds <= 0 ? null : new CameraMotion(from, shot);
+            vm.SetReturnI32(1);
+            return sync ? WaitForCamera() : AsHostResult.Completed;
+        }
+
+        private AsHostResult CameraSetMode(AsVm vm, string name)
+        {
+            CameraMode = vm.PopI32();
+            vm.PopBool();
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult CameraAutoSeek(AsVm vm, string name)
+        {
+            if (vm.PopBool()) ClearActiveCamera();
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult WaitForCamera() => _cameraMotion == null ? AsHostResult.Completed :
+            AsHostResult.Yield((_, _) => _cameraMotion == null ? AsContinuationState.Completed : AsContinuationState.Loop);
+
+        private void TickCamera(float deltaSeconds)
+        {
+            if (_cameraMotion is not { } motion) return;
+
+            motion.Elapsed += deltaSeconds;
+            float t = Math.Clamp(motion.Elapsed / motion.Shot.Seconds, 0, 1);
+            Pal4CameraPose target = motion.Shot.Pose;
+            float rollDelta = MathF.IEEERemainder(target.Roll - motion.From.Roll, 360);
+            ScriptCameraPose = new Pal4CameraPose(Vector3.Lerp(motion.From.Eye, target.Eye, t),
+                Vector3.Lerp(motion.From.Target, target.Target, t), motion.From.Roll + rollDelta * t);
+            if (t == 1) _cameraMotion = null;
+        }
+
+        private void ClearActiveCamera()
+        {
+            _cameraMotion = null;
+            ScriptCameraPose = null;
+            ScriptCameraShot = null;
+        }
+
+        private sealed class CameraMotion(Pal4CameraPose from, Pal4CameraShot shot)
+        {
+            public Pal4CameraPose From { get; } = from;
+            public Pal4CameraShot Shot { get; } = shot;
+            public float Elapsed { get; set; }
+        }
+
+        private AsHostResult SetTempGameState(AsVm vm, string name)
+        {
+            int state = vm.PopI32();
+            Log?.Invoke($"[game] temp game state {state}");
+            return AsHostResult.Completed;
+        }
+
+        private static AsHostResult SkipMagicTutorial(AsVm vm, string name)
+        {
+            // Until the magic menu exists, let scripts leave the tutorial loop.
+            vm.LogHostStub(name);
+            vm.SetReturnI32(1);
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult TimeScript(AsVm vm, string name)
+        {
+            float periodFrames = vm.PopF32();
+            string function = ResolveString(vm, vm.PopU32());
+            ClearPeriodicScript();
+            if (vm.Module is { } module && float.IsFinite(periodFrames) && periodFrames > 0)
+            {
+                int index = module.FunctionIndex(function);
+                if (index >= 0)
+                {
+                    float seconds = Math.Max(0.1f, periodFrames / 60f);
+                    _periodicScript = (module, index, seconds);
+                    Log?.Invoke($"[game] periodic script '{function}' every {seconds}s while idle");
+                }
+            }
+
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult TimeScriptTerminate(AsVm vm, string name)
+        {
+            ClearPeriodicScript();
+            return AsHostResult.Completed;
+        }
+
+        private void ClearPeriodicScript()
+        {
+            _periodicScript = null;
+            _periodicElapsed = 0;
+            _periodicVm.Reset();
+        }
+    }
+}

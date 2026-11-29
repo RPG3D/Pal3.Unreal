@@ -1,0 +1,81 @@
+"""Build the UE material assets used by the PAL4 RenderWare adapter."""
+
+import unreal
+
+
+DIRECTORY = "/Game/PAL4/Materials"
+WHITE_TEXTURE = "/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture"
+COLOR_CODE = """
+float3 diffuseCode = lerp(Diffuse * 12.92, 1.055 * pow(max(Diffuse, 0), 1.0 / 2.4) - 0.055,
+                          step(0.0031308, Diffuse));
+float3 lightmapCode = lerp(Lightmap * 12.92, 1.055 * pow(max(Lightmap, 0), 1.0 / 2.4) - 0.055,
+                           step(0.0031308, Lightmap));
+float3 baked = 0.3 + lightmapCode * (1.5 * Intensity);
+float3 displayColor = saturate(diffuseCode * lerp(1.0, baked * Tint, LightmapEnabled));
+return lerp(displayColor / 12.92, pow((displayColor + 0.055) / 1.055, 2.4), step(0.04045, displayColor));
+"""
+
+
+def build(name, masked):
+    mel = unreal.MaterialEditingLibrary
+    path = f"{DIRECTORY}/{name}"
+    material = unreal.load_asset(path) if unreal.EditorAssetLibrary.does_asset_exist(path) else None
+    if material is None:
+        tools = unreal.AssetToolsHelpers.get_asset_tools()
+        material = tools.create_asset(name, DIRECTORY, unreal.Material, unreal.MaterialFactoryNew())
+    else:
+        mel.delete_all_material_expressions(material)
+    if material is None:
+        raise RuntimeError(f"Cannot create material {path}")
+
+    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED if masked else unreal.BlendMode.BLEND_OPAQUE)
+    material.set_editor_property("two_sided", masked)
+    material.set_editor_property("opacity_mask_clip_value", 0.5)
+
+    def node(kind, x, y, **properties):
+        expression = mel.create_material_expression(material, kind, x, y)
+        for key, value in properties.items():
+            expression.set_editor_property(key, value)
+        return expression
+
+    white = unreal.load_asset(WHITE_TEXTURE)
+    if white is None:
+        raise RuntimeError("Cannot load the engine white texture.")
+    diffuse = node(unreal.MaterialExpressionTextureSampleParameter2D, -600, -250,
+                   parameter_name="Diffuse", texture=white)
+    lightmap = node(unreal.MaterialExpressionTextureSampleParameter2D, -600, 0,
+                    parameter_name="Lightmap", texture=white)
+    uv1 = node(unreal.MaterialExpressionTextureCoordinate, -800, 0, coordinate_index=1)
+    mel.connect_material_expressions(uv1, "", lightmap, "UVs")
+    use_lightmap = node(unreal.MaterialExpressionScalarParameter, -600, 250,
+                       parameter_name="LightmapEnabled", default_value=0.0)
+    intensity = node(unreal.MaterialExpressionScalarParameter, -600, 350,
+                     parameter_name="LightmapIntensity", default_value=1.0)
+    tint = node(unreal.MaterialExpressionVectorParameter, -600, 450,
+                parameter_name="LightmapTint", default_value=unreal.LinearColor(1.0, 1.0, 1.0, 1.0))
+
+    sources = [("Diffuse", diffuse, "RGB"), ("Lightmap", lightmap, "RGB"),
+               ("LightmapEnabled", use_lightmap, ""), ("Intensity", intensity, ""), ("Tint", tint, "RGB")]
+    inputs = []
+    for label, _, _ in sources:
+        entry = unreal.CustomInput()
+        entry.set_editor_property("input_name", label)
+        inputs.append(entry)
+    color = node(unreal.MaterialExpressionCustom, -180, 0,
+                 code=COLOR_CODE, description="PAL4 baked display color", inputs=inputs,
+                 output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    for label, source, output in sources:
+        if not mel.connect_material_expressions(source, output, color, label):
+            raise RuntimeError(f"Cannot connect PAL4 color input {label}")
+    mel.connect_material_property(color, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    if masked:
+        mel.connect_material_property(diffuse, "A", unreal.MaterialProperty.MP_OPACITY_MASK)
+
+    if not unreal.EditorAssetLibrary.save_loaded_asset(material):
+        raise RuntimeError(f"Cannot save material {path}")
+
+
+for name, masked in [("M_Pal4Surface", False), ("M_Pal4Surface_Masked", True)]:
+    build(name, masked)
+unreal.log("PAL4 RenderWare materials saved")

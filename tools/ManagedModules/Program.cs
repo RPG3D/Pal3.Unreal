@@ -1,11 +1,12 @@
 using System.Diagnostics;
 using System.Text.Json;
+using GameHost.Contracts;
 using ManagedModules;
 
 if (args.Length < 2) throw new ArgumentException("ModulePublisher <Editor|Android|IOS|Win64|Mac> all [--engine-root PATH --publish-host --verify]");
 string root = Path.GetFullPath(AppContext.BaseDirectory);
 while (!File.Exists(Path.Combine(root, "SharpDemo.uproject"))) root = Directory.GetParent(root)?.FullName ?? throw new DirectoryNotFoundException("Project root not found.");
-if (args[1] != "all") throw new ArgumentException("Both game projects are built by the ordinary UnrealSharp solution; use all.");
+if (args[1] != "all") throw new ArgumentException("The ordinary UnrealSharp solution builds the registered game projects. Use all.");
 var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 for (int index = 2; index < args.Length; index++)
 {
@@ -47,7 +48,8 @@ if (!options.ContainsKey("verify"))
     if (!plan.IsEditor && !plan.IsMobile) destination = Path.Combine(destination, "Binaries/Managed", plan.TargetFramework);
 }
 else if (!plan.IsEditor && !plan.IsMobile) destination = Path.Combine(destination, "Binaries/Managed", plan.TargetFramework);
-ManagedPackage.Verify(destination, plan.IsEditor);
+var games = GameCatalogReader.ReadGames(File.ReadAllText(Path.Combine(root, GameCatalogReader.DefaultPath)), plan.Platform);
+ManagedPackage.Verify(destination, plan.IsEditor, games);
 if (!options.ContainsKey("verify"))
 {
     string stamps = Path.Combine(root, "Intermediate/UnrealSharp/Publish");

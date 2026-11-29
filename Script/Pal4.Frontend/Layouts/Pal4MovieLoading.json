@@ -1,0 +1,13 @@
+{
+  "root": { "type": "canvas", "children": [
+    { "type": "border", "anchor": "full", "color": [0, 0, 0, 1] },
+    { "type": "canvas", "anchor": "center", "size": [360, 96], "children": [
+      { "type": "text", "text": "正在准备过场动画…", "textKey": "pal4.movie.preparing",
+        "fontSize": 24, "position": [0, 0], "size": [360, 34], "color": [0.92, 0.91, 0.86, 1] },
+      { "type": "progressbar", "id": "movie_progress", "position": [50, 41], "size": [260, 8],
+        "color": [0.71, 0.53, 0.25, 1] },
+      { "type": "text", "text": "按空格跳过", "textKey": "pal4.movie.skip", "fontSize": 16,
+        "position": [0, 62], "size": [360, 28], "color": [0.57, 0.59, 0.60, 1] }
+    ] }
+  ] }
+}

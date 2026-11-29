@@ -1,0 +1,8 @@
+{
+  "root": { "type": "canvas", "children": [
+    { "type": "image", "id": "portrait_left", "anchor": "bottom_center", "position": [-458, -24],
+      "size": [248, 290], "preserveAspect": true },
+    { "type": "image", "id": "portrait_right", "anchor": "bottom_center", "position": [458, -24],
+      "size": [248, 290], "preserveAspect": true }
+  ] }
+}

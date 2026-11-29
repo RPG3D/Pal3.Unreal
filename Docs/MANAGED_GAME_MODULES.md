@@ -1,6 +1,8 @@
-# 普通 UnrealSharp 工程中的双游戏验证
+# 普通 UnrealSharp 工程的多游戏加载与验证
 
 SharpDemo 为 UnrealSharp 移动端移植提供真实负载。游戏组合、命名和会话选择由项目承担；插件沿用普通程序集装载、原生类型注册和 C# 热重载流程。
+
+本页的移动端和共享源码热重载回归覆盖 PAL3 与 PAL3A。`pal4` 开发分支新增了 `Pal4.Frontend`，通过同一个 `IGameModule` 入口启动。PAL4 目前有 Win64 序章、音视频、镜头、交互和材质的实测记录，移动端打包和设备性能仍待验收。[PAL4 开发入口](PAL4/README.md)
 
 ## 工程组成
 
@@ -18,11 +20,11 @@ SharpDemo 为 UnrealSharp 移动端移植提供真实负载。游戏组合、命
 
 UE 反射类型也必须区分：驱动分别为 APal3Driver/APal3ADriver，测试 Actor 也分别命名。普通 CLR 类型可以保留同样的命名空间，类型身份包含其程序集。
 
-GameHost.Contracts 定义项目会话接口；GameHost 只从普通 PluginLoader 中取得已经加载的程序集，按目录配置创建所选会话。两套代码参与普通启动 LoadOrder，选择前不启动游戏、不读 CPK。源码不再声明 UnrealSharpModuleProject，也不需要插件扫描过滤。
+`GameHost.Contracts` 定义会话接口。GameHost 在普通 `PluginLoader` 已加载的程序集中找到所选入口，再创建会话并读取该游戏的数据。PAL3/PAL3A 复用同目录源码，PAL4 使用独立的 `Pal4.Core` 与 `Pal4.Frontend`。各游戏都参与普通启动 LoadOrder。
 
 ## 运行和热重载
 
-菜单显示两款游戏。选择记录继续写 Saved/GameHost/SelectedGame.txt，游戏数据授权、存档和缓存仍按游戏分开。桌面覆盖路径分别使用 PAL3_DATA_PATH 与 PAL3A_DATA_PATH，避免一个环境变量把另一款游戏指向错误数据。文件访问由项目的 UProjectFileLibrary 提供。
+`pal4` 分支在 Win64 默认显示仙剑三、问情篇和仙剑四。其他平台默认显示仙剑三和问情篇。GameHost 和发布校验按同一份 `Games.json` 筛选目标平台，校验要求可选游戏的入口和必需程序集列在启动清单中。在 1280×720 的 Win64 验收中，三个条目同屏直接可选。选择记录写入 `Saved/GameHost/SelectedGame.txt`。若已保存的游戏在当前平台不可用，默认选中列表首项。桌面数据路径分别使用 `PAL3_DATA_PATH`、`PAL3A_DATA_PATH` 和 `PAL4_DATA_PATH`。PAL4 的标题页可通过会话接口请求返回 GameHost。文件访问由项目的 `UProjectFileLibrary` 提供。[同屏验收记录](../Saved/Review/GameHostThreeGames-20261129-204244/Result.json)
 
 编辑器使用插件上游的源文件监听、脏工程编译、程序集卸载/重载和 Blueprint 更新。不增加“活动集合”、全局禁止重载或精确宿主映像锁。上游原本在 PIE 期间推迟热重载的行为保留。
 
@@ -33,7 +35,7 @@ GameHost.Contracts 定义项目会话接口；GameHost 只从普通 PluginLoader
 先用 UE 正常构建生成所需目标的绑定，再调用既有 UAT：
 
 ```powershell
-# 编辑器：普通 C# 解决方案同时构建两套工程
+# 编辑器：构建当前项目登记的托管工程
 RunUAT BuildUserSolution -Project=SharpDemo.uproject -OutputPath=Binaries/Managed/net10.0 -TargetConfiguration=Development
 RunUAT GenerateUserSolution -Project=SharpDemo.uproject -TargetConfiguration=Development
 
@@ -53,6 +55,8 @@ dotnet run --project tools/ManagedModules/ModulePublisher.csproj -- Editor all -
 
 四个项目打包入口在 Game→Editor 切换后统一调用 `Editor all`，先准备现有绑定再编译用户代码；不能仅依赖原生增量构建重发已清理的 DLL。
 
+如果编辑器输出缺少 `RuntimeBinkVideo.dll` 等 Glue DLL，可单独执行 `BuildUserGlue -TargetType=Editor -OutputDirectory=Binaries/Managed/net10.0` 重发绑定。若用户代码发布的增量清理移除了绑定，可将 `BuildUserSolution` 输出到独立目录，再同步用户程序集及其启动清单。2026-11-29 曾验证过 `BuildUserSolution` 自动重发缺失 DLL 的补丁。该补丁重建后仍校验旧清单，可能在 Glue 模块移除后误报，现已撤回。[当时的恢复日志](../Saved/Logs/unrealsharp-editor-glue-recovery-2026-11-29.log)
+
 发布工具通过标准 `-ScriptsForProject` 将 UAT 构建记录归属到当前项目，与 Cook 子进程使用同一上下文；`-ScriptDir` 仍限定为当前插件的 `Build/Scripts`，避免扫描 Saved 中的历史源码备份。
 
 独立 Cook 与 UAT 托管 Cook 都保留 automation 模块的正常发现和编译。托管上下文按 UAT 自带的继承环境识别，仅跳过运行中 UAT 主程序的自编译，用户 C# 仍照常构建；空缓存与错误退出验证见 [Cook 兼容性修复记录](PAL3A_COOK_COMPATIBILITY_2026-11-25.md)。
@@ -62,6 +66,8 @@ dotnet run --project tools/ManagedModules/ModulePublisher.csproj -- Editor all -
 ## 回归
 
 普通加载结构下的完整 APK/IPA 及双游戏真机回归，见 [移动端验证记录（2026-11-25）](PAL3A_ORDINARY_MOBILE_VALIDATION_2026-11-25.md)。
+
+下面的 `check-editor-game-host.py` 命令验证 PAL3 和 PAL3A 的启动、场景和读档。脚本按编辑器平台检查 PAL4 是否出现在默认列表中。Win64 三游戏同屏结果见[验收记录](../Saved/Review/GameHostThreeGames-20261129-204244/Result.json)。
 
 ```powershell
 dotnet run --project tools/ManagedModules/Tests/ManagedModules.Tests.csproj -c Release

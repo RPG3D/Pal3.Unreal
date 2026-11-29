@@ -1,5 +1,5 @@
 """Exercise ordinary UnrealSharp startup, game selection and upstream hot reload."""
-import argparse,hashlib,json,os,signal,socket,subprocess,time,urllib.request
+import argparse,csv,hashlib,json,os,signal,socket,subprocess,time,urllib.request
 from pathlib import Path
 
 parser=argparse.ArgumentParser()
@@ -23,7 +23,7 @@ frontend_dlls=[root/'Binaries/Managed/net10.0'/name for name in ['Pal3.Frontend.
 def frontend_hashes():return [hashlib.sha256(path.read_bytes()).hexdigest() for path in frontend_dlls]
 
 stream=(out/'stdout.log').open('w')
-try:process=subprocess.Popen(command_line,cwd=root,env=env,stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
+try:process=subprocess.Popen(command_line,cwd=root,env=env,stdout=stream,stderr=subprocess.STDOUT,start_new_session=os.name!='nt')
 except BaseException:stream.close();raise
 peak=0;host=None;native='/Script/SharpDemo.Default__Pal3DebugOverlay'
 
@@ -33,11 +33,25 @@ def call(path,function,parameters=None):
     with urllib.request.urlopen(request,timeout=20) as response:return json.load(response)
 def sample():
     global peak
-    data=subprocess.run(['ps','-p',str(process.pid),'-o','rss=,%cpu='],capture_output=True,text=True).stdout.strip().split()
-    if data:
-        peak=max(peak,int(data[0]))
-        with (out/'memory.jsonl').open('a') as f:f.write(json.dumps({'time':time.time(),'rssKiB':int(data[0]),'cpu':float(data[1])})+'\n')
-        if peak>12*1024*1024:raise RuntimeError('Editor exceeded 12 GiB RSS guard')
+    if os.name == 'nt':
+        tasklist_args = ['tasklist', '/FI', f'PID eq {process.pid}', '/FO', 'CSV', '/NH']
+        output = subprocess.run(tasklist_args, capture_output=True, text=True).stdout
+        row = next(csv.reader(output.splitlines()), [])
+        if len(row) < 5 or row[1] != str(process.pid):
+            return
+        rss = int(''.join(character for character in row[4] if character.isdecimal()))
+        cpu = None
+    else:
+        ps_args = ['ps', '-p', str(process.pid), '-o', 'rss=,%cpu=']
+        data = subprocess.run(ps_args, capture_output=True, text=True).stdout.split()
+        if len(data) < 2:
+            return
+        rss, cpu = int(data[0]), float(data[1])
+    peak = max(peak, rss)
+    with (out / 'memory.jsonl').open('a') as log_file:
+        log_file.write(json.dumps({'time': time.time(), 'rssKiB': rss, 'cpu': cpu}) + '\n')
+    if peak > 12 * 1024 * 1024:
+        raise RuntimeError('Editor exceeded 12 GiB RSS guard')
 def wait(condition,label,seconds=180):
     end=time.monotonic()+seconds;last=''
     while time.monotonic()<end:
@@ -61,7 +75,8 @@ result=None
 try:
     try:
         print('START',args.game,process.pid,flush=True)
-        wait(lambda:'C# Hot Reload is ready' in text(),'workspace',240)
+        ready_message = 'C# Hot Reload is ready' if args.check_hot_reload else 'Engine is initialized.'
+        wait(lambda:ready_message in text(),'editor initialization',240)
         saved=wait(lambda:call('/Script/SharpDemo.Default__ProjectFileLibrary','GetSavedDirectory')['ReturnValue'],'HTTP and native API',90)
         assert Path(saved).resolve().is_relative_to((out/'User').resolve()),saved
         if args.check_hot_reload:
@@ -93,8 +108,11 @@ try:
         host=wait(find_host,'game host')
         assert not command('host-status')['running']
         menu=wait(lambda:command('host-ui')['result'] if command('host-ui')['result']['visible'] else None,'menu')
-        assert {x['id'] for x in menu['games']}=={'pal3','pal3a'},menu
-        for game in ['pal3','pal3a']:
+        expected_games = ['pal3', 'pal3a', 'pal4'] if os.name == 'nt' else ['pal3', 'pal3a']
+        game_ids = {game['id'] for game in menu['games']}
+        assert set(expected_games) <= game_ids, menu
+        assert ('pal4' in game_ids) == (os.name == 'nt'), menu
+        for game in expected_games:
             command('host-click','host_game:'+game);assert not command('host-status')['running']
         command('host-click','host_game:'+args.game);command('host-click','host_start')
         def title():
@@ -137,9 +155,17 @@ finally:
             except Exception:pass
             try:process.wait(timeout=25)
             except subprocess.TimeoutExpired:
-                os.killpg(process.pid,signal.SIGTERM)
+                if os.name == 'nt':
+                    process.terminate()
+                else:
+                    os.killpg(process.pid,signal.SIGTERM)
                 try:process.wait(timeout=10)
-                except subprocess.TimeoutExpired:os.killpg(process.pid,signal.SIGKILL);process.wait()
+                except subprocess.TimeoutExpired:
+                    if os.name == 'nt':
+                        process.kill()
+                    else:
+                        os.killpg(process.pid,signal.SIGKILL)
+                    process.wait()
 
     finally:
         stream.close()

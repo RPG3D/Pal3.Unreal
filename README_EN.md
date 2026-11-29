@@ -70,15 +70,16 @@ $env:PAL3A_DATA_PATH = 'E:\Program Files (x86)\Steam\steamapps\common\PAL3A'
 & "$ue\Build\BatchFiles\Build.bat" SharpDemoEditor Win64 Development "-Project=$project" -WaitMutex
 if ($LASTEXITCODE -ne 0) { throw 'SharpDemoEditor build failed' }
 
-$scriptDir = Join-Path $projectDir 'Plugins\UnrealSharp\Build\Scripts'
 $managedDir = Join-Path $projectDir 'Binaries\Managed\net10.0'
-& "$ue\Build\BatchFiles\RunUAT.bat" BuildUserSolution "-ScriptDir=$scriptDir" "-Project=$project" "-OutputPath=$managedDir" -TargetConfiguration=Development -WaitForUATMutex
+& "$ue\Build\BatchFiles\RunUAT.bat" BuildUserSolution "-ScriptDir=$projectDir" "-ScriptsForProject=$project" "-Project=$project" "-OutputPath=$managedDir" -TargetConfiguration=Development -WaitForUATMutex
 if ($LASTEXITCODE -ne 0) { throw 'Managed publish failed' }
 
 & "$ue\Binaries\Win64\UnrealEditor.exe" $project -game -RCWebControlEnable -log
 ```
 
-Open `SharpDemo.uproject` and start PIE in `LV_Pal3`. `BuildUserSolution` builds and loads both games as ordinary UnrealSharp projects; the menu selects which session to start. The games share source files and use distinct assembly and UE type names. C# hot reload uses the existing UnrealSharp workflow, without a custom assembly-set loader or a global reload lock. After changing native `UFUNCTION` declarations, close the editor, rebuild native code and regenerate bindings. See [project composition and verification](Docs/MANAGED_GAME_MODULES.md).
+Open `SharpDemo.uproject` and start PIE in `LV_Pal3`. UnrealSharp loads the managed assemblies through its standard load order. The GameHost menu selects and creates the game session. Pending C# hot reload changes apply after PIE ends. After changing native `UFUNCTION` declarations, close the editor, rebuild native code and regenerate bindings. See [project composition and verification](Docs/MANAGED_GAME_MODULES.md).
+
+The `pal4` development branch also includes the PAL4 Win64 prologue. See the [PAL4 development guide (Chinese)](Docs/PAL4/README.md) for data paths, controls, and verification results.
 
 If an incremental build misses `RuntimeWidgetLayout.dll`, publish its bindings separately from the `Script` directory.
 
@@ -94,7 +95,7 @@ PAL3's host map, materials, and fonts live in `Content/PAL3`. The `DirectoriesTo
 
 Set `PAL3_AUTOSTART=1` before launch, or pass `-PAL3Autostart`, to skip the title menu, enter the opening sequence, and enable automatic dialogue advancement.
 
-## Gameplay and debugging
+## PAL3 gameplay and debugging
 
 | Action | Entry point |
 |---|---|
@@ -108,6 +109,6 @@ Set `PAL3_AUTOSTART=1` before launch, or pass `-PAL3Autostart`, to skip the titl
 | Saves | Scroll the slot list on the left. Manual slots 1–99 can be written while the character is controllable and no scripts are running. Slot 0 is the autosave. All saves use `Saved/Saves` |
 | Automation | `tools/pal3-play.ps1` calls the same game commands through Remote Control (RC) or local files. Movement commands drive the game's movement system |
 
-JSON defines the UMG layout, and C# handles interaction and data. `RuntimeWidgetLayout` supplies the shared layout, page-switching, and widget APIs. The main menu's home and story pages use a `WidgetSwitcher`. Scene pages are grouped by PAL3 archive, and the save/load page is generated from the slot count. Layout files are packaged as UFS files and read through UE's file layer using project-relative paths. [Main menu layout](Script/ManagedSharpDemo/Layouts/Pal3StartMenu.json)
+JSON defines the UMG layout, and C# handles interaction and data. `RuntimeWidgetLayout` supplies the shared layout, page-switching, and widget APIs. The main menu's home and story pages use a `WidgetSwitcher`. Scene pages are grouped by PAL3 archive, and the save/load page is generated from the slot count. Layout files are packaged as UFS files and read through UE's file layer using project-relative paths. [Main menu layout](Script/Pal3.Frontend/Layouts/Pal3StartMenu.json)
 
-The interface's native Chinese text remains in the layouts and managed text templates. English translations are stored in [Lang-en.json](Script/ManagedSharpDemo/Layouts/Lang-en.json) and matched by `textKey`. The text is registered with UE's runtime localization system and displayed as `FText`.
+The interface's native Chinese text remains in the layouts and managed text templates. English translations use `textKey`. The text is registered with UE's runtime localization system and displayed as `FText`. [English strings](Script/Pal3.Frontend/Layouts/Lang-en.json)

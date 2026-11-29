@@ -1,0 +1,373 @@
+namespace Pal4.Core.Formats
+{
+    using System;
+    using System.Collections.Generic;
+    using System.IO;
+    using System.Numerics;
+    using System.Text;
+
+    public sealed record DffFrame(
+        Vec3f Right, Vec3f Up, Vec3f At, Vec3f Position, int Parent, uint MatrixFlags,
+        IReadOnlyList<RwbsChunk> Extensions);
+
+    public sealed record DffAtomic(int Frame, int Geometry, uint Flags, IReadOnlyList<RwbsChunk> Extensions);
+
+    public sealed record DffClump(
+        IReadOnlyList<DffFrame> Frames, IReadOnlyList<DffGeometry> Geometries, IReadOnlyList<DffAtomic> Atomics);
+
+    public sealed class DffGeometry
+    {
+        public uint Flags { get; init; }
+        public uint TriangleCount { get; init; }
+        public uint VertexCount { get; init; }
+        public List<(ushort A, ushort B, ushort C, ushort Material)> Triangles { get; } = new();
+        public List<Vec3f> Vertices { get; } = new();
+        public List<Vec3f> Normals { get; } = new();
+        public List<uint> VertexColors { get; } = new();
+        public List<Vector2[]> TexCoords { get; } = new();
+        public IReadOnlyList<DffMaterial> Materials { get; init; } = Array.Empty<DffMaterial>();
+        public IReadOnlyList<RwbsChunk> Extensions { get; init; } = Array.Empty<RwbsChunk>();
+    }
+
+    public sealed record DffMaterial(uint Color, string TextureName, string AlphaTextureName,
+        IReadOnlyList<RwbsChunk> Extensions);
+
+    public static class DffReader
+    {
+        public static IReadOnlyList<DffClump> Read(byte[] data)
+        {
+            var clumps = new List<DffClump>();
+            foreach (RwbsChunk chunk in RwbsReader.ReadChildren(data, 0, data.Length))
+            {
+                if (chunk.Type == 0x10)
+                {
+                    clumps.Add(ReadClump(data, chunk));
+                }
+            }
+
+            if (clumps.Count == 0)
+            {
+                throw new InvalidDataException("DFF contains no CLUMP");
+            }
+
+            return clumps;
+        }
+
+        private static DffClump ReadClump(byte[] data, RwbsChunk clump)
+        {
+            RwbsChunk header = RwbsReader.RequireChunk(data, clump.PayloadOffset, clump.EndOffset, 1);
+            var structure = new RwbsPayloadReader(data, header);
+            uint atomicCount = structure.ReadU32();
+            structure.ReadU32(); // Light count
+            structure.ReadU32(); // Camera count
+            structure.RequireEnd();
+
+            RwbsChunk frameList = RwbsReader.RequireChunk(data, header.EndOffset, clump.EndOffset, 0x0e);
+            IReadOnlyList<DffFrame> frames = ReadFrames(data, frameList);
+            RwbsChunk geometryList = RwbsReader.RequireChunk(data, frameList.EndOffset, clump.EndOffset, 0x1a);
+
+            List<RwbsChunk> geometryChunks = RwbsReader.ReadChildren(data, geometryList);
+            var geometryCount = new RwbsPayloadReader(data,
+                RwbsReader.RequireChunk(data, geometryList.PayloadOffset, geometryList.EndOffset, 1));
+            uint count = geometryCount.ReadU32();
+            geometryCount.RequireEnd();
+            if (count != geometryChunks.Count - 1)
+            {
+                throw new InvalidDataException($"Geometry count {count} does not match {geometryList}");
+            }
+
+            var geometries = new List<DffGeometry>();
+            for (int i = 1; i < geometryChunks.Count; i++)
+            {
+                RwbsChunk geometry = geometryChunks[i];
+                if (geometry.Type != 0xf)
+                {
+                    throw new InvalidDataException($"Unexpected {geometry} in {geometryList}");
+                }
+
+                geometries.Add(ReadGeometry(data, geometry));
+            }
+
+            var atomics = new List<DffAtomic>();
+            foreach (RwbsChunk chunk in RwbsReader.ReadChildren(data, geometryList.EndOffset, clump.EndOffset))
+            {
+                if (chunk.Type == 0x14)
+                {
+                    atomics.Add(ReadAtomic(data, chunk, frames.Count, geometries.Count));
+                }
+            }
+
+            if (atomicCount != atomics.Count)
+            {
+                throw new InvalidDataException($"Atomic count {atomicCount} does not match {clump}");
+            }
+
+            return new DffClump(frames, geometries, atomics);
+        }
+
+        private static IReadOnlyList<DffFrame> ReadFrames(byte[] data, RwbsChunk frameList)
+        {
+            RwbsChunk header = RwbsReader.RequireChunk(data, frameList.PayloadOffset, frameList.EndOffset, 1);
+            var structure = new RwbsPayloadReader(data, header);
+            uint count = structure.ReadU32();
+            structure.RequireCount(count, 56);
+            var frames = new List<DffFrame>((int)count);
+            int extensionOffset = header.EndOffset;
+
+            for (int i = 0; i < count; i++)
+            {
+                Vec3f right = structure.ReadVec3();
+                Vec3f up = structure.ReadVec3();
+                Vec3f at = structure.ReadVec3();
+                Vec3f position = structure.ReadVec3();
+                int parent = structure.ReadI32();
+                uint flags = structure.ReadU32();
+                if (parent < -1 || parent >= (int)count)
+                {
+                    throw new InvalidDataException($"Frame {i} has invalid parent {parent} in {frameList}");
+                }
+
+                RwbsChunk extension = RwbsReader.RequireChunk(data, extensionOffset, frameList.EndOffset, 3);
+                frames.Add(new DffFrame(right, up, at, position, parent, flags, RwbsReader.ReadChildren(data, extension)));
+                extensionOffset = extension.EndOffset;
+            }
+
+            structure.RequireEnd();
+            if (extensionOffset != frameList.EndOffset)
+            {
+                throw new InvalidDataException($"Unexpected data after frame extensions in {frameList}");
+            }
+
+            return frames;
+        }
+
+        private static DffAtomic ReadAtomic(byte[] data, RwbsChunk chunk, int frames, int geometries)
+        {
+            RwbsChunk header = RwbsReader.RequireChunk(data, chunk.PayloadOffset, chunk.EndOffset, 1);
+            var structure = new RwbsPayloadReader(data, header);
+            uint frame = structure.ReadU32();
+            uint geometry = structure.ReadU32();
+            uint flags = structure.ReadU32();
+            structure.ReadU32();
+            structure.RequireEnd();
+            if (frame >= frames || geometry >= geometries)
+            {
+                throw new InvalidDataException($"Invalid frame {frame} or geometry {geometry} in {chunk}");
+            }
+
+            return new DffAtomic((int)frame, (int)geometry, flags, ReadExtensions(data, chunk, header.EndOffset));
+        }
+
+        private static DffGeometry ReadGeometry(byte[] data, RwbsChunk chunk)
+        {
+            RwbsChunk header = RwbsReader.RequireChunk(data, chunk.PayloadOffset, chunk.EndOffset, 1);
+            RwbsChunk materials = RwbsReader.RequireChunk(data, header.EndOffset, chunk.EndOffset, 8);
+            var structure = new RwbsPayloadReader(data, header);
+            uint flags = structure.ReadU32();
+            uint triangleCount = structure.ReadU32();
+            uint vertexCount = structure.ReadU32();
+            uint morphCount = structure.ReadU32();
+
+            if ((flags & 0x01000000) != 0)
+            {
+                throw new InvalidDataException($"Platform-native geometry is unsupported in {chunk}");
+            }
+
+            var geometry = new DffGeometry
+            {
+                Flags = flags,
+                TriangleCount = triangleCount,
+                VertexCount = vertexCount,
+                Materials = RwbsMaterials.ReadList(data, materials),
+                Extensions = ReadExtensions(data, chunk, materials.EndOffset),
+            };
+
+            if ((flags & 8) != 0)
+            {
+                structure.RequireCount(vertexCount, 4);
+                for (int i = 0; i < vertexCount; i++)
+                {
+                    geometry.VertexColors.Add(structure.ReadU32());
+                }
+            }
+
+            int uvCount = RwbsReader.GetTexCoordSetCount(flags);
+            for (int set = 0; set < uvCount; set++)
+            {
+                structure.RequireCount(vertexCount, 8);
+                var uv = new Vector2[(int)vertexCount];
+                for (int i = 0; i < uv.Length; i++)
+                {
+                    uv[i] = new Vector2(structure.ReadF32(), structure.ReadF32());
+                }
+
+                geometry.TexCoords.Add(uv);
+            }
+
+            structure.RequireCount(triangleCount, 8);
+            for (int i = 0; i < triangleCount; i++)
+            {
+                ushort b = structure.ReadU16();
+                ushort a = structure.ReadU16();
+                ushort material = structure.ReadU16();
+                ushort c = structure.ReadU16();
+                if (a >= vertexCount || b >= vertexCount || c >= vertexCount || material >= geometry.Materials.Count)
+                {
+                    throw new InvalidDataException($"Invalid triangle {i} in {chunk}");
+                }
+
+                geometry.Triangles.Add((a, b, c, material));
+            }
+
+            structure.RequireCount(morphCount, 24);
+            for (uint i = 0; i < morphCount; i++)
+            {
+                structure.ReadBytes(16); // Bounding sphere
+                bool hasPositions = structure.ReadU32() != 0;
+                bool hasNormals = structure.ReadU32() != 0;
+                if (hasPositions)
+                {
+                    ReadMorphVectors(ref structure, vertexCount, i == 0 ? geometry.Vertices : null);
+                }
+
+                if (hasNormals)
+                {
+                    ReadMorphVectors(ref structure, vertexCount, i == 0 ? geometry.Normals : null);
+                }
+            }
+
+            structure.RequireEnd();
+            return geometry;
+        }
+
+        private static void ReadMorphVectors(ref RwbsPayloadReader structure, uint count, List<Vec3f>? destination)
+        {
+            structure.RequireCount(count, 12);
+            if (destination == null)
+            {
+                structure.ReadBytes((int)count * 12);
+                return;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                destination.Add(structure.ReadVec3());
+            }
+        }
+
+        private static IReadOnlyList<RwbsChunk> ReadExtensions(byte[] data, RwbsChunk parent, int offset)
+        {
+            RwbsChunk extension = RwbsReader.RequireChunk(data, offset, parent.EndOffset, 3);
+            if (extension.EndOffset != parent.EndOffset)
+            {
+                throw new InvalidDataException($"Unexpected data after {extension} in {parent}");
+            }
+
+            return RwbsReader.ReadChildren(data, extension);
+        }
+    }
+
+    internal static class RwbsMaterials
+    {
+        private static readonly Encoding AssetEncoding = CreateAssetEncoding();
+
+        public static IReadOnlyList<DffMaterial> ReadList(byte[] data, RwbsChunk list)
+        {
+            RwbsChunk header = RwbsReader.RequireChunk(data, list.PayloadOffset, list.EndOffset, 1);
+            var structure = new RwbsPayloadReader(data, header);
+            uint count = structure.ReadU32();
+            structure.RequireCount(count, 4);
+            var materials = new List<DffMaterial>((int)count);
+            int offset = header.EndOffset;
+
+            for (int i = 0; i < count; i++)
+            {
+                int shared = structure.ReadI32();
+                if (shared == -1)
+                {
+                    RwbsChunk chunk = RwbsReader.RequireChunk(data, offset, list.EndOffset, 7);
+                    materials.Add(ReadMaterial(data, chunk));
+                    offset = chunk.EndOffset;
+                }
+                else if (shared >= 0 && shared < materials.Count)
+                {
+                    materials.Add(materials[shared]);
+                }
+                else
+                {
+                    throw new InvalidDataException($"Invalid shared material index {shared} in {list}");
+                }
+            }
+
+            structure.RequireEnd();
+            if (offset != list.EndOffset)
+            {
+                throw new InvalidDataException($"Unexpected data after materials in {list}");
+            }
+
+            return materials;
+        }
+
+        private static DffMaterial ReadMaterial(byte[] data, RwbsChunk chunk)
+        {
+            RwbsChunk header = RwbsReader.RequireChunk(data, chunk.PayloadOffset, chunk.EndOffset, 1);
+            var structure = new RwbsPayloadReader(data, header);
+            structure.ReadU32();
+            uint color = structure.ReadU32();
+            structure.ReadU32();
+            bool textured = structure.ReadU32() != 0;
+            structure.ReadBytes(12); // Surface properties
+            structure.RequireEnd();
+
+            int offset = header.EndOffset;
+            string name = string.Empty;
+            string alpha = string.Empty;
+            if (textured)
+            {
+                RwbsChunk texture = RwbsReader.RequireChunk(data, offset, chunk.EndOffset, 6);
+                (name, alpha) = ReadTextureNames(data, texture);
+                offset = texture.EndOffset;
+            }
+
+            RwbsChunk extension = RwbsReader.RequireChunk(data, offset, chunk.EndOffset, 3);
+            if (extension.EndOffset != chunk.EndOffset)
+            {
+                throw new InvalidDataException($"Unexpected data after {extension} in {chunk}");
+            }
+
+            return new DffMaterial(color, name, alpha, RwbsReader.ReadChildren(data, extension));
+        }
+
+        internal static (string Name, string Alpha) ReadTextureNames(byte[] data, RwbsChunk texture)
+        {
+            RwbsChunk sampler = RwbsReader.RequireChunk(data, texture.PayloadOffset, texture.EndOffset, 1);
+            if (sampler.PayloadLength != 4)
+            {
+                throw new InvalidDataException($"Expected a 4-byte sampler in {texture}");
+            }
+
+            RwbsChunk name = RwbsReader.RequireChunk(data, sampler.EndOffset, texture.EndOffset, 2);
+            RwbsChunk alpha = RwbsReader.RequireChunk(data, name.EndOffset, texture.EndOffset, 2);
+            RwbsChunk extension = RwbsReader.RequireChunk(data, alpha.EndOffset, texture.EndOffset, 3);
+            if (extension.EndOffset != texture.EndOffset)
+            {
+                throw new InvalidDataException($"Unexpected data after {extension} in {texture}");
+            }
+
+            return (ReadName(data, name), ReadName(data, alpha));
+        }
+
+        private static string ReadName(byte[] data, RwbsChunk chunk)
+        {
+            ReadOnlySpan<byte> bytes = data.AsSpan(chunk.PayloadOffset, chunk.PayloadLength);
+            int nul = bytes.IndexOf((byte)0);
+            return AssetEncoding.GetString(nul >= 0 ? bytes[..nul] : bytes);
+        }
+
+        private static Encoding CreateAssetEncoding()
+        {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            return Encoding.GetEncoding(936);
+        }
+    }
+}
