@@ -14,6 +14,9 @@ namespace Pal4.Core.Game
     /// <summary>A script-requested block load waiting for the loading screen.</summary>
     public sealed record Pal4PendingArenaLoad(string Scene, string Block, string DataBlock, bool ShowLoading);
 
+    /// <summary>An EVF event of the current block that transfers to another scene.</summary>
+    public sealed record Pal4MazeExit(string TriggerName, string Scene, string Block);
+
     /// <summary>PAL4 script host and session state shared by the CLI and UE driver.</summary>
     public sealed class Pal4GameSession
     {
@@ -44,6 +47,8 @@ namespace Pal4.Core.Game
         private CameraMotion? _cameraMotion;
 
         private readonly List<string> _transitions = new List<string>();
+        private bool _mazeExitsCached;
+        private List<Pal4MazeExit> _mazeExitsCache = new();
 
         public Pal4GameSession(Pal4ScriptLibrary library, float dialogSeconds = 2f / 60f)
         {
@@ -94,7 +99,10 @@ namespace Pal4.Core.Game
 
         public bool IsPlayerLocked { get; private set; }
 
-        public bool CanWalk => !IsPlayerLocked && !_vm.IsRunning && !IsPlayerMoving && PendingMovie == null && _cameraMotion == null;
+        public bool IsPlayerJumping => _leader.Jump != null;
+
+        public bool CanWalk => !IsPlayerLocked && !_vm.IsRunning && !IsPlayerMoving &&
+                               _leader.Jump == null && PendingMovie == null && _cameraMotion == null;
 
         public Pal4CameraPose? ScriptCameraPose { get; private set; }
         public Pal4CameraPose? FollowCameraPose { private get; set; }
@@ -284,6 +292,236 @@ namespace Pal4.Core.Game
             return true;
         }
 
+        /// <summary>True when a low obstacle is directly ahead and a floor exists beyond it.</summary>
+        public bool FindJumpSpot(out Vector3 landing) => FindJumpSpot(320f, out landing);
+
+        private bool FindJumpSpot(float maxDistance, out Vector3 landing)
+        {
+            landing = default;
+            if (!CanWalk || SceneData is not { } data || Scene is not { } scene || Block is not { } block)
+            {
+                return false;
+            }
+
+            Pal4BlockCollision? collision = data.GetCollision(scene, block);
+            return collision != null &&
+                   collision.TryFindJumpSpot(_leader.Position, PlayerForward(), maxDistance,
+                       out landing, out _);
+        }
+
+        /// <summary>Schedules a charged jump over the obstacle ahead (0..1 charge).</summary>
+        public bool TryJump(float charge)
+        {
+            if (!CanWalk || SceneData is not { } data || Scene is not { } scene || Block is not { } block)
+            {
+                return false;
+            }
+
+            Pal4BlockCollision? collision = data.GetCollision(scene, block);
+            if (collision == null) return false;
+            float maxDistance = 180f + Math.Clamp(charge, 0f, 1f) * 220f;
+            if (!collision.TryFindJumpSpot(_leader.Position, PlayerForward(), maxDistance,
+                    out Vector3 landing, out float obstacleTop))
+            {
+                return false;
+            }
+
+            float distance = Vector2.Distance(
+                new Vector2(_leader.Position.X, _leader.Position.Z),
+                new Vector2(landing.X, landing.Z));
+            float duration = Math.Clamp(0.45f + distance / 600f, 0.5f, 1.3f);
+            float height = Math.Clamp(obstacleTop - _leader.Position.Y + 60f, 100f, 260f);
+            _leader.Jump = (_leader.Position, landing, height, duration, 0f);
+            _leader.Move = null;
+            _leader.Action = null;
+            Log?.Invoke($"[game] jump {distance:0.#} units, height {height:0.#} (charge {charge:0.##})");
+            return true;
+        }
+
+        private Vector2 PlayerForward()
+        {
+            float radians = _leader.Angle * (MathF.PI / 180f);
+            return new Vector2(MathF.Sin(radians), MathF.Cos(radians));
+        }
+
+        private static void AdvancePlayerJump(PlayerState player, float deltaSeconds)
+        {
+            if (player.Jump is not { } jump) return;
+            float elapsed = jump.Elapsed + deltaSeconds;
+            if (elapsed >= jump.Duration)
+            {
+                player.Position = jump.To;
+                player.Jump = null;
+                return;
+            }
+
+            float t = elapsed / jump.Duration;
+            Vector3 horizontal = Vector3.Lerp(jump.From, jump.To, t);
+            player.Position = horizontal + Vector3.UnitY * (jump.Height * MathF.Sin(MathF.PI * t));
+            player.Jump = (jump.From, jump.To, jump.Height, jump.Duration, elapsed);
+        }
+
+        /// <summary>
+        /// Finds the current block's exit: the first EVF event whose script
+        /// requests a different scene. Each candidate runs in a throwaway
+        /// session seeded with the current shared globals, so story conditions
+        /// are respected without touching the live game state.
+        /// </summary>
+        public Pal4MazeExit? FindMazeExit()
+        {
+            IReadOnlyList<Pal4MazeExit> exits = FindMazeExits();
+            return exits.Count == 0 ? null : exits[0];
+        }
+
+        public IReadOnlyList<Pal4MazeExit> FindMazeExits()
+        {
+            if (_mazeExitsCached) return _mazeExitsCache;
+            _mazeExitsCached = true;
+            _mazeExitsCache.Clear();
+            if (SceneData is not { } data || Scene is not { } scene || Block is not { } block)
+            {
+                return _mazeExitsCache;
+            }
+
+            IReadOnlyList<EvfEvent>? triggers = data.GetTriggers(scene, block);
+            if (triggers == null) return _mazeExitsCache;
+
+            var probe = new Pal4GameSession(_library) { WaitForArenaLoading = true };
+            for (int slot = 0; slot < AsGlobalContext.SharedGlobalCount; slot++)
+            {
+                probe.SetSharedGlobal(slot, GetSharedGlobal(slot));
+            }
+
+            var exits = new List<(Pal4MazeExit Exit, float Distance)>();
+            var seen = new HashSet<(string Name, string Scene, string Block)>();
+            TryExit("", "");
+
+            void TryExit(string name, string function)
+            {
+                if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(function)) return;
+                AsModule? module = _library.GetModule(scene);
+                int index = module?.FunctionIndex(function) ?? -1;
+                // Only functions that actually call giArenaLoad can be exits;
+                // this keeps the probe to a handful of events per block.
+                if (module == null || index < 0 || !CallsArenaLoad(module, index)) return;
+                if (!probe.StartFunction(scene, function)) return;
+                for (int frame = 0; frame < 300 && probe.Vm.IsRunning && probe.PendingArenaLoad == null; frame++)
+                {
+                    probe.Tick(1f / 60f);
+                }
+
+                if (probe.PendingArenaLoad is not { } load ||
+                    string.Equals(load.Scene, scene, StringComparison.OrdinalIgnoreCase) ||
+                    !seen.Add((name, load.Scene, load.Block)))
+                {
+                    return;
+                }
+
+                exits.Add((new Pal4MazeExit(name, load.Scene, load.Block), DistanceTo(name)));
+            }
+
+            foreach (EvfEvent trigger in triggers)
+            {
+                TryExit(trigger.Name, trigger.Function.Function);
+            }
+
+            // GOB examine functions can also be exits (e.g. the Chaohu vine).
+            foreach (GobPlacement placement in Population.Objects)
+            {
+                if (placement.ExamineFunction.Length != 0) TryExit(placement.Name, placement.ExamineFunction);
+            }
+
+            float DistanceTo(string name)
+            {
+                foreach (EvfEvent trigger in triggers)
+                {
+                    if (string.Equals(trigger.Name, name, StringComparison.Ordinal))
+                    {
+                        return TriggerDistance(trigger);
+                    }
+                }
+
+                foreach (GobPlacement placement in Population.Objects)
+                {
+                    if (string.Equals(placement.Name, name, StringComparison.Ordinal))
+                    {
+                        return Vector2.Distance(new Vector2(placement.Position.X, placement.Position.Z),
+                            new Vector2(_leader.Position.X, _leader.Position.Z));
+                    }
+                }
+
+                return 0f;
+            }
+
+            // Closest first; EVF order is authoring order, the caller shows
+            // the destination and the player picks.
+            exits.Sort((a, b) => a.Distance.CompareTo(b.Distance));
+            foreach ((Pal4MazeExit exit, _) in exits) _mazeExitsCache.Add(exit);
+            return _mazeExitsCache;
+        }
+
+        private float TriggerDistance(EvfEvent trigger)
+        {
+            if (trigger.Vertices.Count == 0) return 0f;
+            double x = 0, z = 0;
+            foreach (EvfTriggerVertex vertex in trigger.Vertices)
+            {
+                x += vertex.Center.X;
+                z += vertex.Center.Z;
+            }
+
+            x /= trigger.Vertices.Count;
+            z /= trigger.Vertices.Count;
+            return Vector2.Distance(new Vector2((float)x, (float)z),
+                new Vector2(_leader.Position.X, _leader.Position.Z));
+        }
+
+        private static bool CallsArenaLoad(AsModule module, int functionIndex)
+        {
+            const int arenaLoadIndex = 64; // giArenaLoad in AsHostTable
+            foreach (AsInstruction instruction in module.Functions[functionIndex].Instructions)
+            {
+                if ((AsOpcode)instruction.Opcode != AsOpcode.CallSys || instruction.Operands.Length < 4)
+                {
+                    continue;
+                }
+
+                int operand = BitConverter.ToInt32(instruction.Operands, 0);
+                if (-operand - 1 == arenaLoadIndex) return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>Starts a detected maze exit (EVF trigger or GOB examine).</summary>
+        public bool UseMazeExit(Pal4MazeExit exit)
+        {
+            if (_vm.IsRunning || PendingMovie != null) return false;
+            if (SceneData is { } data && Scene != null && Block != null &&
+                data.FindTrigger(Scene, GetTriggerBlock(data, Scene, Block), exit.TriggerName) != null)
+            {
+                if (!FireTrigger(exit.TriggerName)) return false;
+                Log?.Invoke($"[game] maze exit {exit.TriggerName} -> {exit.Scene}/{exit.Block}");
+                return true;
+            }
+
+            foreach (GobPlacement placement in Population.Objects)
+            {
+                if (!string.Equals(placement.Name, exit.TriggerName, StringComparison.Ordinal) ||
+                    placement.ExamineFunction.Length == 0)
+                {
+                    continue;
+                }
+
+                AsModule? module = Scene == null ? null : _library.GetModule(Scene);
+                if (module == null || !_vm.SetFunctionByName(module, placement.ExamineFunction)) return false;
+                Log?.Invoke($"[game] maze exit {exit.TriggerName} -> {placement.ExamineFunction}");
+                return true;
+            }
+
+            return false;
+        }
+
         public GobPlacement? GetInteractionTarget()
         {
             if (!CanWalk) return null;
@@ -431,6 +669,8 @@ namespace Pal4.Core.Game
 
             if (setScene) Scene = scene;
             CompleteMovie();
+            PendingArenaLoad = null;
+            _arenaLoadReady = false;
             _vm.Reset();
             _vm.SetFunction(module, index);
             Log?.Invoke($"[game] enter {module.Functions[index].Name}");
@@ -471,6 +711,7 @@ namespace Pal4.Core.Game
                 }
             }
             AdvancePlayerMove(_leader, deltaSeconds);
+            AdvancePlayerJump(_leader, deltaSeconds);
             foreach (PlayerState player in _otherPlayers.Values)
             {
                 AdvancePlayerMove(player, deltaSeconds);
@@ -787,6 +1028,9 @@ namespace Pal4.Core.Game
             Population = population;
             _leader.Move = null;
             _leader.Action = null;
+            _leader.Jump = null;
+            _mazeExitsCached = false;
+            _mazeExitsCache.Clear();
             foreach (PlayerState player in _otherPlayers.Values)
             {
                 player.Move = null;
@@ -1027,6 +1271,7 @@ namespace Pal4.Core.Game
             public float? HideRemaining;
             public Pal4PlayerAction? Action;
             public (Vector3 Target, float Speed)? Move;
+            public (Vector3 From, Vector3 To, float Height, float Duration, float Elapsed)? Jump;
         }
 
         private AsHostResult FaceToNpc(AsVm vm, string name)

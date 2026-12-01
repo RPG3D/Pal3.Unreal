@@ -90,10 +90,21 @@ EVF 触发体是“底环 + 顶环”的棱柱：前一半顶点是底环，后�
 | 移动和转镜头 | WASD 按镜头方向移动（150 跑速），Q/R 转镜头（120°/s），按住鼠标右键拖动也可转镜头（1.0°/px）；触屏镜头 220°/s。桌面端光标常驻，右键捕获时锁定但保持可见。Android/iOS 使用左下移动摇杆和右下镜头摇杆；桌面预览设 `PAL4_TOUCH_STICK=1` |
 | 光标 | 桌面端常驻显示；右键拖动时锁定光标但保持可见 |
 | 交互 | 靠近出现头顶提示的物件后按 E。序章的剑和弓共用一次拾取交互。触屏点右下「交互」 |
+| 跳跃 | 靠近横倒树干等低矮障碍时，头顶出现原版黄色三帧箭头（`gy0:tiaoyuetishi1..3`）；按住空格蓄力、松开起跳，屏幕下方显示原版跳跃框（`JumpHintWindow.xml` 的红条+黑遮罩）。触屏点右侧「跳跃」用固定强蓄力起跳 |
 | 游戏内菜单 | Tab 打开或关闭，在本次会话内开关自动对话。触屏点右上「Menu」 |
 | 继续对白 | 默认等语音播完，缺语音文件时按字幕计时推进。关闭自动对话后等待空格，空格也可以结束当前语音并继续。触屏点右下「继续」 |
 
 GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`、`scene <场景>/<块>`、`skip-movie`、`item-count <道具编号>` 和 `global <槽>=<值>`。查询 `status` 可读取对白、镜头、交互目标、BGM 及 VM 状态；`location` 是 UE 坐标，`pal4` 是 PAL4 坐标，剧情点和 `gi*` 位置使用 PAL4。自动化可通过 `title-action` 和 `menu-action` 调用标题页与游戏内菜单的同一套操作。`play --walk` 从 `M01/1` 的测试进度开始，用来复测青鸾峰和石沉溪洞路线。
+
+### 跳跃
+
+原版跳跃是“按住空格蓄力、松开起跳”，并只在可跳点显示头顶黄色箭头。当前实现用碰撞体判定可跳点：从脚部+20 高度向前 90 单位打一条水平射线，命中的墙顶高出脚面 30..260 单位、且墙后有 180 以内落差的落脚地面，就视为可跳；箭头由 `gy0` 三帧序列循环，蓄力条用 `zhujiemian0` 的 `tiaoyuekuang`/`tiaoyuehongtiao`/`tiaoyueheitiao` 三张图，黑色遮罩随蓄力右移。跳跃是解析式抛物线（水平插值 + `sin(pi*t)` 高度），落点先经过碰撞验证，因此不会跳进墙里。触屏用固定 0.85 蓄力。
+
+巢湖 M05/1 的树干是低矮碰撞墙（约 120 高）：在 (1285,-315.7,1153) 面向 +X 可检测到 1.3 单位外的墙，落点 (1311,-315.7,1153)，CLI 蓄力 0.8 起跳后落到墙后，零 fault。
+
+### 迷宫出口或剧情点
+
+游戏内菜单新增「迷宫出口或剧情点」，与 PAL3 的入口对应：打开同一个列表，顶部先列出当前块的场景转移出口，其余是剧情点。出口检测在隔离的会话里逐个试跑候选函数，只在函数确实调用 `giArenaLoad` 且目标场景不同时记录；EVF 触发器和 GOB examine 函数都会扫描（例如巢湖的 `tengman` → `M06/1`），按离玩家的距离排序，标签显示目标场景/块。选择出口会直接执行该事件，由原有 loading/场景切换逻辑进入下一张地图。
 
 `Script/Tools/shot_pal4_menu.py`、`diag_pal4_newgame.py`、`diag_pal4_scene_loading.py` 通过 Remote Control 启动编辑器/PIE、驱动 GameHost 并截图；实机现场可直接用 RC `status` 和 `~/Library/Logs/Unreal Engine/SharpDemoEditor/SharpDemo.log` 查看场景、global、abort 和移动状态。
 
@@ -118,6 +129,8 @@ GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`�
 | 内置拾取 | M02/1 `item001`：`PropID=3000`、`num=1`，靠近后 target=item001，E 后背包 0→1、对象隐藏；石头/草药走同一 `GET_ITEM` 路径 |
 | 下山路口 | M02/1 现场 PAL4 (-1570.3,-1160.4,-1746.5)：target=`LinkObj01`（XZ 73.3 < 143），E 后 `func1001` → `giArenaLoad(M02/3)`，玩家 (-899.5,119.9,1167.6)；CLI 复现通过，待实机 |
 | 太平村出口 | Q02/Q02 `ev_Q02_Q02_14`（6 顶点三角柱）→ `func1024` → `giArenaLoad(M03/1)`。CLI 用真实碰撞从 (-1932.5,-70.7,-2161) 每步 5 单位向 +Z 走入触发，第 46 步切到 M03/1，零 fault/abort；同时验证 `FireTrigger` 直达 M03/1 |
+| 跳跃 | M05/1 树干：在 (1285,-315.7,1153) 面向 +X，`FindJumpSpot=True`，落点 (1311.3,-315.7,1153)；蓄力 0.8 起跳后落在墙后，零 fault。判定为低墙（30..260 高）+ 墙后地面 |
+| 迷宫出口 | M05/1 探测到 `ev_M05_1_3 → Q03/Q03S`、`ev_M05_1_0 → M07/1`、`tengman → M06/1`；`UseMazeExit` 执行事件并完成 `giArenaLoad`，零 fault |
 | 天空盒 | 仍黑（2026-12-01 实机）。M02/1 `1_sky.dff` 的 `yj01`/`yun` alpha 全 255；已排除单面剔除（改用 `M_Pal4Surface_Trans` 双面半透明后黑块仍在）。已记录，暂不修 |
 | 原版主菜单 | `startmenu` 解析原版 `MainWindow.xml` 与 `biaoti0/20/30` 图集：11 张静态切片 + 8 个按钮的 normal/hover/pressed 三态切片，1280×720 下统一 scale=1.2；按钮/logo/四角按原比例并锚定到对应边，四条边框带沿长轴拉伸补满四边；JSON-UMG 由 `Pal4StartMenuLayout` 生成，按钮三态由 `SetElementButtonImage` 设置；剧情点按钮逻辑区 `(184,472,132,55)`，`bottom_left` 锚点 |
 | 标题背景 | `uiWorld/zjm/ZJM.bsp`：7 个分区、5,880 个三角形、7 张漫反射纹理；相机 `(20,280,550)` → `(20,370,0)`、FOV 60。叠加 `ZJM_water`（1 个面）与 `ZJM_trans`（6 个面）两个半透明 DFF，按 `.uva` 的两关键帧做 `uv*scale+offset` 循环滚动（33.3s / 100s），材质 `M_Pal4Surface_Trans` |

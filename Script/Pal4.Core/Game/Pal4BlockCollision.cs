@@ -52,6 +52,69 @@ namespace Pal4.Core.Game
             return true;
         }
 
+        /// <summary>
+        /// Looks for a low wall directly ahead that can be jumped and a floor
+        /// beyond it. PAL4's tree-trunk obstacles are low collision walls whose
+        /// top is above the 30-unit step-up but below jump height.
+        /// </summary>
+        public bool TryFindJumpSpot(Vector3 from, Vector2 forward, float maxDistance,
+            out Vector3 landing, out float obstacleTop)
+        {
+            landing = default;
+            obstacleTop = from.Y;
+            float length = forward.Length();
+            if (length < 1e-4f || maxDistance <= 0) return false;
+            forward /= length;
+            var direction = new Vector3(forward.X, 0, forward.Y);
+
+            const float probeDistance = 90f;
+            const float bodyHeight = 20f;
+            var eye = from + Vector3.UnitY * bodyHeight;
+            float nearest = float.PositiveInfinity;
+            foreach (Triangle triangle in _walls)
+            {
+                if (!triangle.TryHit(eye, direction * probeDistance, out float t)) continue;
+                float distance = t * probeDistance;
+                if (distance >= nearest) continue;
+                nearest = distance;
+                obstacleTop = MathF.Max(triangle.A.Y, MathF.Max(triangle.B.Y, triangle.C.Y));
+            }
+
+            if (float.IsPositiveInfinity(nearest)) return false;
+            float height = obstacleTop - from.Y;
+            if (height <= 30f || height > 260f) return false;
+
+            // The obstacle must be close; then find a floor patch behind it.
+            if (nearest > probeDistance) return false;
+            float max = Math.Clamp(maxDistance, probeDistance, 420f);
+            for (float distance = nearest + 25f; distance <= max; distance += 15f)
+            {
+                Vector3 probe = from + direction * distance;
+                if (!TrySampleFloor(probe, 300f, out float floorY)) continue;
+                if (MathF.Abs(floorY - from.Y) > 180f) continue;
+                landing = new Vector3(probe.X, floorY, probe.Z);
+                return true;
+            }
+
+            return false;
+        }
+
+        private bool TrySampleFloor(Vector3 position, float maxDrop, out float floorY)
+        {
+            floorY = 0;
+            var start = position + Vector3.UnitY * maxDrop;
+            var ray = -Vector3.UnitY * (2f * maxDrop);
+            float nearest = float.PositiveInfinity;
+            foreach (Triangle triangle in _floor)
+            {
+                if (triangle.TryHit(start, ray, out float t) && t < nearest) nearest = t;
+            }
+
+            if (float.IsPositiveInfinity(nearest)) return false;
+            floorY = start.Y + ray.Y * nearest;
+            return true;
+        }
+
         public Vector3 ConstrainCamera(Vector3 focus, Vector3 desiredEye)
         {
             Vector3 offset = desiredEye - focus;

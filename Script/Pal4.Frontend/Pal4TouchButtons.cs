@@ -12,12 +12,13 @@ internal sealed class Pal4TouchButtons : IDisposable
     public const string Menu = "touch_menu";
     public const string Interact = "touch_interact";
     public const string Continue = "touch_continue";
+    public const string Jump = "touch_jump";
 
     private const string ActionButton = "touch_action";
     private const string LayoutPath = "Script/Pal4.Frontend/Layouts/Pal4TouchButtons.json";
 
     private URuntimeJsonWidget? _widget;
-    private (bool Menu, bool Interact, bool Continue, bool Skip) _visible;
+    private (bool Menu, bool Interact, bool Continue, bool Skip, bool Jump) _visible;
 
     public static bool IsSupported => Pal4TouchStick.IsSupported;
 
@@ -29,13 +30,14 @@ internal sealed class Pal4TouchButtons : IDisposable
         return clicked.ToString().ToLowerInvariant() switch
         {
             Menu when _visible.Menu => Menu,
+            Jump when _visible.Jump => Jump,
             ActionButton when _visible.Interact => Interact,
             ActionButton when _visible.Continue || _visible.Skip => Continue,
             _ => "",
         };
     }
 
-    public void Tick(bool inputBlocked, bool canWalk, bool dialogVisible, bool movie)
+    public void Tick(bool inputBlocked, bool canWalk, bool dialogVisible, bool movie, bool jumpAvailable)
     {
         if (!IsSupported) return;
 
@@ -43,10 +45,11 @@ internal sealed class Pal4TouchButtons : IDisposable
             Menu: !inputBlocked && !movie,
             Interact: !inputBlocked && canWalk && !dialogVisible,
             Continue: !inputBlocked && dialogVisible,
-            Skip: movie);
+            Skip: movie,
+            Jump: !inputBlocked && canWalk && !dialogVisible && jumpAvailable);
         if (_widget == null)
         {
-            if (!visible.Menu && !visible.Interact && !visible.Continue && !visible.Skip) return;
+            if (!visible.Menu && !visible.Interact && !visible.Continue && !visible.Skip && !visible.Jump) return;
             _widget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(LayoutPath, 130, false);
             if (_widget == null) return;
         }
@@ -55,9 +58,10 @@ internal sealed class Pal4TouchButtons : IDisposable
         _visible = visible;
 
         _widget.SetElementVisible(Menu, visible.Menu);
+        _widget.SetElementVisible(Jump, visible.Jump);
         _widget.SetElementVisible(ActionButton, visible.Interact || visible.Continue || visible.Skip);
         _widget.SetElementText(ActionButton, visible.Skip ? "跳过" : visible.Continue ? "继续" : "交互");
-        _widget.Visibility = visible.Menu || visible.Skip
+        _widget.Visibility = visible.Menu || visible.Skip || visible.Jump
             ? ESlateVisibility.SelfHitTestInvisible
             : ESlateVisibility.Collapsed;
     }

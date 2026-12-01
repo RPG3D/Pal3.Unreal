@@ -55,6 +55,7 @@ public partial class APal4Driver : AActor
     private float _untilPermissionCheck;
     private URuntimeJsonWidget? _storyMenu;
     private int _storyPage;
+    private readonly List<(string Label, Pal4StoryPoint? Point, Pal4MazeExit? Exit)> _storyEntries = new();
     private Pal4LoadingScreen? _sceneLoading;
     private Pal4PendingArenaLoad? _trackedArenaLoad;
     private float _sceneLoadingWait;
@@ -62,6 +63,11 @@ public partial class APal4Driver : AActor
     private Pal4StoryPoint? _pendingStoryPoint;
     private readonly Pal4TouchStick _touchStick = new();
     private readonly Pal4TouchButtons _touchButtons = new();
+    private Pal4JumpHint? _jumpHint;
+    private float _jumpCharge;
+    private bool _jumpHeld;
+    private float _jumpProbeTimer;
+    private bool _jumpSpot;
 
     internal bool ReturnToLauncherRequested { get; private set; }
 
@@ -204,7 +210,7 @@ public partial class APal4Driver : AActor
         {
             foreach (Pal4MenuOverlay overlay in _menuOverlays) overlay.Tick(deltaTime);
             if (UGameplayStatics.GetPlayerController(0) is { } titlePc) _touchStick.Tick(titlePc, false, false);
-            _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false, movie: false);
+            _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false, movie: false, jumpAvailable: false);
             PollMobileDataAccess(deltaTime);
             if (_titleMenu is not { } title) return;
             if (_storyMenu != null)
@@ -232,7 +238,7 @@ public partial class APal4Driver : AActor
             {
                 // In-game checkpoint list: pause the world while it is open.
                 TickStoryMenu();
-                _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false, movie: false);
+                _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false, movie: false, jumpAvailable: false);
                 if (UGameplayStatics.GetPlayerController(0) is { } storyPc) _touchStick.Tick(storyPc, false, false);
                 HideInteractionHint();
                 if (_storyMenu != null) _music?.Tick(game.CurrentMusic, game.MusicRevision, muted: false);
@@ -242,7 +248,8 @@ public partial class APal4Driver : AActor
             _touchButtons.Tick(inputBlocked: _gameMenu != null,
                 canWalk: game.CanWalk && !moviePending,
                 dialogVisible: game.IsDialogVisible && !moviePending,
-                movie: moviePending);
+                movie: moviePending,
+                jumpAvailable: game.CanWalk && _jumpSpot);
             string touchClick = _touchButtons.ConsumeClick();
 
             if (TickMovie(game, deltaTime, readSkipInput: true,
@@ -259,7 +266,7 @@ public partial class APal4Driver : AActor
                 advanceFromTouch: touchClick == Pal4TouchButtons.Continue);
             if (menuHandledInput)
             {
-                _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false, movie: false);
+                _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false, movie: false, jumpAvailable: false);
                 if (UGameplayStatics.GetPlayerController(0) is { } menuPc) _touchStick.Tick(menuPc, false, false);
                 HideInteractionHint();
                 _music?.Tick(game.CurrentMusic, game.MusicRevision, muted: false);
@@ -267,6 +274,7 @@ public partial class APal4Driver : AActor
             }
 
             APlayerController? controller = UGameplayStatics.GetPlayerController(0);
+            UpdateJump(game, controller, touchClick, deltaTime);
             if (game.CanWalk && controller != null &&
                 (controller.WasInputKeyJustPressed(Keys.E) || touchClick == Pal4TouchButtons.Interact))
             {
@@ -412,6 +420,12 @@ public partial class APal4Driver : AActor
                 // while it is open and a selection restarts the session.
                 RemoveGameMenu();
                 OpenStoryMenu();
+                return "ok";
+            case "pal4_menu_maze" when _gameMenu != null:
+                // PAL3-style "maze exit or story point": the same list with
+                // the block's scene-transfer events on top, then checkpoints.
+                RemoveGameMenu();
+                OpenStoryMenu(withMazeExits: true);
                 return "ok";
             case "pal4_menu_resume" when _gameMenu != null:
                 RemoveGameMenu();
@@ -612,9 +626,23 @@ public partial class APal4Driver : AActor
         DisposeMenuBackdrop();
     }
 
-    private void OpenStoryMenu()
+    private void OpenStoryMenu(bool withMazeExits = false)
     {
         if (_storyMenu != null) return;
+        _storyEntries.Clear();
+        if (withMazeExits && _game is { } session)
+        {
+            foreach (Pal4MazeExit exit in session.FindMazeExits())
+            {
+                _storyEntries.Add(($"迷宫出口 → {exit.Scene}/{exit.Block}", null, exit));
+            }
+        }
+
+        foreach (Pal4StoryPoint point in Pal4StoryPoints.All)
+        {
+            _storyEntries.Add((point.Label, point, null));
+        }
+
         try
         {
             _storyMenu = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
@@ -642,7 +670,7 @@ public partial class APal4Driver : AActor
     {
         if (_storyMenu is not { } menu) return;
 
-        int total = Pal4StoryPoints.All.Count;
+        int total = _storyEntries.Count;
         int pages = Math.Max(1, (total + StoryRowsPerPage - 1) / StoryRowsPerPage);
         _storyPage = Math.Clamp(_storyPage, 0, pages - 1);
         for (int slot = 0; slot < StoryRowsPerPage; slot++)
@@ -651,7 +679,7 @@ public partial class APal4Driver : AActor
             string row = "story_" + slot.ToString(System.Globalization.CultureInfo.InvariantCulture);
             bool visible = index < total;
             menu.SetElementVisible(row, visible);
-            if (visible) menu.SetElementText(row, Pal4StoryPoints.All[index].Label);
+            if (visible) menu.SetElementText(row, _storyEntries[index].Label);
         }
 
         menu.SetElementText("story_page", $"{_storyPage + 1}/{pages}");
@@ -688,10 +716,26 @@ public partial class APal4Driver : AActor
             int.TryParse(action.AsSpan(6), out int slot) && slot < StoryRowsPerPage)
         {
             int index = _storyPage * StoryRowsPerPage + slot;
-            if (index < Pal4StoryPoints.All.Count)
+            if (index >= _storyEntries.Count) return;
+            (string label, Pal4StoryPoint? point, Pal4MazeExit? exit) = _storyEntries[index];
+            if (exit != null)
             {
-                TryStartStoryPoint(Pal4StoryPoints.All[index]);
+                CloseStoryMenu();
+                if (_game is { } session && session.UseMazeExit(exit))
+                {
+                    StopDialogVoice();
+                    RestoreGameplayInput();
+                }
+                else
+                {
+                    UnrealSharp.Log.UnrealLogger.LogWarning(
+                        "Pal4", $"[pal4] maze exit '{label}' could not start");
+                }
+
+                return;
             }
+
+            if (point != null) TryStartStoryPoint(point);
         }
     }
 
@@ -829,6 +873,11 @@ public partial class APal4Driver : AActor
     {
         _sceneLoading?.Dispose();
         _sceneLoading = null;
+        _jumpHint?.Dispose();
+        _jumpHint = null;
+        _jumpSpot = false;
+        _jumpHeld = false;
+        _jumpCharge = 0f;
         RemoveGameMenu();
         if (_interactionHint != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_interactionHint);
         _interactionHint = null;
@@ -1216,6 +1265,65 @@ public partial class APal4Driver : AActor
         // The reference uses a vertical field of view for portrait viewports.
         double halfVertical = RenderWareReferenceFieldOfView * Math.PI / 360;
         return (float)(2 * Math.Atan(Math.Tan(halfVertical) * aspect) * 180 / Math.PI);
+    }
+
+    /// <summary>
+    /// Charge-and-release jump next to a low obstacle, matching the original
+    /// hold-Space bar. Touch uses a fixed strong charge on the 跳跃 button.
+    /// </summary>
+    private void UpdateJump(Pal4GameSession game, APlayerController? controller, string touchClick,
+        float deltaTime)
+    {
+        _jumpProbeTimer -= deltaTime;
+        if (_jumpProbeTimer <= 0f)
+        {
+            _jumpProbeTimer = 0.12f;
+            _jumpSpot = game.CanWalk && game.FindJumpSpot(out _);
+        }
+
+        bool canJump = _jumpSpot && game.CanWalk;
+        bool charging = false;
+        if (controller != null && canJump)
+        {
+            bool held = controller.IsInputKeyDown(Keys.SpaceBar);
+            if (held)
+            {
+                _jumpHeld = true;
+                _jumpCharge = Math.Min(1f, _jumpCharge + deltaTime / 1.2f);
+                charging = true;
+            }
+            else if (_jumpHeld)
+            {
+                _jumpHeld = false;
+                game.TryJump(Math.Max(0.35f, _jumpCharge));
+                _jumpCharge = 0f;
+            }
+        }
+        else
+        {
+            _jumpHeld = false;
+            _jumpCharge = 0f;
+        }
+
+        if (touchClick == Pal4TouchButtons.Jump && canJump)
+        {
+            game.TryJump(0.85f);
+        }
+
+        _jumpHint ??= Pal4JumpHint.TryCreate(ResolveDataRoot());
+        _jumpHint?.SetArrow(canJump);
+        _jumpHint?.SetBar(charging, _jumpCharge);
+        if (canJump && controller != null)
+        {
+            Vector3 player = game.PlayerPosition;
+            if (UWidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(controller,
+                    Pal4WorldView.ToUnreal(player.X, player.Y + 90f, player.Z),
+                    out FVector2D screen, false))
+            {
+                _jumpHint?.SetArrowScreenPosition(screen);
+            }
+        }
+        _jumpHint?.Tick(deltaTime);
     }
 
     private bool ReadMovement(Pal4GameSession game, float deltaTime, (Vector2 Movement, float CameraX) touch)
