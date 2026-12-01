@@ -77,6 +77,8 @@ macOS/Linux 将 `$data` 换成对应 `gamedata` 路径即可；本机为 `/Volum
 
 木屋 Q01/N02、N03 房间入口回退到 `Q01_N01_init`；无 init 的场景块按 data-only 加载，避免 `giArenaLoad` abort。
 
+EVF 触发体是“底环 + 顶环”的棱柱：前一半顶点是底环，后一半是顶环。除常见的 4/8 顶点外，游戏还使用 6（三角柱）、10（五边柱）和更多边的棱柱；`Pal4BlockCollision.FindCrossedTrigger` 现在按任意偶数顶点数生成端盖和侧面，并跳过没有脚本函数的 wall/leaping_area 辅助体，避免它们抢在真实触发器前面。太平村出口 `ev_Q02_Q02_14`（6 顶点）→ `func1024` → `giArenaLoad(M03/1)` 由此恢复。
+
 入口解析的完整分层顺序见“代码分层”；`giArenaLoad(loading=True)` 的加载屏行为见“Loading 界面”。
 
 | 操作 | 按键与行为 |
@@ -106,13 +108,14 @@ GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`�
 | 全 `*_init` smoke | 125 个入口，40 帧上限，66 次桩调用，零 fault/abort |
 | `play --walk` | 按 60 Hz 模拟输入，走 161 步跨过 `ev_M01_1_6`，再走 836 步跨过 `ev_M01_1_7`。路线为 `M01/1 → Q01/Q01 → M01/1`。共 188 句对白、`global[0]=11100`、150 次桩调用，零 fault/abort，回场后可移动；速度改为 75/150 后以 60000 帧预算复测仍为 188 句/11100 |
 | `Q01/N01` BSP 与纹理 | 16 个绘制分区、6,332 个三角形。12 张漫反射、2 张光照贴图，其中一张为 PNG，零缺失 |
-| VM 与格式回归 | `tools/Pal4Tests` 19 项通过：位运算、除法边界、跳转/操作数越界、UTF-8 字符串长度、fault 恢复、DDS DXT1/DXT3/DXT5/RGB 解码 |
+| VM 与格式回归 | `tools/Pal4Tests` 26 项通过：位运算、除法边界、跳转/操作数越界、UTF-8 字符串长度、fault 恢复、DDS DXT1/DXT3/DXT5/RGB 解码、4/6/8/10/16 顶点 EVF 棱柱与无函数辅助体过滤 |
 | 纹理格式普查 | 9 个归档共 1,846 张 DDS 解码零失败：DXT5 为主，DXT3 25 张（UI/特效/物件），未压缩 RGB 2 张（2d） |
 | 剧情点 | `Pal4.Cli story` 验证 6 个节点：开场重放 12 句对白并推进到 10400；10400/11100/11400/Q01/Q01/新下山点直接进入可行动状态，零 fault/abort；Q01/N02、Q01/N03 房间入口回退到 `Q01_N01_init`，分别推进到 11500 和 M02/1 20200；`qingluan-descent` 以 global0=20200 进入 M02/1 并落在 (-30,-140,143) |
 | Q01 房间入口 | `Q01/N02` 55 句→11500，`Q01/N03` 76 句→M02/1 20200，零 abort；无 init 的场景块 data-only 加载，不再 abort |
 | 输入与光标 | 右键 1.0°/px、Q/R 120°/s、触屏 220°/s、手动 150 跑速 C03、delta 0.05s；桌面 GameAndUI + `LockOnCapture` + 光标常驻；移动时 locomotion 优先于剧情动作，木屋内云天河滑步与最后剧情点浮空已实机通过；光标/右键手感待确认 |
 | 内置拾取 | M02/1 `item001`：`PropID=3000`、`num=1`，靠近后 target=item001，E 后背包 0→1、对象隐藏；石头/草药走同一 `GET_ITEM` 路径 |
 | 下山路口 | M02/1 现场 PAL4 (-1570.3,-1160.4,-1746.5)：target=`LinkObj01`（XZ 73.3 < 143），E 后 `func1001` → `giArenaLoad(M02/3)`，玩家 (-899.5,119.9,1167.6)；CLI 复现通过，待实机 |
+| 太平村出口 | Q02/Q02 `ev_Q02_Q02_14`（6 顶点三角柱）→ `func1024` → `giArenaLoad(M03/1)`。CLI 用真实碰撞从 (-1932.5,-70.7,-2161) 每步 5 单位向 +Z 走入触发，第 46 步切到 M03/1，零 fault/abort；同时验证 `FireTrigger` 直达 M03/1 |
 | 天空盒 | 仍黑（2026-12-01 实机）。M02/1 `1_sky.dff` 的 `yj01`/`yun` alpha 全 255；已排除单面剔除（改用 `M_Pal4Surface_Trans` 双面半透明后黑块仍在）。已记录，暂不修 |
 | 原版主菜单 | `startmenu` 解析原版 `MainWindow.xml` 与 `biaoti0/20/30` 图集：11 张静态切片 + 8 个按钮的 normal/hover/pressed 三态切片，1280×720 下统一 scale=1.2；按钮/logo/四角按原比例并锚定到对应边，四条边框带沿长轴拉伸补满四边；JSON-UMG 由 `Pal4StartMenuLayout` 生成，按钮三态由 `SetElementButtonImage` 设置；剧情点按钮逻辑区 `(184,472,132,55)`，`bottom_left` 锚点 |
 | 标题背景 | `uiWorld/zjm/ZJM.bsp`：7 个分区、5,880 个三角形、7 张漫反射纹理；相机 `(20,280,550)` → `(20,370,0)`、FOV 60。叠加 `ZJM_water`（1 个面）与 `ZJM_trans`（6 个面）两个半透明 DFF，按 `.uva` 的两关键帧做 `uv*scale+offset` 循环滚动（33.3s / 100s），材质 `M_Pal4Surface_Trans` |
@@ -158,7 +161,7 @@ GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`�
 | [Pal4SurfaceMaterial](../../Script/Pal4.Frontend/Pal4SurfaceMaterial.cs) | PAL4 专用不透明、遮罩和半透明材质，按 UV0 读漫反射、UV1 读烘焙光照。UE 网格与纹理上传继续使用通用接口。[材质资产](../../Content/PAL4/Materials) · [生成脚本](../../Script/Tools/make_pal4_materials.py) |
 | [Pal4StoryPoint](../../Script/Pal4.Core/Game/Pal4StoryPoint.cs) | 6 个剧情点、进度和入口位置 |
 | [GameDataPaths](../../Script/GameHost.Contracts/GameDataPaths.cs) | `Saved/GameHost/GamePaths.ini` 的每游戏数据目录 |
-| [Pal4.Cli](../../Script/Pal4.Cli) + [Pal4Tests](../../tools/Pal4Tests) | 无编辑器 headless 验证：CSB、smoke、play、story、EVF、格式；19 项 VM/DDS 单测 |
+| [Pal4.Cli](../../Script/Pal4.Cli) + [Pal4Tests](../../tools/Pal4Tests) | 无编辑器 headless 验证：CSB、smoke、play、story、EVF、格式；26 项 VM/DDS/EVF 单测 |
 
 `AsVm` 按 ABI 槽调用宿主并检查弹栈字节数。`giArenaLoad` 保留数据子块，切换前解析目标入口，换块时清理旧周期任务、移动、对白和可见性状态。场景入口按 `scene_dataBlock_init` → `scene_block_init` → 房间基块约定（N02/N03→N01）→ `scene_1_init` 分层解析；没有 init 的块按 data-only 加载，不再 abort。UE 里 `giArenaLoad` 通过 `PendingArenaLoad` 先给 loading 0.25s，CLI 不等待。
 
