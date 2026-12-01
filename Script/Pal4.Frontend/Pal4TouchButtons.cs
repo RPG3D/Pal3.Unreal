@@ -37,7 +37,8 @@ internal sealed class Pal4TouchButtons : IDisposable
         };
     }
 
-    public void Tick(bool inputBlocked, bool canWalk, bool dialogVisible, bool movie, bool jumpAvailable)
+    public void Tick(bool inputBlocked, bool canWalk, bool dialogVisible, bool movie, bool jumpAvailable,
+        bool interactionAvailable)
     {
         if (!IsSupported) return;
 
@@ -60,7 +61,8 @@ internal sealed class Pal4TouchButtons : IDisposable
         _widget.SetElementVisible(Menu, visible.Menu);
         _widget.SetElementVisible(Jump, visible.Jump);
         _widget.SetElementVisible(ActionButton, visible.Interact || visible.Continue || visible.Skip);
-        _widget.SetElementText(ActionButton, visible.Skip ? "跳过" : visible.Continue ? "继续" : "交互");
+        _widget.SetElementText(ActionButton, visible.Skip ? "跳过" : visible.Continue ? "继续"
+            : interactionAvailable ? "交互" : jumpAvailable ? "跳跃" : "交互");
         _widget.Visibility = visible.Menu || visible.Skip || visible.Jump
             ? ESlateVisibility.SelfHitTestInvisible
             : ESlateVisibility.Collapsed;

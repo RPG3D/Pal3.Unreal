@@ -684,6 +684,14 @@ namespace Pal4.Core.Game
                 throw new ArgumentOutOfRangeException(nameof(slot));
             }
 
+            // The maze exit probe depends on the story progress; a change
+            // inside the same block must not keep a stale exit list.
+            if (slot == 0 && _context.Vars[slot] != value)
+            {
+                _mazeExitsCached = false;
+                _mazeExitsCache.Clear();
+            }
+
             _context.Vars[slot] = value;
         }
 

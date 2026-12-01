@@ -45,6 +45,8 @@ namespace Pal4.Core.Game
             // just north of the exit trigger ev_Q02_Q02_14 -> M03/1.
             new("taiping-exit", "太平村 · 离开（被赶出后）", "Q02", "Q02", 20600,
                 X: -1942f, Y: -79.8f, Z: -1838f),
+            new("chaohu-entry", "巢湖 · 迷宫入口", "M05", "1", 20900,
+                X: 1525.3f, Y: -281.5f, Z: 1837.6f),
         ];
 
         public static Pal4StoryPoint? Find(string id)

@@ -41,6 +41,7 @@ public partial class APal4Driver : AActor
     private URuntimeJsonWidget? _dialogWidget;
     private URuntimeJsonWidget? _gameMenu;
     private URuntimeJsonWidget? _interactionHint;
+    private string _interactionPrompt = string.Empty;
     private Pal4WorldView? _worldView;
     private Pal4PlayerView? _playerView;
     private Pal4SceneEntitiesView? _sceneEntities;
@@ -210,7 +211,7 @@ public partial class APal4Driver : AActor
         {
             foreach (Pal4MenuOverlay overlay in _menuOverlays) overlay.Tick(deltaTime);
             if (UGameplayStatics.GetPlayerController(0) is { } titlePc) _touchStick.Tick(titlePc, false, false);
-            _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false, movie: false, jumpAvailable: false);
+            _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false, movie: false, jumpAvailable: false, interactionAvailable: false);
             PollMobileDataAccess(deltaTime);
             if (_titleMenu is not { } title) return;
             if (_storyMenu != null)
@@ -238,7 +239,7 @@ public partial class APal4Driver : AActor
             {
                 // In-game checkpoint list: pause the world while it is open.
                 TickStoryMenu();
-                _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false, movie: false, jumpAvailable: false);
+                _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false, movie: false, jumpAvailable: false, interactionAvailable: false);
                 if (UGameplayStatics.GetPlayerController(0) is { } storyPc) _touchStick.Tick(storyPc, false, false);
                 HideInteractionHint();
                 if (_storyMenu != null) _music?.Tick(game.CurrentMusic, game.MusicRevision, muted: false);
@@ -249,7 +250,8 @@ public partial class APal4Driver : AActor
                 canWalk: game.CanWalk && !moviePending,
                 dialogVisible: game.IsDialogVisible && !moviePending,
                 movie: moviePending,
-                jumpAvailable: game.CanWalk && _jumpSpot);
+                jumpAvailable: game.CanWalk && _jumpSpot,
+                interactionAvailable: game.CanWalk && game.GetInteractionTarget() != null);
             string touchClick = _touchButtons.ConsumeClick();
 
             if (TickMovie(game, deltaTime, readSkipInput: true,
@@ -266,7 +268,7 @@ public partial class APal4Driver : AActor
                 advanceFromTouch: touchClick == Pal4TouchButtons.Continue);
             if (menuHandledInput)
             {
-                _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false, movie: false, jumpAvailable: false);
+                _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false, movie: false, jumpAvailable: false, interactionAvailable: false);
                 if (UGameplayStatics.GetPlayerController(0) is { } menuPc) _touchStick.Tick(menuPc, false, false);
                 HideInteractionHint();
                 _music?.Tick(game.CurrentMusic, game.MusicRevision, muted: false);
@@ -278,7 +280,11 @@ public partial class APal4Driver : AActor
             if (game.CanWalk && controller != null &&
                 (controller.WasInputKeyJustPressed(Keys.E) || touchClick == Pal4TouchButtons.Interact))
             {
-                game.TryInteract();
+                // Near a jumpable trunk the same key/button crosses it.
+                if (!game.TryInteract() && _jumpSpot)
+                {
+                    game.TryJump(0.8f);
+                }
             }
 
             (Vector2 Movement, float CameraX) touch = controller != null
@@ -1392,23 +1398,54 @@ public partial class APal4Driver : AActor
 
     private void UpdateInteractionHint(Pal4GameSession game)
     {
-        if (game.GetInteractionTarget() is not { } target || UGameplayStatics.GetPlayerController(0) is not { } controller)
+        if (UGameplayStatics.GetPlayerController(0) is not { } controller)
         {
             HideInteractionHint();
             return;
         }
 
-        FVector position = _sceneEntities != null && _sceneEntities.TryGetPropHintPosition(target.Name, out FVector aboveProp)
-            ? aboveProp : Pal4WorldView.ToUnreal(target.Position.X, target.Position.Y + 38f, target.Position.Z);
+        GobPlacement? target = game.GetInteractionTarget();
+        FVector position;
+        string prompt;
+        if (target != null)
+        {
+            position = _sceneEntities != null && _sceneEntities.TryGetPropHintPosition(target.Name, out FVector aboveProp)
+                ? aboveProp
+                : Pal4WorldView.ToUnreal(target.Position.X, target.Position.Y + 38f, target.Position.Z);
+            prompt = Pal4TouchStick.IsSupported ? "交互" : "E  交互";
+        }
+        else if (_jumpSpot && game.CanWalk)
+        {
+            Vector3 player = game.PlayerPosition;
+            // Above the yellow arrow (which sits at +90), so both stay readable.
+            position = Pal4WorldView.ToUnreal(player.X, player.Y + 140f, player.Z);
+            prompt = Pal4TouchStick.IsSupported ? "跳跃" : "E  跳跃";
+        }
+        else
+        {
+            HideInteractionHint();
+            return;
+        }
+
         if (!UWidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(controller, position, out var screen, false))
         {
             HideInteractionHint();
             return;
         }
 
-        _interactionHint ??= URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
-            "Script/Pal3.Frontend/Layouts/Pal3InteractionHint.json", 55, false);
+        if (_interactionHint == null)
+        {
+            _interactionHint = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
+                "Script/Pal3.Frontend/Layouts/Pal3InteractionHint.json", 55, false);
+            // A fresh widget starts with the layout's default prompt.
+            _interactionPrompt = string.Empty;
+        }
         if (_interactionHint == null) return;
+        if (_interactionPrompt != prompt)
+        {
+            _interactionHint.SetElementText("prompt", prompt);
+            _interactionPrompt = prompt;
+        }
         _interactionHint.SetElementRenderTranslation("target", screen);
         _interactionHint.Visibility = ESlateVisibility.HitTestInvisible;
     }

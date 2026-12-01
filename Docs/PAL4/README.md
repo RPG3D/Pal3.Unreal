@@ -68,6 +68,7 @@ macOS/Linux 将 `$data` 换成对应 `gamedata` 路径即可；本机为 `/Volum
 | 青鸾峰 · 树屋过场后（下山） | `M02/1` | 20200 | `Q01.func2005` 的 `Pal4B.bik` 播完后，直接落在下山入口 (-30,-140,143) |
 | 太平村 · 初入（村口过场） | `Q02/Q02` | 20200 | 落在村口 (-411.3,221.4,1477.6)；`Q02_Q02_init` 检测到 20200 会播放 `func2001` 村口过场，结束写 20300 |
 | 太平村 · 离开（被赶出后） | `Q02/Q02` | 20600 | 被赶出过场 `func2002` 结束后的位置 (-1942,-79.8,-1838)，由玩家自己走进出口 `ev_Q02_Q02_14` → M03/1 |
+| 巢湖 · 迷宫入口 | `M05/1` | 20900 | 落在 (1525.3,-281.5,1837.6)；向北走就是第一段横倒树干，可直接测跳跃 |
 
 剧情点表在 [`Pal4StoryPoint.cs`](../../Script/Pal4.Core/Game/Pal4StoryPoint.cs)，逐点用 `Pal4.Cli story` 验证。标题页的读档入口暂未开放。`qingluan-after-tomb` 供墓室段结束后续玩；`qingluan-house` 从木屋大厅进入 N02/N03 房间继续小猪逃跑剧情；`qingluan-descent` 跳过树屋对白和 `Pal4B` 过场，直接开始下山。
 
@@ -90,7 +91,7 @@ EVF 触发体是“底环 + 顶环”的棱柱：前一半顶点是底环，后�
 | 移动和转镜头 | WASD 按镜头方向移动（150 跑速），Q/R 转镜头（120°/s），按住鼠标右键拖动也可转镜头（1.0°/px）；触屏镜头 220°/s。桌面端光标常驻，右键捕获时锁定但保持可见。Android/iOS 使用左下移动摇杆和右下镜头摇杆；桌面预览设 `PAL4_TOUCH_STICK=1` |
 | 光标 | 桌面端常驻显示；右键拖动时锁定光标但保持可见 |
 | 交互 | 靠近出现头顶提示的物件后按 E。序章的剑和弓共用一次拾取交互。触屏点右下「交互」 |
-| 跳跃 | 靠近横倒树干等低矮障碍时，头顶出现原版黄色三帧箭头（`gy0:tiaoyuetishi1..3`）；按住空格蓄力、松开起跳，屏幕下方显示原版跳跃框（`JumpHintWindow.xml` 的红条+黑遮罩）。触屏点右侧「跳跃」用固定强蓄力起跳 |
+| 跳跃 | 靠近横倒树干等低矮障碍时，头顶出现「E 跳跃」（触屏「跳跃」）交互提示和原版黄色三帧箭头（`gy0:tiaoyuetishi1..3`）；按 E、触屏「交互」（此时按钮显示「跳跃」）或「跳跃」按钮都能直接跳过去；桌面也可按住空格蓄力、松开起跳，显示原版跳跃框（`JumpHintWindow.xml` 的红条+黑遮罩） |
 | 游戏内菜单 | Tab 打开或关闭，在本次会话内开关自动对话。触屏点右上「Menu」 |
 | 继续对白 | 默认等语音播完，缺语音文件时按字幕计时推进。关闭自动对话后等待空格，空格也可以结束当前语音并继续。触屏点右下「继续」 |
 
@@ -98,7 +99,7 @@ GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`�
 
 ### 跳跃
 
-原版跳跃是“按住空格蓄力、松开起跳”，并只在可跳点显示头顶黄色箭头。当前实现用碰撞体判定可跳点：从脚部+20 高度向前 90 单位打一条水平射线，命中的墙顶高出脚面 30..260 单位、且墙后有 180 以内落差的落脚地面，就视为可跳；箭头由 `gy0` 三帧序列循环，蓄力条用 `zhujiemian0` 的 `tiaoyuekuang`/`tiaoyuehongtiao`/`tiaoyueheitiao` 三张图，黑色遮罩随蓄力右移。跳跃是解析式抛物线（水平插值 + `sin(pi*t)` 高度），落点先经过碰撞验证，因此不会跳进墙里。触屏用固定 0.85 蓄力。
+原版跳跃是“按住空格蓄力、松开起跳”，并只在可跳点显示头顶黄色箭头。当前实现用碰撞体判定可跳点：从脚部+20 高度向前 90 单位打一条水平射线，命中的墙顶高出脚面 30..260 单位、且墙后有 180 以内落差的落脚地面，就视为可跳；箭头由 `gy0` 三帧序列循环，蓄力条用 `zhujiemian0` 的 `tiaoyuekuang`/`tiaoyuehongtiao`/`tiaoyueheitiao` 三张图，黑色遮罩随蓄力右移。跳跃是解析式抛物线（水平插值 + `sin(pi*t)` 高度），落点先经过碰撞验证，因此不会跳进墙里。交互提示与 GOB 提示共用 `Pal3InteractionHint.json`：可跳时在头顶显示「E 跳跃」/「跳跃」，按 E 或触屏「交互」以 0.8 蓄力起跳，触屏「跳跃」按钮用 0.85；桌面仍可用空格从 0 到 1 蓄力。
 
 巢湖 M05/1 的树干是低矮碰撞墙（约 120 高）：在 (1285,-315.7,1153) 面向 +X 可检测到 1.3 单位外的墙，落点 (1311,-315.7,1153)，CLI 蓄力 0.8 起跳后落到墙后，零 fault。
 
@@ -123,7 +124,7 @@ GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`�
 | `Q01/N01` BSP 与纹理 | 16 个绘制分区、6,332 个三角形。12 张漫反射、2 张光照贴图，其中一张为 PNG，零缺失 |
 | VM 与格式回归 | `tools/Pal4Tests` 26 项通过：位运算、除法边界、跳转/操作数越界、UTF-8 字符串长度、fault 恢复、DDS DXT1/DXT3/DXT5/RGB 解码、4/6/8/10/16 顶点 EVF 棱柱与无函数辅助体过滤 |
 | 纹理格式普查 | 9 个归档共 1,846 张 DDS 解码零失败：DXT5 为主，DXT3 25 张（UI/特效/物件），未压缩 RGB 2 张（2d） |
-| 剧情点 | `Pal4.Cli story` 验证 8 个节点：开场重放 12 句对白并推进到 10400；10400/11100/11400/Q01/Q01/新下山点直接进入可行动状态，零 fault/abort；Q01/N02、Q01/N03 房间入口回退到 `Q01_N01_init`，分别推进到 11500 和 M02/1 20200；`qingluan-descent` 以 global0=20200 进入 M02/1 并落在 (-30,-140,143)；`taiping-entry` 播放 34 句村口对白后到 20300，`taiping-exit` 以 20600 从出口走位到 M03/1 |
+| 剧情点 | `Pal4.Cli story` 验证 9 个节点：开场重放 12 句对白并推进到 10400；10400/11100/11400/Q01/Q01/新下山点直接进入可行动状态，零 fault/abort；Q01/N02、Q01/N03 房间入口回退到 `Q01_N01_init`，分别推进到 11500 和 M02/1 20200；`qingluan-descent` 以 global0=20200 进入 M02/1 并落在 (-30,-140,143)；`taiping-entry` 播放 34 句村口对白后到 20300，`taiping-exit` 以 20600 从出口走位到 M03/1 |
 | Q01 房间入口 | `Q01/N02` 55 句→11500，`Q01/N03` 76 句→M02/1 20200，零 abort；无 init 的场景块 data-only 加载，不再 abort |
 | 输入与光标 | 右键 1.0°/px、Q/R 120°/s、触屏 220°/s、手动 150 跑速 C03、delta 0.05s；桌面 GameAndUI + `LockOnCapture` + 光标常驻；移动时 locomotion 优先于剧情动作，木屋内云天河滑步与最后剧情点浮空已实机通过；光标/右键手感待确认 |
 | 内置拾取 | M02/1 `item001`：`PropID=3000`、`num=1`，靠近后 target=item001，E 后背包 0→1、对象隐藏；石头/草药走同一 `GET_ITEM` 路径 |
@@ -174,7 +175,7 @@ GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`�
 | [Pal4MoviePlayback](../../Script/Pal4.Frontend/Pal4MoviePlayback.cs) + [RuntimeBinkVideo](../../Source/RuntimeBinkVideo) | `.bik` 运行时转换（ffmpeg/VLC）、`Saved/Movies/PAL4` 缓存、加载/跳过 |
 | [CeguiLayoutTranslator](../../Script/Pal4.Frontend/CeguiLayoutTranslator.cs) | 将项目的标题页和游戏内菜单 XML 转为内存 JSON，覆盖容器、文本、图像、按钮和统一尺寸。主题和按键映射由同目录 JSON 提供，布局随 UFS 暂存 |
 | [Pal4SurfaceMaterial](../../Script/Pal4.Frontend/Pal4SurfaceMaterial.cs) | PAL4 专用不透明、遮罩和半透明材质，按 UV0 读漫反射、UV1 读烘焙光照。UE 网格与纹理上传继续使用通用接口。[材质资产](../../Content/PAL4/Materials) · [生成脚本](../../Script/Tools/make_pal4_materials.py) |
-| [Pal4StoryPoint](../../Script/Pal4.Core/Game/Pal4StoryPoint.cs) | 8 个剧情点、进度和入口位置 |
+| [Pal4StoryPoint](../../Script/Pal4.Core/Game/Pal4StoryPoint.cs) | 9 个剧情点、进度和入口位置 |
 | [GameDataPaths](../../Script/GameHost.Contracts/GameDataPaths.cs) | `Saved/GameHost/GamePaths.ini` 的每游戏数据目录 |
 | [Pal4.Cli](../../Script/Pal4.Cli) + [Pal4Tests](../../tools/Pal4Tests) | 无编辑器 headless 验证：CSB、smoke、play、story、EVF、格式；26 项 VM/DDS/EVF 单测 |
 
