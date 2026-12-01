@@ -13,4 +13,7 @@
          PAL4 CPK entries are LZO-compressed with the same variant. -->
     <Compile Include="../Pal3.Core/DataReader/Cpk/Lzo/MiniLzo.cs" Link="Archive/MiniLzo.cs" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Pal4Tests" />
+  </ItemGroup>
 </Project>

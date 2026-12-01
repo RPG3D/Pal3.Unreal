@@ -79,24 +79,49 @@ namespace Pal4.Core.Game
         {
             EvfEvent? first = null;
             float nearest = float.PositiveInfinity;
+
+            void Test(EvfEvent ev, int a, int b, int c)
+            {
+                var face = new Triangle(ToVector(ev.Vertices[a].Center),
+                    ToVector(ev.Vertices[b].Center), ToVector(ev.Vertices[c].Center));
+                if (face.TryHit(from, to - from, out float t) && t < nearest)
+                {
+                    nearest = t;
+                    first = ev;
+                }
+            }
+
             foreach (EvfEvent ev in events)
             {
-                ReadOnlySpan<byte> indices = ev.Vertices.Count switch
+                // EVF files also carry non-trigger helpers (walls, leaping
+                // areas) with no script function and arbitrary vertex soup.
+                // They must not shadow a real trigger that is farther away.
+                if (string.IsNullOrEmpty(ev.Function.Function)) continue;
+
+                // EVF volumes are prisms: the first half of the vertices is the
+                // bottom ring, the second half the top ring. 4/8 corners are the
+                // common quad/box cases, but the game also ships triangular (6)
+                // and pentagonal (10) prisms — e.g. the Taiping village exit
+                // (ev_Q02_Q02_14, 6 corners) that loads M03/1. The old fixed
+                // 4/8 tables silently made those triggers unreachable.
+                int count = ev.Vertices.Count;
+                if (count < 4 || (count & 1) != 0) continue;
+                int half = count / 2;
+
+                if (half >= 3)
                 {
-                    4 => [0, 1, 2, 2, 1, 3],
-                    8 => [0, 2, 1, 0, 3, 2, 0, 4, 7, 0, 7, 3, 0, 5, 4, 0, 1, 5, 6, 1, 2, 6, 5, 1,
-                          6, 2, 3, 6, 3, 7, 6, 7, 4, 6, 4, 5],
-                    _ => [],
-                };
-                for (int i = 0; i < indices.Length; i += 3)
-                {
-                    var face = new Triangle(ToVector(ev.Vertices[indices[i]].Center),
-                        ToVector(ev.Vertices[indices[i + 1]].Center), ToVector(ev.Vertices[indices[i + 2]].Center));
-                    if (face.TryHit(from, to - from, out float t) && t < nearest)
+                    for (int i = 1; i < half - 1; i++)
                     {
-                        nearest = t;
-                        first = ev;
+                        Test(ev, 0, i, i + 1);
+                        Test(ev, half, half + i, half + i + 1);
                     }
+                }
+
+                for (int i = 0; i < half; i++)
+                {
+                    int next = (i + 1) % half;
+                    Test(ev, i, next, half + i);
+                    Test(ev, next, half + next, half + i);
                 }
             }
 

@@ -1,6 +1,8 @@
+using System.Numerics;
 using System.Text;
 using Pal4.Core.AngelScript;
 using Pal4.Core.Formats;
+using Pal4.Core.Game;
 
 // Synthetic instruction-stream checks for the PAL4 VM. These do not need
 // game data; they cover the edge cases that the corpus smoke run cannot.
@@ -214,6 +216,51 @@ catch (InvalidDataException)
 }
 
 Check(rejected, "Unsupported DDS fourCC is rejected");
+
+// EVF trigger volumes are prisms: the first half of the vertices is the
+// bottom ring, the second half the top ring. PAL4 ships triangular (6),
+// pentagonal (10) and octagonal (16) prisms besides the common 4/8 cases;
+// e.g. the Taiping village exit ev_Q02_Q02_14 has 6 and loads M03/1.
+static EvfEvent Prism(int sides)
+{
+    var ev = new EvfEvent
+    {
+        Name = $"prism{sides}",
+        Function = new EvfFunctionInfo { Function = "func1024" },
+    };
+    for (int ring = 0; ring < 2; ring++)
+    {
+        for (int i = 0; i < sides; i++)
+        {
+            double angle = 2 * Math.PI * i / sides;
+            ev.Vertices.Add(new EvfTriggerVertex
+            {
+                Center = new Vec3f((float)(100 * Math.Cos(angle)), ring * 50,
+                    (float)(100 * Math.Sin(angle))),
+            });
+        }
+    }
+
+    return ev;
+}
+
+foreach (int sides in new[] { 2, 3, 4, 5, 8 })
+{
+    EvfEvent prism = Prism(sides);
+    EvfEvent? hit = Pal4BlockCollision.FindCrossedTrigger([prism],
+        new Vector3(0, 25, -1000), new Vector3(0, 25, 1000));
+    Check(hit == prism, $"{sides * 2}-corner EVF prism is hit by a crossing segment");
+}
+
+Check(Pal4BlockCollision.FindCrossedTrigger([Prism(4)],
+    new Vector3(1000, 25, -1000), new Vector3(1000, 25, 1000)) == null,
+    "EVF prism ignores a segment outside the volume");
+
+EvfEvent helperVolume = Prism(4);
+helperVolume.Function.Function = "";
+Check(Pal4BlockCollision.FindCrossedTrigger([helperVolume],
+    new Vector3(0, 25, -1000), new Vector3(0, 25, 1000)) == null,
+    "EVF helper volume without a script function is not a trigger");
 
 Console.WriteLine(failures == 0
     ? $"all {checks} PAL4 checks passed"
