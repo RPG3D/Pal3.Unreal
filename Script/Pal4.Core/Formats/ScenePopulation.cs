@@ -20,9 +20,36 @@ public enum GobKind : uint
 
 public sealed record GobPlacement(
     string Name, string Folder, string Model, Vector3 Position, Vector3 Rotation, float Scale,
-    GobKind Kind, bool InitiallyVisible, string ExamineFunction, bool InitiallyResearchable, float InteractionDistance)
+    GobKind Kind, bool InitiallyVisible, string ExamineFunction, bool InitiallyResearchable, float InteractionDistance,
+    IReadOnlyDictionary<string, object?>? Parameters = null)
 {
     public bool HasMesh => Kind is not (GobKind.Sound or GobKind.Effect or GobKind.Marker) && Model.Length != 0;
+
+    /// <summary>
+    /// Pickups are built-in GET_ITEM objects: their reward lives in the GOB
+    /// parameter block, not in an ExamineFunction. E grants the item and hides
+    /// the object, matching the engine's touch pickup.
+    /// </summary>
+    public bool HasPickupReward => Kind == GobKind.Pickup &&
+        (PickupPropertyId > 0 || PickupEquipmentId > 0);
+
+    public int PickupPropertyId => ParameterInt("PAL4_GameObject-getItem-PropID");
+    public int PickupEquipmentId => ParameterInt("PAL4_GameObject-getItem-EquipID");
+    public int PickupCount => Math.Max(1, ParameterInt("PAL4_GameObject-getItem-num", 1));
+
+    private int ParameterInt(string key, int fallback = 0)
+    {
+        if (Parameters != null && Parameters.TryGetValue(key, out object? value))
+        {
+            return value switch
+            {
+                int number => number,
+                float number => (int)number,
+                _ => fallback,
+            };
+        }
+        return fallback;
+    }
 }
 
 public sealed record NpcPlacement(
@@ -81,14 +108,16 @@ public static class GobReader
 
             r.SkipScalarName();
             r.ReadInt32(); // Parameter block marker value
+            var parameters = new Dictionary<string, object?>(StringComparer.Ordinal);
             while (r.HasGobParameter())
             {
-                r.ReadProperty();
+                var (key, value) = r.ReadProperty();
+                parameters[key] = value;
             }
 
             bool visible = active && !hidden && (kind != GobKind.Generic || scripted);
             objects.Add(new GobPlacement(name, folder, model, position, rotation, scale, kind, visible, examineFunction,
-                researchable, interactionDistance));
+                researchable, interactionDistance, parameters));
         }
 
         r.RequireEnd();

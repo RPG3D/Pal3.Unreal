@@ -4,23 +4,31 @@ using UnrealSharp.SharpDemo;
 
 namespace ManagedSharpDemo;
 
-internal sealed class Pal4MusicPlayback(string dataRoot) : IDisposable
+internal sealed class Pal4MusicPlayback : IDisposable
 {
     private const float MusicVolume = 0.4f;
+    private readonly string? _dataRoot;
     private Task<byte[]>? _pending;
     private string? _track;
     private int _revision;
     private int _handle;
     private bool _muted;
 
+    public Pal4MusicPlayback(string? dataRoot)
+    {
+        _dataRoot = string.IsNullOrWhiteSpace(dataRoot) ? null : dataRoot;
+    }
+
     public void Tick(string? track, int revision, bool muted)
     {
+        if (_dataRoot == null) return;
+
         if (_track != track || _revision != revision)
         {
             Stop();
             _track = track;
             _revision = revision;
-            if (track != null) _pending = Task.Run(() => Pal4MusicLibrary.ReadTrack(dataRoot, track));
+            if (track != null) _pending = Task.Run(() => Pal4MusicLibrary.ReadTrack(_dataRoot, track));
         }
 
         if (_handle != 0 && _muted != muted)

@@ -25,5 +25,6 @@
     <ProjectReference Include="../Pal3.Core/Pal3A.Core.csproj" />
     <ProjectReference Include="../UnityEngine/Pal3A.UnityEngine.csproj" />
     <ProjectReference Include="../Engine/Pal3A.Engine.csproj" />
+    <ProjectReference Include="../GameHost.Contracts/GameHost.Contracts.csproj" />
   </ItemGroup>
 </Project>

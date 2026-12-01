@@ -1,3 +1,4 @@
+using GameHost.Contracts;
 using Pal4.Core.AngelScript;
 using Pal4.Core.Formats;
 using Pal4.Core.Game;
@@ -19,8 +20,15 @@ public partial class APal4Driver : AActor
 {
     private const string LayoutFolder = "Script/Pal4.Frontend/Layouts/";
     private const float RenderWareReferenceFieldOfView = 45f;
+    private const float MenuCameraFieldOfView = 60f;
     internal const int MpegAudioType = 6;
     private URuntimeJsonWidget? _titleMenu;
+    private Pal4StartMenu? _startMenu;
+    private Pal4WorldAssets? _menuWorld;
+    private Pal4WorldView? _menuWorldView;
+    private readonly List<Pal4MenuOverlay> _menuOverlays = new();
+    private AActor? _menuCamera;
+    private UCameraComponent? _menuCameraLens;
     private Pal4ScriptLibrary? _library;
     private Pal4SceneData? _sceneData;
     private Pal4GameSession? _game;
@@ -42,14 +50,40 @@ public partial class APal4Driver : AActor
     private int _shownDialogCount;
     private string? _voiceDirectory;
     private int _dialogVoiceHandle;
+    private bool _awaitingFolderGrant;
+    private bool _awaitingStoragePermission;
+    private float _untilPermissionCheck;
+    private URuntimeJsonWidget? _storyMenu;
+    private int _storyPage;
+    private Pal4LoadingScreen? _sceneLoading;
+    private Pal4PendingArenaLoad? _trackedArenaLoad;
+    private float _sceneLoadingWait;
+    private float _sceneLoadingDismiss;
+    private Pal4StoryPoint? _pendingStoryPoint;
+    private readonly Pal4TouchStick _touchStick = new();
+    private readonly Pal4TouchButtons _touchButtons = new();
 
     internal bool ReturnToLauncherRequested { get; private set; }
 
     internal void ShowTitleMenu()
     {
-        _titleMenu = CreateInteractiveLayout("Pal4TitleMenu.xml", "Pal4TitleTheme.json");
-        _music = new Pal4MusicPlayback(ResolveDataRoot());
+        string? dataRoot = ResolveDataRoot();
+        // Re-entrant: a failed in-game checkpoint start falls back here with
+        // the previous playback object still alive.
+        _music?.Dispose();
+        _music = new Pal4MusicPlayback(dataRoot);
 
+        FVector2D viewport = UWidgetLayoutLibrary.ViewportSize;
+        double viewportScale = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
+        _startMenu = Pal4StartMenu.TryCreate(dataRoot, viewport.X / viewportScale, viewport.Y / viewportScale);
+        if (_startMenu != null)
+        {
+            _titleMenu = _startMenu.Widget;
+            SpawnMenuBackdrop(dataRoot);
+            return;
+        }
+
+        _titleMenu = CreateInteractiveLayout("Pal4TitleMenu.xml", "Pal4TitleTheme.json");
         string artPath = Path.Combine(UProjectFileLibrary.ProjectDirectory, LayoutFolder, "Pal4TitleArt.jpg");
         if (RenderingLibrary.ImportFileAsTexture2D(artPath) is { } art)
         {
@@ -57,6 +91,82 @@ public partial class APal4Driver : AActor
             _titleMenu.SetElementVisible("title_art", true);
         }
         else _titleMenu.SetElementVisible("title_art", false);
+    }
+
+    /// <summary>Loads the original ZJM start-menu scene behind the menu frame.</summary>
+    private void SpawnMenuBackdrop(string? dataRoot)
+    {
+        if (string.IsNullOrWhiteSpace(dataRoot)) return;
+        try
+        {
+            _menuWorld = Pal4WorldAssets.Open(Path.Combine(dataRoot, "ui.cpk"), "uiWorld/zjm/ZJM.bsp");
+            if (_menuWorld == null)
+            {
+                UnrealSharp.Log.UnrealLogger.LogWarning("Pal4", "[pal4] ZJM start-menu BSP is missing");
+                return;
+            }
+
+            _menuWorldView = new Pal4WorldView(this);
+            _menuWorldView.Upload(_menuWorld);
+            AddMenuOverlay(_menuWorld, "uiWorld/zjm/ZJM_water.dff", "uiWorld/zjm/ZJM_water.uva");
+            AddMenuOverlay(_menuWorld, "uiWorld/zjm/ZJM_trans.dff", "uiWorld/zjm/ZJM_trans.uva");
+
+            _menuCamera = UObject.SpawnActor(
+                actorType: new TSubclassOf<AActor>(typeof(AActor)),
+                spawnTransform: default,
+                spawnMethod: ESpawnActorCollisionHandlingMethod.AlwaysSpawn)
+                ?? throw new InvalidOperationException("Cannot spawn the PAL4 menu camera.");
+            _menuCameraLens = _menuCamera.AddComponentByClass<UCameraComponent>(false, new FTransform());
+            _menuCameraLens.OverrideAspectRatioAxisConstraint = true;
+            _menuCameraLens.AspectRatioAxisConstraint = EAspectRatioAxisConstraint.AspectRatio_MaintainYFOV;
+            _menuCameraLens.FieldOfView = MenuCameraFieldOfView;
+            ConfigureCameraLens(_menuCameraLens);
+
+            // Original start-menu camera (OpenPAL3 start_menu.p7):
+            // position (20,280,550), look at (20,370,0), vertical FOV 60.
+            FVector position = Pal4WorldView.ToUnreal(20f, 280f, 550f);
+            FVector target = Pal4WorldView.ToUnreal(20f, 370f, 0f);
+            _menuCamera.SetActorLocation(position);
+            _menuCamera.SetActorRotation(new FRotator(target - position));
+            UGameplayStatics.GetPlayerController(0)?.SetViewTargetWithBlend(_menuCamera, 0f);
+        }
+        catch (Exception error)
+        {
+            UnrealSharp.Log.UnrealLogger.LogWarning(
+                "Pal4", "[pal4] start-menu backdrop unavailable: " + error.Message);
+            DisposeMenuBackdrop();
+        }
+    }
+
+    private void AddMenuOverlay(Pal4WorldAssets assets, string dffPath, string uvaPath)
+    {
+        try
+        {
+            Pal4MenuOverlay? overlay = Pal4MenuOverlay.TryCreate(this, assets, dffPath, uvaPath);
+            if (overlay != null) _menuOverlays.Add(overlay);
+        }
+        catch (Exception error)
+        {
+            UnrealSharp.Log.UnrealLogger.LogWarning(
+                "Pal4", $"[pal4] menu overlay '{dffPath}' unavailable: {error.Message}");
+        }
+    }
+
+    private void DisposeMenuBackdrop()
+    {
+        foreach (Pal4MenuOverlay overlay in _menuOverlays)
+        {
+            overlay.Dispose();
+        }
+
+        _menuOverlays.Clear();
+        _menuWorldView?.Dispose();
+        _menuWorldView = null;
+        _menuWorld?.Dispose();
+        _menuWorld = null;
+        if (_menuCamera is { } camera && camera.IsValid()) camera.DestroyActor();
+        _menuCamera = null;
+        _menuCameraLens = null;
     }
 
     private static URuntimeJsonWidget CreateInteractiveLayout(string xmlFile, string themeFile)
@@ -79,6 +189,9 @@ public partial class APal4Driver : AActor
     {
         _music?.Dispose();
         _music = null;
+        _touchStick.Dispose();
+        _touchButtons.Dispose();
+        CloseStoryMenu();
         RemoveTitleMenu();
         ReleaseSession();
         base.EndPlay(endPlayReason);
@@ -87,11 +200,22 @@ public partial class APal4Driver : AActor
     public override void Tick(float deltaTime)
     {
         base.Tick(deltaTime);
-        if (_titleMenu is { } title)
+        if (_titleMenu != null)
         {
+            foreach (Pal4MenuOverlay overlay in _menuOverlays) overlay.Tick(deltaTime);
+            if (UGameplayStatics.GetPlayerController(0) is { } titlePc) _touchStick.Tick(titlePc, false, false);
+            _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false, movie: false);
+            PollMobileDataAccess(deltaTime);
+            if (_titleMenu is not { } title) return;
+            if (_storyMenu != null)
+            {
+                TickStoryMenu();
+                if (_titleMenu != null && !ReturnToLauncherRequested) _music?.Tick("p01-1", 0, muted: false);
+                return;
+            }
             if (title.ConsumeClickedButton(out var action))
             {
-                HandleTitleAction(action.ToString());
+                HandleStartMenuAction(action.ToString());
             }
             if (_titleMenu != null && !ReturnToLauncherRequested) _music?.Tick("p01-1", 0, muted: false);
             return;
@@ -99,29 +223,62 @@ public partial class APal4Driver : AActor
 
         if (_game is { } game)
         {
-            if (TickMovie(game, readSkipInput: true))
+            // A scene load or shader hitch can produce a multi-second frame
+            // delta; without a cap the scripted moves jump to their targets
+            // in one tick and the characters appear to teleport.
+            float simulationDelta = Math.Min(deltaTime, 0.05f);
+            TickSceneLoading(game, deltaTime);
+            if (_storyMenu != null)
             {
+                // In-game checkpoint list: pause the world while it is open.
+                TickStoryMenu();
+                _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false, movie: false);
+                if (UGameplayStatics.GetPlayerController(0) is { } storyPc) _touchStick.Tick(storyPc, false, false);
+                HideInteractionHint();
+                if (_storyMenu != null) _music?.Tick(game.CurrentMusic, game.MusicRevision, muted: false);
+                return;
+            }
+            bool moviePending = game.PendingMovie != null;
+            _touchButtons.Tick(inputBlocked: _gameMenu != null,
+                canWalk: game.CanWalk && !moviePending,
+                dialogVisible: game.IsDialogVisible && !moviePending,
+                movie: moviePending);
+            string touchClick = _touchButtons.ConsumeClick();
+
+            if (TickMovie(game, deltaTime, readSkipInput: true,
+                    skipFromTouch: touchClick == Pal4TouchButtons.Continue))
+            {
+                if (UGameplayStatics.GetPlayerController(0) is { } moviePc) _touchStick.Tick(moviePc, false, false);
                 HideInteractionHint();
                 _music?.Tick(game.CurrentMusic, game.MusicRevision, muted: true);
                 return;
             }
-            bool menuHandledInput = TickGameMenu(game);
-            TickDialogVoice(game, readInput: !menuHandledInput);
+
+            bool menuHandledInput = TickGameMenu(game, touchClick == Pal4TouchButtons.Menu);
+            TickDialogVoice(game, readInput: !menuHandledInput,
+                advanceFromTouch: touchClick == Pal4TouchButtons.Continue);
             if (menuHandledInput)
             {
+                _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false, movie: false);
+                if (UGameplayStatics.GetPlayerController(0) is { } menuPc) _touchStick.Tick(menuPc, false, false);
                 HideInteractionHint();
                 _music?.Tick(game.CurrentMusic, game.MusicRevision, muted: false);
                 return;
             }
-            if (game.CanWalk && UGameplayStatics.GetPlayerController(0) is { } controller &&
-                controller.WasInputKeyJustPressed(Keys.E))
+
+            APlayerController? controller = UGameplayStatics.GetPlayerController(0);
+            if (game.CanWalk && controller != null &&
+                (controller.WasInputKeyJustPressed(Keys.E) || touchClick == Pal4TouchButtons.Interact))
             {
                 game.TryInteract();
             }
 
-            bool walked = ReadMovement(game, deltaTime);
-            game.Tick(deltaTime);
-            bool playingMovie = TickMovie(game, readSkipInput: false);
+            (Vector2 Movement, float CameraX) touch = controller != null
+                ? _touchStick.Tick(controller, enabled: game.CanWalk, cameraEnabled: game.CanWalk)
+                : default;
+            bool walked = ReadMovement(game, simulationDelta, touch);
+            game.Tick(simulationDelta);
+            bool playingMovie = TickMovie(game, deltaTime, readSkipInput: false);
             _music?.Tick(game.CurrentMusic, game.MusicRevision, muted: playingMovie);
             if (playingMovie)
             {
@@ -129,8 +286,15 @@ public partial class APal4Driver : AActor
                 return;
             }
             UpdateWorld(game);
-            _sceneEntities?.Tick(game, deltaTime);
-            _playerView?.Tick(deltaTime, walked || game.IsPlayerMoving, game.IsPlayerRunning, game.PlayerAction);
+            _sceneEntities?.Tick(game, simulationDelta);
+            // Manual movement uses the run clip; scripts still pick walk or run
+            // from the speed they set.
+            bool moving = walked || game.IsPlayerMoving;
+            // A scripted gesture (J14/J15...) must not override the walk/run
+            // animation while the character is translating, otherwise the
+            // actor slides to the target in an idle/gesture pose.
+            _playerView?.Tick(simulationDelta, moving,
+                walked || game.IsPlayerRunning, moving ? null : game.PlayerAction);
             UpdatePlayerAndCamera(game);
             UpdateDialog(game);
             UpdateInteractionHint(game);
@@ -141,7 +305,7 @@ public partial class APal4Driver : AActor
     {
         if (command == "title-action" && _titleMenu != null)
         {
-            return HandleTitleAction(argument);
+            return HandleStartMenuAction(argument);
         }
 
         if (_game is not { } game)
@@ -155,6 +319,7 @@ public partial class APal4Driver : AActor
                 return $"scene={game.Scene}/{game.Block} data={game.DataBlock} fn={game.Vm.CurrentFunctionName} " +
                        $"running={game.Vm.IsRunning} dialogs={game.DialogCount} global0={game.GetSharedGlobal(0)} " +
                        $"faults={game.FaultCount} aborts={game.AbortCount} canWalk={game.CanWalk} location={_player?.ActorLocation} " +
+                       $"pal4={game.PlayerPosition} " +
                        $"gobs={_sceneEntities?.PropCount ?? 0} npcs={_sceneEntities?.NpcCount ?? 0} companion={_sceneEntities?.CompanionVisible == true} " +
                        $"movie={game.PendingMovie ?? "-"} voice={game.LastDialogVoice ?? "-"} voicePlaying={game.IsDialogVoicePlaying} " +
                        $"menuOpen={_gameMenu != null} autoDialogue={game.AutoDialogueEnabled} dialogVisible={game.IsDialogVisible} " +
@@ -201,7 +366,7 @@ public partial class APal4Driver : AActor
         }
     }
 
-    private bool TickGameMenu(Pal4GameSession game)
+    private bool TickGameMenu(Pal4GameSession game, bool openFromTouch)
     {
         if (_gameMenu is { } menu)
         {
@@ -209,7 +374,8 @@ public partial class APal4Driver : AActor
             return true;
         }
         return game.Block != null && UGameplayStatics.GetPlayerController(0) is { } controller &&
-            controller.WasInputKeyJustPressed(Keys.Tab) && HandleGameMenuAction(game, "open") == "ok";
+            (controller.WasInputKeyJustPressed(Keys.Tab) || openFromTouch) &&
+            HandleGameMenuAction(game, "open") == "ok";
     }
 
     private string HandleGameMenuAction(Pal4GameSession game, string action)
@@ -241,6 +407,12 @@ public partial class APal4Driver : AActor
                     _dialogWidget?.SetElementTextValue("hint_right", hint);
                 }
                 return "ok";
+            case "pal4_menu_story" when _gameMenu != null:
+                // Reuse the title-screen checkpoint list; the world is paused
+                // while it is open and a selection restarts the session.
+                RemoveGameMenu();
+                OpenStoryMenu();
+                return "ok";
             case "pal4_menu_resume" when _gameMenu != null:
                 RemoveGameMenu();
                 RestoreGameplayInput();
@@ -265,15 +437,76 @@ public partial class APal4Driver : AActor
         _gameMenu = null;
     }
 
-    private bool TickMovie(Pal4GameSession game, bool readSkipInput)
+    /// <summary>
+    /// Shows the original loading screen while a script-requested block load
+    /// is pending. The block is entered one frame after the screen has had a
+    /// chance to render, and the screen is held briefly afterwards so the
+    /// world upload happens underneath it.
+    /// </summary>
+    private void TickSceneLoading(Pal4GameSession game, float deltaTime)
+    {
+        if (game.PendingArenaLoad is { } pending)
+        {
+            // A pending load is a new object for every giArenaLoad. Re-arm the
+            // hold on each new one: chained loads (a block init that requests
+            // another block in the same frame) otherwise inherit the previous
+            // wait's expired state and never call ContinueArenaLoad.
+            if (!ReferenceEquals(pending, _trackedArenaLoad))
+            {
+                _trackedArenaLoad = pending;
+                _sceneLoadingDismiss = 0f;
+                if (!pending.ShowLoading)
+                {
+                    game.ContinueArenaLoad();
+                    return;
+                }
+
+                _sceneLoadingWait = 0.25f;
+                _sceneLoading ??= Pal4LoadingScreen.TryCreate(ResolveDataRoot());
+                if (_sceneLoading == null)
+                {
+                    // No ui.cpk or loading.xml: do not hold the VM hostage.
+                    game.ContinueArenaLoad();
+                    return;
+                }
+            }
+
+            _sceneLoading?.SetProgress(-1);
+            _sceneLoading?.Tick(deltaTime);
+            if (_sceneLoadingWait > 0)
+            {
+                _sceneLoadingWait -= deltaTime;
+                if (_sceneLoadingWait <= 0)
+                {
+                    game.ContinueArenaLoad();
+                }
+            }
+            return;
+        }
+
+        _trackedArenaLoad = null;
+        if (_sceneLoading == null) return;
+        _sceneLoading.Tick(deltaTime);
+        _sceneLoadingDismiss += deltaTime;
+        if (_sceneLoadingDismiss >= 0.5f)
+        {
+            _sceneLoading.Dispose();
+            _sceneLoading = null;
+        }
+    }
+
+    private bool TickMovie(Pal4GameSession game, float deltaTime, bool readSkipInput,
+        bool skipFromTouch = false)
     {
         if (game.PendingMovie is not { } movie) return false;
 
         StopDialogVoice();
         game.IsDialogVoicePlaying = false;
-        bool skip = readSkipInput && UGameplayStatics.GetPlayerController(0) is { } controller &&
-            (controller.WasInputKeyJustPressed(Keys.SpaceBar) || controller.WasInputKeyJustPressed(Keys.Gamepad_FaceButton_Bottom));
-        if (_movies?.Tick(movie, skip) == true) return true;
+        bool skip = readSkipInput && (skipFromTouch ||
+            (UGameplayStatics.GetPlayerController(0) is { } controller &&
+             (controller.WasInputKeyJustPressed(Keys.SpaceBar) ||
+              controller.WasInputKeyJustPressed(Keys.Gamepad_FaceButton_Bottom))));
+        if (_movies?.Tick(movie, skip, deltaTime) == true) return true;
 
         game.CompleteMovie();
         return false;
@@ -286,6 +519,11 @@ public partial class APal4Driver : AActor
             ReturnToLauncherRequested = true;
             return "ok";
         }
+        if (action == "title_story")
+        {
+            OpenStoryMenu();
+            return "ok";
+        }
         if (action != "title_new" || ReturnToLauncherRequested)
         {
             return "unknown-action";
@@ -293,7 +531,7 @@ public partial class APal4Driver : AActor
 
         try
         {
-            StartSession();
+            if (!StartSession()) return "waiting";
         }
         catch (Exception error)
         {
@@ -309,31 +547,245 @@ public partial class APal4Driver : AActor
         return "ok";
     }
 
+    /// <summary>Maps the original MainWindow.xml button names and the fallback layout ids.</summary>
+    private string HandleStartMenuAction(string action)
+    {
+        switch (action)
+        {
+            case "title_new":
+            case "BtnNewGame":
+                return HandleTitleAction("title_new");
+            case "title_story":
+                return HandleTitleAction("title_story");
+            case "title_return":
+            case "BtnExit":
+                return HandleTitleAction("title_return");
+            case "BtnLoadGame":
+                _titleMenu?.SetElementText("title_error", "读取存档（未开放）");
+                return "unavailable";
+            case "BtnMovie":
+            case "BtnInfomation":
+            case "BtnAboutPal":
+            case "BtnQuest":
+            case "BtnPicture":
+                _titleMenu?.SetElementText("title_error", "该功能尚未接入");
+                return "unavailable";
+            default:
+                return "unknown-action";
+        }
+    }
+
     private static void RestoreGameplayInput()
     {
-        if (UGameplayStatics.GetPlayerController(0) is { } controller)
+        if (UGameplayStatics.GetPlayerController(0) is not { } controller) return;
+
+        // Desktop: keep the mouse cursor visible at all times. GameAndUI with
+        // hideCursorDuringCapture=false avoids the GameOnly cursor flicker and
+        // still delivers mouse deltas for the RMB camera.
+        string platform = UGameplayStatics.PlatformName;
+        if (platform is "Mac" or "Windows" or "Linux")
         {
-            controller.ShowMouseCursor = false;
-            WidgetLibrary.SetInputMode_GameOnly(controller, flushInput: true);
+            WidgetLibrary.SetInputModeGameAndUI(controller, null, EMouseLockMode.LockOnCapture,
+                hideCursorDuringCapture: false, flushInput: true);
+            controller.ShowMouseCursor = true;
+            return;
         }
+
+        controller.ShowMouseCursor = false;
+        WidgetLibrary.SetInputMode_GameOnly(controller, flushInput: true);
     }
 
     private void RemoveTitleMenu()
     {
-        if (_titleMenu == null) return;
-        URuntimeJsonWidgetLibrary.RemoveJsonWidget(_titleMenu);
-        _titleMenu = null;
+        if (_titleMenu != null)
+        {
+            URuntimeJsonWidgetLibrary.RemoveJsonWidget(_titleMenu);
+            _titleMenu = null;
+        }
+
+        if (_startMenu != null)
+        {
+            _startMenu.Dispose();
+            _startMenu = null;
+        }
+
+        DisposeMenuBackdrop();
     }
 
-    private void StartSession()
+    private void OpenStoryMenu()
     {
-        string dataRoot = ResolveDataRoot();
+        if (_storyMenu != null) return;
+        try
+        {
+            _storyMenu = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
+                LayoutFolder + "Pal4StoryMenu.json", 110, true);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException)
+        {
+            UnrealSharp.Log.UnrealLogger.LogError("Pal4", "[pal4] cannot open story menu: " + error.Message);
+            _titleMenu?.SetElementText("title_error", "无法打开剧情点列表：" + error.Message);
+            return;
+        }
+
+        if (_storyMenu == null)
+        {
+            UnrealSharp.Log.UnrealLogger.LogError("Pal4", "[pal4] story menu widget was not created");
+            _titleMenu?.SetElementText("title_error", "无法打开剧情点列表。");
+            return;
+        }
+
+        _storyPage = 0;
+        RefreshStoryMenu();
+    }
+
+    private void RefreshStoryMenu()
+    {
+        if (_storyMenu is not { } menu) return;
+
+        int total = Pal4StoryPoints.All.Count;
+        int pages = Math.Max(1, (total + StoryRowsPerPage - 1) / StoryRowsPerPage);
+        _storyPage = Math.Clamp(_storyPage, 0, pages - 1);
+        for (int slot = 0; slot < StoryRowsPerPage; slot++)
+        {
+            int index = _storyPage * StoryRowsPerPage + slot;
+            string row = "story_" + slot.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            bool visible = index < total;
+            menu.SetElementVisible(row, visible);
+            if (visible) menu.SetElementText(row, Pal4StoryPoints.All[index].Label);
+        }
+
+        menu.SetElementText("story_page", $"{_storyPage + 1}/{pages}");
+        menu.SetElementVisible("story_prev", _storyPage > 0);
+        menu.SetElementVisible("story_next", _storyPage + 1 < pages);
+        menu.SetElementText("story_error", string.Empty);
+    }
+
+    private void TickStoryMenu()
+    {
+        if (_storyMenu is not { } menu) return;
+        if (!menu.ConsumeClickedButton(out var clicked)) return;
+
+        string action = clicked.ToString();
+        switch (action)
+        {
+            case "story_close":
+                CloseStoryMenu();
+                // The interactive list switched the viewport to UI input mode;
+                // back in-game, restore the gameplay mode/cursor policy.
+                if (_game != null) RestoreGameplayInput();
+                return;
+            case "story_prev":
+                _storyPage--;
+                RefreshStoryMenu();
+                return;
+            case "story_next":
+                _storyPage++;
+                RefreshStoryMenu();
+                return;
+        }
+
+        if (action.StartsWith("story_", StringComparison.Ordinal) &&
+            int.TryParse(action.AsSpan(6), out int slot) && slot < StoryRowsPerPage)
+        {
+            int index = _storyPage * StoryRowsPerPage + slot;
+            if (index < Pal4StoryPoints.All.Count)
+            {
+                TryStartStoryPoint(Pal4StoryPoints.All[index]);
+            }
+        }
+    }
+
+    private void CloseStoryMenu()
+    {
+        if (_storyMenu == null) return;
+        URuntimeJsonWidgetLibrary.RemoveJsonWidget(_storyMenu);
+        _storyMenu = null;
+    }
+
+    private void TryStartStoryPoint(Pal4StoryPoint point)
+    {
+        // Called from the title screen (no session yet) or the in-game menu.
+        // In-game the current session must go first; otherwise its player,
+        // camera, world view and scene entities survive behind the checkpoint
+        // and overlap the newly spawned ones.
+        bool inGame = _game != null;
+        if (inGame) ReleaseSession();
+
+        try
+        {
+            if (!StartSessionCore(point))
+            {
+                // Waiting for the mobile data folder/permission. That flow is
+                // serviced by the title-screen tick, so in-game we must return
+                // to the title instead of leaving a dead list over no session.
+                if (inGame)
+                {
+                    CloseStoryMenu();
+                    ShowTitleMenu();
+                    _titleMenu?.SetElementText("title_error", "请先完成游戏数据目录授权。");
+                }
+                else
+                {
+                    _storyMenu?.SetElementText("story_error", "请先完成游戏数据目录授权。");
+                }
+                return;
+            }
+        }
+        catch (Exception error)
+        {
+            ReleaseSession();
+            if (inGame)
+            {
+                // The old session is already gone; fall back to the title
+                // screen instead of leaving an empty world behind the list.
+                CloseStoryMenu();
+                ShowTitleMenu();
+                _titleMenu?.SetElementText("title_error", $"剧情点 '{point.Id}' 启动失败：{error.Message}");
+            }
+            else
+            {
+                _storyMenu?.SetElementText("story_error", error.Message);
+            }
+            UnrealSharp.Log.UnrealLogger.LogError("Pal4", $"[pal4] story '{point.Id}' failed: {error}");
+            return;
+        }
+
+        _pendingStoryPoint = null;
+        CloseStoryMenu();
+        _music?.Stop();
+        RemoveTitleMenu();
+        RestoreGameplayInput();
+    }
+
+    private bool StartSession() => StartSessionCore(null);
+
+    private bool StartSessionCore(Pal4StoryPoint? point)
+    {
+        string? resolved = ResolveDataRoot() ?? PromptForDataRoot();
+        if (!HasGameData(resolved))
+        {
+            if (TryBeginMobileDataAccess())
+            {
+                _pendingStoryPoint = point;
+                return false;
+            }
+            throw new FileNotFoundException(MissingDataMessage());
+        }
+
+        string dataRoot = resolved!;
+
+        // The title menu is created before a data folder may have been chosen
+        // (desktop folder picker / iOS grant), so its player can have no root.
+        // Re-root it for this session; otherwise all BGM is silently skipped.
+        _music?.Dispose();
+        _music = new Pal4MusicPlayback(dataRoot);
+
+        // Remember the folder the game actually started from so the next
+        // launch does not need the environment variable.
+        GameHostServices.DataPaths?.Set(GameId, PersistableGameRoot(dataRoot));
+
         string scriptCpk = Path.Combine(dataRoot, "script.cpk");
         string sceneCpk = Path.Combine(dataRoot, "scenedata.cpk");
-        if (!File.Exists(scriptCpk) || !File.Exists(sceneCpk))
-        {
-            throw new FileNotFoundException("找不到游戏数据。请检查 PAL4_DATA_PATH 和正版游戏目录。");
-        }
 
         _library = new Pal4ScriptLibrary(scriptCpk);
         _sceneData = new Pal4SceneData(sceneCpk);
@@ -341,11 +793,15 @@ public partial class APal4Driver : AActor
         {
             SceneData = _sceneData,
             WaitForMoviePlayback = true,
+            WaitForArenaLoading = true,
         };
         game.Log += message => UnrealSharp.Log.UnrealLogger.Log("Pal4", message);
-        if (!game.StartNewGame())
+        bool started = point != null ? game.StartAtStoryPoint(point) : game.StartNewGame();
+        if (!started)
         {
-            throw new InvalidOperationException("Cannot start the PAL4 NewGame script.");
+            throw new InvalidOperationException(point != null
+                ? $"Cannot start story point '{point.Id}'."
+                : "Cannot start the PAL4 NewGame script.");
         }
 
         string cachePath = Path.GetFullPath(Path.Combine(UProjectFileLibrary.SavedDirectory, "Movies", "PAL4"));
@@ -365,10 +821,14 @@ public partial class APal4Driver : AActor
         SpawnCamera();
         CreateDialogWidget();
         _game = game;
+        _pendingStoryPoint = null;
+        return true;
     }
 
     private void ReleaseSession()
     {
+        _sceneLoading?.Dispose();
+        _sceneLoading = null;
         RemoveGameMenu();
         if (_interactionHint != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_interactionHint);
         _interactionHint = null;
@@ -415,19 +875,200 @@ public partial class APal4Driver : AActor
         _shownDialogCount = 0;
     }
 
-    private static string ResolveDataRoot()
+    private const string GameId = "pal4";
+    private const string StorageKey = "PAL4";
+    private const string DataPathEnvironmentVariable = "PAL4_DATA_PATH";
+    private const int StoryRowsPerPage = 8;
+
+    /// <summary>The install root; <c>gamedata</c> is appended when resolving.</summary>
+    private static string DefaultGameRoot
     {
-        string? env = Environment.GetEnvironmentVariable("PAL4_DATA_PATH");
-        if (!string.IsNullOrWhiteSpace(env))
+        get
         {
-            string path = Path.TrimEndingDirectorySeparator(env);
-            return string.Equals(Path.GetFileName(path), "gamedata", StringComparison.OrdinalIgnoreCase)
-                ? path
-                : Path.Combine(path, "gamedata");
+            string platform = UGameplayStatics.PlatformName;
+            if (platform == "Android") return "/sdcard/Download/PAL4";
+            if (platform == "IOS")
+            {
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "PAL4");
+            }
+
+            return platform == "Mac"
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    "Library", "Application Support", "Steam", "steamapps", "common", "Chinese Paladin 4")
+                : @"E:\Program Files (x86)\Steam\steamapps\common\Chinese Paladin 4";
+        }
+    }
+
+    private static string ToDataRoot(string gameRoot)
+    {
+        string trimmed = Path.TrimEndingDirectorySeparator(gameRoot);
+        return string.Equals(Path.GetFileName(trimmed), "gamedata", StringComparison.OrdinalIgnoreCase)
+            ? trimmed
+            : Path.Combine(trimmed, "gamedata");
+    }
+
+    private static string PersistableGameRoot(string dataRoot) =>
+        string.Equals(Path.GetFileName(dataRoot), "gamedata", StringComparison.OrdinalIgnoreCase)
+            ? Path.GetDirectoryName(dataRoot) ?? dataRoot
+            : dataRoot;
+
+    private static bool HasGameData(string? dataRoot) =>
+        !string.IsNullOrWhiteSpace(dataRoot) &&
+        File.Exists(Path.Combine(dataRoot, "script.cpk")) &&
+        File.Exists(Path.Combine(dataRoot, "scenedata.cpk"));
+
+    /// <summary>
+    /// Environment variable, then the Saved/GameHost/GamePaths.ini entry, then
+    /// the platform default; only a folder that actually holds the CPKs counts.
+    /// </summary>
+    private static string? ResolveDataRoot()
+    {
+        string? environment = Environment.GetEnvironmentVariable(DataPathEnvironmentVariable);
+        if (!string.IsNullOrWhiteSpace(environment))
+        {
+            string candidate = ToDataRoot(environment.Trim());
+            if (HasGameData(candidate)) return candidate;
         }
 
-        return @"E:\Program Files (x86)\Steam\steamapps\common\Chinese Paladin 4\gamedata";
+        if (GameHostServices.DataPaths?.Get(GameId) is { } saved)
+        {
+            string candidate = ToDataRoot(saved.Trim());
+            if (HasGameData(candidate)) return candidate;
+        }
+
+        if (UGameplayStatics.PlatformName == "IOS")
+        {
+            string granted = UProjectStorageLibrary.ResolveAuthorizedFolder(StorageKey);
+            if (!string.IsNullOrEmpty(granted))
+            {
+                string candidate = ToDataRoot(granted);
+                if (HasGameData(candidate)) return candidate;
+            }
+        }
+
+        string fallback = ToDataRoot(DefaultGameRoot);
+        return HasGameData(fallback) ? fallback : null;
     }
+
+    /// <summary>PAL3-style desktop fallback when no configured folder holds the data.</summary>
+    private static string? PromptForDataRoot()
+    {
+        if (!UProjectStorageLibrary.SupportsDesktopFolderSelection()) return null;
+
+        string initial = GameHostServices.DataPaths?.Get(GameId)
+            ?? Environment.GetEnvironmentVariable(DataPathEnvironmentVariable)
+            ?? DefaultGameRoot;
+        initial = Path.TrimEndingDirectorySeparator(initial);
+        if (!Directory.Exists(initial)) initial = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        string selected = UProjectStorageLibrary.SelectDesktopFolder(
+            "请选择包含原版仙剑四数据的游戏目录（内有 gamedata）", initial);
+        if (string.IsNullOrEmpty(selected)) return null;
+
+        string dataRoot = ToDataRoot(selected);
+        if (!HasGameData(dataRoot))
+        {
+            throw new FileNotFoundException("所选文件夹中没有 gamedata/script.cpk，请选择原版游戏目录。");
+        }
+
+        return dataRoot;
+    }
+
+    /// <summary>iOS document picker / Android shared-storage grant for the title screen.</summary>
+    private bool TryBeginMobileDataAccess()
+    {
+        string platform = UGameplayStatics.PlatformName;
+        if (platform == "IOS")
+        {
+            if (_awaitingFolderGrant) return true;
+            _awaitingFolderGrant = true;
+            _titleMenu?.SetElementText("title_error", "请选择包含原版仙剑四数据的 gamedata 文件夹。");
+            UProjectStorageLibrary.RequestFolderSelection(StorageKey, "script.cpk");
+            return true;
+        }
+
+        if (platform == "Android" && !UProjectStorageLibrary.HasSharedStorageAccess())
+        {
+            if (!_awaitingStoragePermission)
+            {
+                _awaitingStoragePermission = true;
+                _untilPermissionCheck = 0.5f;
+                UProjectStorageLibrary.RequestSharedStorageAccess();
+            }
+
+            _titleMenu?.SetElementText("title_error", "读取 Download/PAL4 需要文件访问权限，请在系统设置中授权。");
+            return true;
+        }
+
+        return false;
+    }
+
+    private void PollMobileDataAccess(float deltaTime)
+    {
+        if (_awaitingFolderGrant)
+        {
+            switch (UProjectStorageLibrary.ConsumePal3FolderSelectionResult())
+            {
+                case EPal3FolderSelectionResult.Selected:
+                    _awaitingFolderGrant = false;
+                    RetryPendingStart();
+                    return;
+                case EPal3FolderSelectionResult.MissingData:
+                    _awaitingFolderGrant = false;
+                    SetTitleError("所选文件夹中没有 script.cpk，请选择 gamedata 文件夹。");
+                    break;
+                case EPal3FolderSelectionResult.Unavailable:
+                    _awaitingFolderGrant = false;
+                    SetTitleError("无法访问所选文件夹，请重新选择。");
+                    break;
+                case EPal3FolderSelectionResult.Cancelled:
+                    _awaitingFolderGrant = false;
+                    SetTitleError("未选择数据目录。");
+                    break;
+            }
+        }
+
+        if (!_awaitingStoragePermission) return;
+        _untilPermissionCheck -= deltaTime;
+        if (_untilPermissionCheck > 0f) return;
+        _untilPermissionCheck = 0.5f;
+        if (!UProjectStorageLibrary.HasSharedStorageAccess()) return;
+        _awaitingStoragePermission = false;
+        RetryPendingStart();
+    }
+
+    private void RetryPendingStart()
+    {
+        Pal4StoryPoint? point = _pendingStoryPoint;
+        _pendingStoryPoint = null;
+        if (point != null)
+        {
+            TryStartStoryPoint(point);
+            return;
+        }
+
+        HandleTitleAction("title_new");
+    }
+
+    private void SetTitleError(string message)
+    {
+        if (_pendingStoryPoint != null && _storyMenu != null)
+        {
+            _storyMenu.SetElementText("story_error", message);
+        }
+        else
+        {
+            _titleMenu?.SetElementText("title_error", message);
+        }
+    }
+
+    private static string MissingDataMessage() => UGameplayStatics.PlatformName switch
+    {
+        "Android" => "未找到 /sdcard/Download/PAL4/gamedata/script.cpk。请放入原版数据后重试。",
+        "IOS" => "找不到游戏数据。请选择包含 script.cpk 的 gamedata 文件夹。",
+        _ => "找不到游戏数据。请选择原版仙剑四游戏目录，或设置 PAL4_DATA_PATH；" +
+             "选择结果会保存到 Saved/GameHost/GamePaths.ini。",
+    };
 
     private void SpawnPlayer(string dataRoot)
     {
@@ -466,7 +1107,14 @@ public partial class APal4Driver : AActor
         _cameraLens.OverrideAspectRatioAxisConstraint = true;
         _cameraLens.AspectRatioAxisConstraint = EAspectRatioAxisConstraint.AspectRatio_MaintainXFOV;
         _cameraLens.FieldOfView = GetCameraFieldOfView();
-        FPostProcessSettings display = _cameraLens.PostProcessSettings;
+        ConfigureCameraLens(_cameraLens);
+        UGameplayStatics.GetPlayerController(0)?.SetViewTargetWithBlend(_camera, 0f);
+    }
+
+    /// <summary>PAL4's neutral display transform: manual 0 EV, no tone curve, no vignette.</summary>
+    private static void ConfigureCameraLens(UCameraComponent lens)
+    {
+        FPostProcessSettings display = lens.PostProcessSettings;
         display.Override_ToneCurveAmount = true;
         display.ToneCurveAmount = 0;
         display.Override_ExpandGamut = true;
@@ -485,9 +1133,8 @@ public partial class APal4Driver : AActor
         display.ShadowContrast = 1;
         display.Override_VignetteIntensity = true;
         display.VignetteIntensity = 0;
-        _cameraLens.PostProcessSettings = display;
-        _cameraLens.PostProcessBlendWeight = 1;
-        UGameplayStatics.GetPlayerController(0)?.SetViewTargetWithBlend(_camera, 0f);
+        lens.PostProcessSettings = display;
+        lens.PostProcessBlendWeight = 1;
     }
 
     private void CreateDialogWidget()
@@ -571,25 +1218,62 @@ public partial class APal4Driver : AActor
         return (float)(2 * Math.Atan(Math.Tan(halfVertical) * aspect) * 180 / Math.PI);
     }
 
-    private bool ReadMovement(Pal4GameSession game, float deltaTime)
+    private bool ReadMovement(Pal4GameSession game, float deltaTime, (Vector2 Movement, float CameraX) touch)
     {
         if (!game.CanWalk || UGameplayStatics.GetPlayerController(0) is not { } controller)
         {
             return false;
         }
 
-        const float cameraTurnSpeed = 100f;
-        float turn = (controller.IsInputKeyDown(Keys.Q) ? 1f : 0f) - (controller.IsInputKeyDown(Keys.R) ? 1f : 0f);
-        float yaw = MathF.IEEERemainder((_freeCameraYaw ?? game.PlayerAngle) + turn * cameraTurnSpeed * deltaTime, 360f);
+        // Keyboard Q/R and the touch stick have different comfortable
+        // speeds: the mouse stays at 1.0 deg/px, Q/R is deliberately slower
+        // so fine keyboard turns do not overshoot, and the analog stick
+        // keeps the faster rate.
+        const float keyboardTurnSpeed = 120f;
+        const float touchTurnSpeed = 220f;
+        const float mouseTurnDegreesPerPixel = 1.0f;
+        // The stick's +X is screen-right. Positive yaw turns the view left in
+        // this mapping (the mouse needs -mouseX for the same reason), so the
+        // camera stick axis is mirrored before it feeds the yaw.
+        float touchTurn = Math.Clamp(
+            MathF.Abs(touch.CameraX) < 0.2f ? 0f : -touch.CameraX, -1f, 1f);
+        float keyboardTurn =
+            (controller.IsInputKeyDown(Keys.Q) ? 1f : 0f) -
+            (controller.IsInputKeyDown(Keys.R) ? 1f : 0f);
+
+        // Hold the right mouse button and drag to turn the follow camera.
+        // The camera yaw is opposite to the raw mouse X axis in this
+        // coordinate mapping: dragging right must turn the camera right.
+        float mouseTurn = 0f;
+        if (controller.IsInputKeyDown(Keys.RightMouseButton))
+        {
+            controller.GetInputMouseDelta(out float mouseX, out _);
+            mouseTurn = -mouseX * mouseTurnDegreesPerPixel;
+        }
+
+        float yaw = MathF.IEEERemainder(
+            (_freeCameraYaw ?? game.PlayerAngle)
+            + keyboardTurn * keyboardTurnSpeed * deltaTime
+            + touchTurn * touchTurnSpeed * deltaTime
+            + mouseTurn, 360f);
         _freeCameraYaw = yaw;
 
-        float lateral = (controller.IsInputKeyDown(Keys.D) ? 1f : 0f) - (controller.IsInputKeyDown(Keys.A) ? 1f : 0f);
-        float longitudinal = (controller.IsInputKeyDown(Keys.W) ? 1f : 0f) - (controller.IsInputKeyDown(Keys.S) ? 1f : 0f);
+        float lateral = (controller.IsInputKeyDown(Keys.D) ? 1f : 0f) -
+                        (controller.IsInputKeyDown(Keys.A) ? 1f : 0f) + touch.Movement.X;
+        float longitudinal = (controller.IsInputKeyDown(Keys.W) ? 1f : 0f) -
+                             (controller.IsInputKeyDown(Keys.S) ? 1f : 0f) + touch.Movement.Y;
         Vector2 forward = CameraForward(yaw);
         Vector2 right = new(-forward.Y, forward.X);
         Vector2 direction = longitudinal * forward + lateral * right;
-        const float walkSpeed = 260f;
-        return direction != Vector2.Zero && game.TryWalkPlayer(Vector2.Normalize(direction) * (walkSpeed * deltaTime));
+
+        // Analog sticks keep their magnitude; keyboard input and combined
+        // keyboard+touch never exceed full speed.
+        float magnitude = direction.Length();
+        if (magnitude > 1f) direction /= magnitude;
+        // Manual movement uses the original PAL4 run speed; the player view
+        // therefore plays C03 instead of the much slower C02 walk cycle.
+        const float runSpeed = 150f;
+        return magnitude > 1e-4f && game.TryWalkPlayer(direction * (runSpeed * deltaTime));
     }
 
     private static Vector2 CameraForward(float yaw)
@@ -680,7 +1364,7 @@ public partial class APal4Driver : AActor
         _portraits?.SetDialogueVisible(_dialogWidget != null && game.IsDialogVisible);
     }
 
-    private void TickDialogVoice(Pal4GameSession game, bool readInput)
+    private void TickDialogVoice(Pal4GameSession game, bool readInput, bool advanceFromTouch)
     {
         if (_dialogVoiceHandle != 0 && !UPal3AudioHelper.IsAudioPlaying(_dialogVoiceHandle))
         {
@@ -688,8 +1372,10 @@ public partial class APal4Driver : AActor
             game.IsDialogVoicePlaying = false;
         }
 
-        if (readInput && game.IsDialogVisible && UGameplayStatics.GetPlayerController(0) is { } controller &&
-            controller.WasInputKeyJustPressed(Keys.SpaceBar))
+        if (readInput && game.IsDialogVisible &&
+            (advanceFromTouch ||
+             (UGameplayStatics.GetPlayerController(0) is { } controller &&
+              controller.WasInputKeyJustPressed(Keys.SpaceBar))))
         {
             AdvanceDialog(game);
         }

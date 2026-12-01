@@ -11,6 +11,9 @@ namespace Pal4.Core.Game
     public readonly record struct Pal4CharacterPose(
         Vector3 Position, float Angle, bool Visible, bool Moving, bool Running, Pal4PlayerAction? Action);
 
+    /// <summary>A script-requested block load waiting for the loading screen.</summary>
+    public sealed record Pal4PendingArenaLoad(string Scene, string Block, string DataBlock, bool ShowLoading);
+
     /// <summary>PAL4 script host and session state shared by the CLI and UE driver.</summary>
     public sealed class Pal4GameSession
     {
@@ -20,6 +23,7 @@ namespace Pal4.Core.Game
         private readonly AsGlobalContext _context = new AsGlobalContext();
         private readonly AsVm _vm;
         private readonly AsVm _periodicVm;
+        private bool _arenaLoadReady;
         private readonly float _dialogSeconds;
         private float _dialogRemaining;
         private string? _nextDialogPortrait;
@@ -100,7 +104,12 @@ namespace Pal4.Core.Game
 
         public bool WaitForMoviePlayback { get; init; }
 
+        /// <summary>UE sets this so giArenaLoad(loading=true) can show a loading screen.</summary>
+        public bool WaitForArenaLoading { get; init; }
+
         public string? PendingMovie { get; private set; }
+
+        public Pal4PendingArenaLoad? PendingArenaLoad { get; private set; }
 
         public string? CurrentMusic { get; private set; }
 
@@ -156,21 +165,51 @@ namespace Pal4.Core.Game
             }
 
             int index = FindSceneEntry(module, scene, block, block);
-            if (index < 0)
-            {
-                Log?.Invoke($"[game] entry '{scene}_{block}_init' not found");
-                return false;
-            }
-
             if (!EnterBlock(scene, block, block))
             {
                 return false;
             }
             IsPlayerLocked = false;
             CompleteMovie();
+            PendingArenaLoad = null;
+            _arenaLoadReady = false;
             _vm.Reset();
-            _vm.SetFunction(module, index);
-            Log?.Invoke($"[game] enter {module.Functions[index].Name} ({scene}/{block})");
+            if (index >= 0)
+            {
+                _vm.SetFunction(module, index);
+                Log?.Invoke($"[game] enter {module.Functions[index].Name} ({scene}/{block})");
+            }
+            else
+            {
+                // Some rooms/geometry blocks have no init function; load their
+                // data and let the block's EVF/GOB events drive the scene.
+                Log?.Invoke($"[game] entered data-only block {scene}/{block}");
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Starts a curated story checkpoint: sets the progress global and
+        /// enters the scene block, optionally placing the player.
+        /// </summary>
+        public bool StartAtStoryPoint(Pal4StoryPoint point)
+        {
+            // Enter the block first: a failed scene/module load must not
+            // leave the shared progress global mutated. The init function is
+            // only executed on the next Tick, so the value is still in place.
+            if (!StartScene(point.Scene, point.Block))
+            {
+                return false;
+            }
+
+            SetSharedGlobal(0, point.Progress);
+            if (point.X is float x && point.Y is float y && point.Z is float z)
+            {
+                _leader.Position = new Vector3(x, y, z);
+                _leader.Move = null;
+                if (point.Angle is float angle) _leader.Angle = angle;
+            }
+
             return true;
         }
 
@@ -201,6 +240,17 @@ namespace Pal4.Core.Game
             }
 
             return StartTrigger(trigger);
+        }
+
+        /// <summary>Lets a pending giArenaLoad continuation enter the block.</summary>
+        public bool ContinueArenaLoad()
+        {
+            if (PendingArenaLoad == null) return false;
+            // Clear immediately: if the VM was reset/faulted and the
+            // continuation was discarded, the frontend must not wait forever.
+            PendingArenaLoad = null;
+            _arenaLoadReady = true;
+            return true;
         }
 
         /// <summary>Moves the unlocked leader in PAL4's XZ plane and checks the travelled segment for events.</summary>
@@ -242,7 +292,9 @@ namespace Pal4.Core.Game
             float nearestDistance = float.PositiveInfinity;
             foreach (GobPlacement placement in Population.Objects)
             {
-                if (placement.ExamineFunction.Length == 0 || !float.IsFinite(placement.InteractionDistance) ||
+                bool hasExamine = placement.ExamineFunction.Length > 0;
+                bool isPickup = placement.Kind == GobKind.Pickup && placement.HasPickupReward;
+                if ((!hasExamine && !isPickup) || !float.IsFinite(placement.InteractionDistance) ||
                     placement.InteractionDistance <= 0 ||
                     !_objectVisible.GetValueOrDefault(placement.Name, placement.InitiallyVisible) ||
                     !_objectResearch.GetValueOrDefault(placement.Name, placement.InitiallyResearchable))
@@ -250,7 +302,14 @@ namespace Pal4.Core.Game
                     continue;
                 }
 
-                float distance = Vector3.DistanceSquared(PlayerPosition, placement.Position);
+                // PAL4 proximity triggers are horizontal (XZ) only. The
+                // original relies on this for tall props and block links:
+                // e.g. M02/1 LinkObj01 sits 362 units below the cliff top
+                // and its examine (func1001) loads M02/3. A 3D check would
+                // make it unreachable until the player was already down.
+                float dx = PlayerPosition.X - placement.Position.X;
+                float dz = PlayerPosition.Z - placement.Position.Z;
+                float distance = dx * dx + dz * dz;
                 if (!float.IsFinite(distance) || distance > placement.InteractionDistance * placement.InteractionDistance ||
                     distance >= nearestDistance)
                 {
@@ -264,13 +323,41 @@ namespace Pal4.Core.Game
 
         public bool TryInteract()
         {
-            if (Scene == null || GetInteractionTarget() is not { } target || _library.GetModule(Scene) is not { } module ||
-                !_vm.SetFunctionByName(module, target.ExamineFunction))
+            if (Scene == null || GetInteractionTarget() is not { } target)
             {
                 return false;
             }
 
-            Log?.Invoke($"[game] interact {target.Name} -> {target.ExamineFunction}");
+            if (target.ExamineFunction.Length > 0)
+            {
+                if (_library.GetModule(Scene) is not { } module ||
+                    !_vm.SetFunctionByName(module, target.ExamineFunction))
+                {
+                    return false;
+                }
+
+                Log?.Invoke($"[game] interact {target.Name} -> {target.ExamineFunction}");
+                return true;
+            }
+
+            if (target.Kind == GobKind.Pickup && target.HasPickupReward)
+            {
+                return GrantPickup(target);
+            }
+
+            return false;
+        }
+
+        private bool GrantPickup(GobPlacement target)
+        {
+            int item = target.PickupPropertyId > 0 ? target.PickupPropertyId : target.PickupEquipmentId;
+            if (item <= 0) return false;
+
+            int count = target.PickupCount;
+            _inventory[item] = (int)Math.Min(int.MaxValue,
+                (long)_inventory.GetValueOrDefault(item) + count);
+            _objectVisible[target.Name] = false;
+            Log?.Invoke($"[game] pickup {target.Name} item {item} x{count}");
             return true;
         }
 
@@ -600,12 +687,23 @@ namespace Pal4.Core.Game
             int index = module == null ? -1 : FindSceneEntry(module, scene, block, dataBlock);
             if (module == null || index < 0)
             {
-                vm.AbortScript($"giArenaLoad: entry for '{scene}/{block}' (data '{dataBlock}') missing");
-                return AsHostResult.Completed;
+                Log?.Invoke(
+                    $"[game] giArenaLoad: no init for '{scene}/{block}' (data '{dataBlock}'); loading data only");
             }
+
+            // Let the frontend put its loading screen up before the blocking
+            // block load. CLI/smoke sessions do not wait; scripts that pass
+            // loading=false continue immediately everywhere.
+            PendingArenaLoad = showLoading && WaitForArenaLoading
+                ? new Pal4PendingArenaLoad(scene, block, dataBlock, true)
+                : null;
+            _arenaLoadReady = PendingArenaLoad == null;
 
             return AsHostResult.Yield((v, delta) =>
             {
+                if (!_arenaLoadReady) return AsContinuationState.Loop;
+                _arenaLoadReady = false;
+                PendingArenaLoad = null;
                 string from = $"{Scene}/{Block}";
                 if (!EnterBlock(scene, block, dataBlock))
                 {
@@ -613,9 +711,16 @@ namespace Pal4.Core.Game
                     return AsContinuationState.Completed;
                 }
                 _transitions.Add($"{from} -> {scene}/{block}");
-                AsVm target = ReferenceEquals(v, _periodicVm) ? _vm : v;
-                target.SetFunction(module, index);
-                Log?.Invoke($"[game] enter {module.Functions[index].Name}");
+                if (module != null && index >= 0)
+                {
+                    AsVm target = ReferenceEquals(v, _periodicVm) ? _vm : v;
+                    target.SetFunction(module, index);
+                    Log?.Invoke($"[game] enter {module.Functions[index].Name}");
+                }
+                else
+                {
+                    Log?.Invoke($"[game] data-only block {scene}/{block}");
+                }
                 return AsContinuationState.Completed;
             });
         }
@@ -628,7 +733,37 @@ namespace Pal4.Core.Game
                 index = module.FunctionIndex($"{scene}_{block}_init");
             }
 
+            // Room sub-blocks share their base room init. Q01/N02 and Q01/N03
+            // are rooms of the Q01 house and run Q01_N01_init; without this
+            // fallback every room transition aborts with "entry ... missing".
+            if (index < 0)
+            {
+                string? baseBlock = BaseBlock(block);
+                if (baseBlock != null && !string.Equals(baseBlock, block, StringComparison.OrdinalIgnoreCase))
+                {
+                    index = module.FunctionIndex($"{scene}_{baseBlock}_init");
+                }
+            }
+
+            if (index < 0 && dataBlock != block)
+            {
+                string? baseData = BaseBlock(dataBlock);
+                if (baseData != null)
+                {
+                    index = module.FunctionIndex($"{scene}_{baseData}_init");
+                }
+            }
+
             return index >= 0 ? index : module.FunctionIndex($"{scene}_1_init");
+        }
+
+        /// <summary>N02/N03 -> N01; returns null for numeric-only or digit-free blocks.</summary>
+        private static string? BaseBlock(string block)
+        {
+            int digitStart = block.Length;
+            while (digitStart > 0 && char.IsDigit(block[digitStart - 1])) digitStart--;
+            if (digitStart == 0 || digitStart == block.Length) return null;
+            return block[..digitStart] + "01";
         }
 
         private bool EnterBlock(string scene, string block, string dataBlock)
@@ -778,8 +913,9 @@ namespace Pal4.Core.Game
             return AsHostResult.Completed;
         }
 
-        private const float WalkSpeed = 260f;
-        private const float RunSpeed = 420f;
+        // Recovered from OpenPAL3's PAL4 director (world units/s).
+        private const float WalkSpeed = 75f;
+        private const float RunSpeed = 150f;
 
         private AsHostResult PlayerMoveTo(AsVm vm, string name)
         {
@@ -788,7 +924,6 @@ namespace Pal4.Core.Game
             float y = vm.PopF32();
             float z = vm.PopF32();
             bool sync = vm.PopBool();
-            // Placeholder speeds in PAL4 world units per second.
             PlayerState player = GetPlayer(playerId);
             player.Move = (new Vector3(x, y, z), name == "giPlayerRunTo" ? RunSpeed : WalkSpeed);
             Log?.Invoke($"[game] {name} player {playerId} -> ({x}, {y}, {z}) sync={sync}");
@@ -1068,9 +1203,17 @@ namespace Pal4.Core.Game
 
         private AsHostResult UnidentifiedHostCall(AsVm vm, string name)
         {
-            // The room pickup's func2002 calls slot 90 without arguments or a
-            // return value. Its effect is still unknown, so keep other sites guarded.
-            if (vm.CurrentFunctionName == "func2002" && ReferenceEquals(vm.Module, _library.GetModule("Q01")))
+            // Two sites call host slot 90 without arguments or a return value:
+            // the room pickup (Q01.func2002) and the tomb epilogue
+            // (M01.func2005, between giCameraSeekToPlayer and giPlayerUnLock).
+            // Their effect is still unknown; keep every other site guarded so
+            // an argument-bearing call cannot silently corrupt the VM stack.
+            bool knownNoArgSite =
+                (vm.CurrentFunctionName == "func2002" &&
+                 ReferenceEquals(vm.Module, _library.GetModule("Q01"))) ||
+                (vm.CurrentFunctionName == "func2005" &&
+                 ReferenceEquals(vm.Module, _library.GetModule("M01")));
+            if (knownNoArgSite)
             {
                 vm.LogHostStub(name);
                 return AsHostResult.Completed;

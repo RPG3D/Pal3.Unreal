@@ -18,22 +18,26 @@
         <Property Name="UnifiedAreaRect" Value="{{0,612},{0,133},{0,664},{0,135}}" />
       </Window>
       <Window Type="PushButton" Name="title_new">
-        <Property Name="UnifiedAreaRect" Value="{{0,611},{0,169},{0,955},{0,227}}" />
+        <Property Name="UnifiedAreaRect" Value="{{0,611},{0,161},{0,955},{0,213}}" />
         <Property Name="Text" Value="开始新游戏" />
       </Window>
+      <Window Type="PushButton" Name="title_story">
+        <Property Name="UnifiedAreaRect" Value="{{0,611},{0,221},{0,955},{0,273}}" />
+        <Property Name="Text" Value="剧情点" />
+      </Window>
       <Window Type="DefaultWindow" Name="title_load_panel">
-        <Property Name="UnifiedAreaRect" Value="{{0,611},{0,237},{0,955},{0,291}}" />
+        <Property Name="UnifiedAreaRect" Value="{{0,611},{0,281},{0,955},{0,329}}" />
         <Window Type="StaticText" Name="title_load">
           <Property Name="UnifiedAreaRect" Value="{{0,0},{0,9},{1,0},{1,0}}" />
           <Property Name="Text" Value="读取存档（未开放）" />
         </Window>
       </Window>
       <Window Type="PushButton" Name="title_return">
-        <Property Name="UnifiedAreaRect" Value="{{0,611},{0,301},{0,955},{0,355}}" />
+        <Property Name="UnifiedAreaRect" Value="{{0,611},{0,337},{0,955},{0,389}}" />
         <Property Name="Text" Value="返回游戏列表" />
       </Window>
       <Window Type="StaticText" Name="title_error">
-        <Property Name="UnifiedAreaRect" Value="{{0,611},{0,378},{0,955},{0,468}}" />
+        <Property Name="UnifiedAreaRect" Value="{{0,611},{0,401},{0,955},{0,480}}" />
       </Window>
     </Window>
   </Window>

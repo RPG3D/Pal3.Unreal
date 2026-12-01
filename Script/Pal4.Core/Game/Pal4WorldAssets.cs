@@ -7,7 +7,7 @@ namespace Pal4.Core.Game
     using Pal4.Core.Archive;
     using Pal4.Core.Formats;
 
-    public readonly record struct BspMaterialBinding(string Diffuse, string Lightmap);
+    public readonly record struct BspMaterialBinding(string Diffuse, string Lightmap, string Name = "");
 
     public readonly record struct BspDrawVertex(Vec3f Position, Vec3f Normal, Vector2 Uv0, Vector2 Uv1);
     public sealed record Pal4Background(string Path, bool IsSky, IReadOnlyList<BspDrawSection> Sections);
@@ -97,6 +97,23 @@ namespace Pal4.Core.Game
                 : null;
         }
 
+        /// <summary>Reads an arbitrary entry (e.g. a `.uva`) from the same archive.</summary>
+        public byte[]? ReadEntryBytes(string path)
+        {
+            Pal4CpkEntry? entry = _archive.FindByPath(path.Replace('\\', '/'));
+            return entry is { IsFile: true, IsDeleted: false } ? _archive.ReadAllBytes(entry) : null;
+        }
+
+        /// <summary>
+        /// Loads a DFF beside the BSP (menu overlays/backgrounds) into draw
+        /// sections. Textures resolve relative to the BSP's archive prefix.
+        /// </summary>
+        public IReadOnlyList<BspDrawSection>? ReadDffSections(string path)
+        {
+            byte[]? bytes = ReadEntryBytes(path);
+            return bytes == null ? null : BuildDffSections(DffReader.Read(bytes));
+        }
+
         public IEnumerable<Pal4Background> ReadBackgrounds()
         {
             foreach (string suffix in new[] { "_sky.dff", "_clip.dff", "_clipNA.dff" })
@@ -128,8 +145,9 @@ namespace Pal4.Core.Game
                     Matrix4x4 world = DffTransforms.World(clump.Frames, atomic.Frame, discardRootTranslation);
                     foreach (var triangle in geometry.Triangles)
                     {
-                        string texture = geometry.Materials[triangle.Material].TextureName.ToUpperInvariant();
-                        var binding = new BspMaterialBinding(texture, string.Empty);
+                        DffMaterial material = geometry.Materials[triangle.Material];
+                        string texture = material.TextureName.ToUpperInvariant();
+                        var binding = new BspMaterialBinding(texture, string.Empty, material.UserDataName);
                         if (!sections.TryGetValue(binding, out SectionBuilder? section))
                         {
                             section = new SectionBuilder(binding);

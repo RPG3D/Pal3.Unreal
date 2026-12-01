@@ -66,6 +66,87 @@ namespace
 			return false;
 		}
 		return true;
+#elif PLATFORM_MAC
+		// macOS has no in-engine Bink 1 decoder, so an external converter is
+		// required. Prefer ffmpeg (bundled or MacPorts); fall back to VLC's
+		// libavcodec so developers can play the CGs without extra setup.
+		FString Executable = FPlatformMisc::GetEnvironmentVariable(TEXT("RUNTIME_BINK_FFMPEG"));
+		if (Executable.IsEmpty())
+		{
+			const FString Candidates[] =
+			{
+				FPaths::ConvertRelativePathToFull(
+					FPaths::ProjectDir() / TEXT("Binaries/ThirdParty/FFmpeg/Mac/ffmpeg")),
+				TEXT("/opt/local/bin/ffmpeg"),
+				TEXT("/usr/local/bin/ffmpeg"),
+			};
+			for (const FString& Candidate : Candidates)
+			{
+				if (IFileManager::Get().FileExists(*Candidate))
+				{
+					Executable = Candidate;
+					break;
+				}
+			}
+		}
+
+		if (!Executable.IsEmpty() && IFileManager::Get().FileExists(*Executable))
+		{
+			// VideoToolbox avoids a libx264/GPL dependency; libx264 is a
+			// fallback for ffmpeg builds without the macOS hardware encoder.
+			struct FEncoderAttempt
+			{
+				const TCHAR* Codec;
+				const TCHAR* Options;
+			};
+			const FEncoderAttempt Attempts[] =
+			{
+				{ TEXT("h264_videotoolbox"), TEXT("-b:v 5M") },
+				{ TEXT("libx264"), TEXT("-preset veryfast -threads 2") },
+			};
+			for (const FEncoderAttempt& Attempt : Attempts)
+			{
+				const FString Arguments = FString::Printf(
+					TEXT("-nostdin -hide_banner -loglevel error -progress \"%s\" -y -i \"%s\" ")
+					TEXT("-map 0:v:0 -map 0:a:0? -c:v %s %s -pix_fmt yuv420p ")
+					TEXT("-c:a aac -movflags +faststart \"%s\""),
+					*ProgressPath, *Input, Attempt.Codec, Attempt.Options, *Output);
+				int32 ExitCode = -1;
+				FString Error;
+				if (FPlatformProcess::ExecProcess(*Executable, *Arguments, &ExitCode, nullptr, &Error) && ExitCode == 0)
+				{
+					return true;
+				}
+				IFileManager::Get().Delete(*Output, false, true);
+				UE_LOG(LogTemp, Warning, TEXT("RuntimeBinkVideo ffmpeg %s failed (%d): %s"),
+					Attempt.Codec, ExitCode, *Error);
+			}
+			// Fall through to VLC if a present ffmpeg cannot encode.
+		}
+
+		const FString Vlc = TEXT("/Applications/VLC.app/Contents/MacOS/VLC");
+		if (IFileManager::Get().FileExists(*Vlc))
+		{
+			UE_LOG(LogTemp, Display, TEXT("RuntimeBinkVideo using VLC; install ffmpeg (sudo port install ffmpeg) for the preferred path."));
+			const FString Sout = FString::Printf(
+				TEXT("#transcode{vcodec=h264,acodec=mp4a,ab=128,channels=2,samplerate=44100}")
+				TEXT(":standard{access=file,mux=mp4,dst=%s}"), *Output);
+			const FString Arguments = FString::Printf(
+				TEXT("-I dummy --no-video-title-show --sout \"%s\" \"%s\" vlc://quit"),
+				*Sout, *Input);
+			int32 ExitCode = -1;
+			FString Out, Error;
+			if (FPlatformProcess::ExecProcess(*Vlc, *Arguments, &ExitCode, &Out, &Error) && ExitCode == 0)
+			{
+				return true;
+			}
+			UE_LOG(LogTemp, Warning, TEXT("RuntimeBinkVideo VLC conversion failed (%d): %s"), ExitCode, *Error);
+			return false;
+		}
+
+		UE_LOG(LogTemp, Warning,
+			TEXT("RuntimeBinkVideo needs ffmpeg or VLC on macOS. Set RUNTIME_BINK_FFMPEG or install ffmpeg."));
+		return false;
 #else
 		return false;
 #endif

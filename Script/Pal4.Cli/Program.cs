@@ -3,6 +3,7 @@ namespace Pal4.Cli
     using System;
     using System.Buffers.Binary;
     using System.Collections.Generic;
+    using System.Globalization;
     using System.IO;
     using System.Linq;
     using System.Numerics;
@@ -10,6 +11,7 @@ namespace Pal4.Cli
     using Pal4.Core.AngelScript;
     using Pal4.Core.Formats;
     using Pal4.Core.Game;
+    using Pal4.Core.UI;
 
     public static class Program
     {
@@ -50,6 +52,18 @@ namespace Pal4.Cli
                         return DumpBsp(args);
                     case "raw":
                         return DumpRaw(args);
+                    case "ddsstats":
+                        return DdsStats(args);
+                    case "matstats":
+                        return MaterialStats(args);
+                    case "story":
+                        return Story(args);
+                    case "save":
+                        return SaveEntry(args);
+                    case "startmenu":
+                        return StartMenu(args);
+                    case "uva":
+                        return DumpUva(args);
                     default:
                         PrintUsage();
                         return 1;
@@ -83,6 +97,13 @@ namespace Pal4.Cli
             Console.WriteLine("  dff <cpk> <entryPath>");
             Console.WriteLine("  bsp <world.cpk> <entryPath> [--textures]");
             Console.WriteLine("  raw <cpk> <entryPath> <offset> <length>");
+            Console.WriteLine("  ddsstats <cpk> [pathFilter]     summarize DDS header formats");
+            Console.WriteLine("  matstats <cpk> [pathFilter]     summarize DFF material/alpha textures");
+            Console.WriteLine("  story <script.cpk> list");
+            Console.WriteLine("  story <script.cpk> <id> [frames] [--scenedata <cpk>] [--trace]");
+            Console.WriteLine("  save <cpk> <entryPath> <outputFile>");
+            Console.WriteLine("  startmenu <ui.cpk> [width height] [--json out.json]");
+            Console.WriteLine("  uva <cpk> <entryPath>");
             Console.WriteLine();
             Console.WriteLine("Env: PAL4_DEBUG=1 prints exception details.");
         }
@@ -564,6 +585,323 @@ namespace Pal4.Cli
             return 0;
         }
 
+        private static int SaveEntry(string[] args)
+        {
+            if (args.Length < 4)
+            {
+                Console.Error.WriteLine("usage: save <cpk> <entryPath> <outputFile>");
+                return 1;
+            }
+
+            using Pal4CpkArchive archive = Pal4CpkArchive.Open(args[1]);
+            Pal4CpkEntry? entry = archive.FindByPath(args[2]) ?? archive.Find(args[2]);
+            if (entry == null)
+            {
+                Console.Error.WriteLine($"entry '{args[2]}' not found");
+                return 3;
+            }
+
+            byte[] data = archive.ReadAllBytes(entry);
+            string? directory = Path.GetDirectoryName(args[3]);
+            if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+            File.WriteAllBytes(args[3], data);
+            Console.WriteLine($"{entry.FullPath}\t{data.Length} -> {args[3]}");
+            return 0;
+        }
+
+        private static int StartMenu(string[] args)
+        {
+            if (args.Length < 2)
+            {
+                Console.Error.WriteLine("usage: startmenu <ui.cpk> [width height] [--json out.json]");
+                return 1;
+            }
+
+            double width = 1280;
+            double height = 720;
+            int numeric = 0;
+            string? jsonPath = null;
+            for (int i = 2; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], "--json", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    jsonPath = args[++i];
+                }
+                else if (double.TryParse(args[i], NumberStyles.Float, CultureInfo.InvariantCulture, out double value))
+                {
+                    if (numeric == 0) width = value;
+                    else if (numeric == 1) height = value;
+                    numeric++;
+                }
+            }
+
+            using Pal4CpkArchive archive = Pal4CpkArchive.Open(args[1]);
+            Pal4StartMenuLayout layout = Pal4StartMenuLayout.Build(archive, width, height);
+            foreach (Pal4MenuImagePlacement image in layout.Images)
+            {
+                Console.WriteLine(
+                    $"image\t{image.ElementId}\t{image.Set}/{image.Image}\t" +
+                    $"screen=({image.X:0},{image.Y:0},{image.Width:0},{image.Height:0})\t" +
+                    $"atlas=({image.AtlasX},{image.AtlasY},{image.AtlasWidth},{image.AtlasHeight})");
+            }
+
+            foreach ((string set, string path) in layout.AtlasPaths)
+            {
+                Console.WriteLine($"atlas\t{set}\t{path}");
+            }
+
+            foreach (Pal4MenuButtonPlacement button in layout.Buttons)
+            {
+                Console.WriteLine(
+                    $"button\t{button.Id}\tnormal={button.Normal.Set}/{button.Normal.Image}\t" +
+                    $"hover={button.Hover?.Set}/{button.Hover?.Image}\t" +
+                    $"pressed={button.Pressed?.Set}/{button.Pressed?.Image}");
+            }
+
+            Console.WriteLine(
+                $"story\t{layout.StoryButton.Id}\t" +
+                $"logical=({layout.StoryButton.X:0},{layout.StoryButton.Y:0}," +
+                $"{layout.StoryButton.Width:0},{layout.StoryButton.Height:0})\tanchor=bottom_left");
+            Console.WriteLine(
+                $"# buttons={string.Join(",", layout.Buttons.Select(button => button.Id))} " +
+                $"images={layout.Images.Count} scale={layout.Scale:0.###} " +
+                "fit=uniform anchors=edges strips=stretched");
+            if (jsonPath != null)
+            {
+                File.WriteAllText(jsonPath, layout.Json);
+                Console.WriteLine($"# json -> {jsonPath}");
+            }
+
+            return 0;
+        }
+
+        private static int DumpUva(string[] args)
+        {
+            if (args.Length < 3)
+            {
+                Console.Error.WriteLine("usage: uva <cpk> <entryPath>");
+                return 1;
+            }
+
+            using Pal4CpkArchive archive = Pal4CpkArchive.Open(args[1]);
+            Pal4CpkEntry? entry = archive.FindByPath(args[2]) ?? archive.Find(args[2]);
+            if (entry == null)
+            {
+                Console.Error.WriteLine($"entry '{args[2]}' not found");
+                return 3;
+            }
+
+            IReadOnlyList<Pal4UvAnimation> animations = UvaFile.Read(archive.ReadAllBytes(entry));
+            foreach (Pal4UvAnimation animation in animations)
+            {
+                Console.WriteLine(
+                    $"anim\t{animation.Name}\tduration={animation.Duration:0.###}\t" +
+                    $"kf0=({animation.Key0.ScaleX:0.###},{animation.Key0.ScaleY:0.###}," +
+                    $"{animation.Key0.OffsetX:0.###},{animation.Key0.OffsetY:0.###})\t" +
+                    $"kf1=({animation.Key1.ScaleX:0.###},{animation.Key1.ScaleY:0.###}," +
+                    $"{animation.Key1.OffsetX:0.###},{animation.Key1.OffsetY:0.###})");
+            }
+
+            Console.WriteLine($"# animations={animations.Count}");
+            return 0;
+        }
+
+        private static int DdsStats(string[] args)
+        {
+            if (args.Length < 2)
+            {
+                Console.Error.WriteLine("usage: ddsstats <cpk> [pathFilter]");
+                return 1;
+            }
+
+            string filter = args.Length > 2 ? args[2] : string.Empty;
+            using Pal4CpkArchive archive = Pal4CpkArchive.Open(args[1]);
+            SortedDictionary<string, int> formats = new(StringComparer.OrdinalIgnoreCase);
+            List<string> decodeFailures = new();
+            int failedDecodes = 0;
+            int total = 0;
+            int cutouts = 0;
+            foreach (Pal4CpkEntry entry in archive.Entries)
+            {
+                if (!entry.IsFile || entry.IsDeleted) continue;
+                if (!entry.FullPath.EndsWith(".dds", StringComparison.OrdinalIgnoreCase)) continue;
+                if (filter.Length > 0 && !entry.FullPath.Contains(filter, StringComparison.OrdinalIgnoreCase)) continue;
+
+                byte[] data = archive.ReadAllBytes(entry);
+                string format = DescribeDds(data);
+                formats[format] = formats.GetValueOrDefault(format) + 1;
+                total++;
+                try
+                {
+                    if (DdsReader.Read(data).UsesAlphaCutout) cutouts++;
+                }
+                catch (InvalidDataException error)
+                {
+                    failedDecodes++;
+                    if (decodeFailures.Count < 8) decodeFailures.Add($"{entry.FullPath}: {error.Message}");
+                }
+            }
+
+            foreach ((string format, int count) in formats)
+            {
+                Console.WriteLine($"{format}\t{count}");
+            }
+
+            foreach (string failure in decodeFailures)
+            {
+                Console.WriteLine($"decode-failed\t{failure}");
+            }
+
+            Console.WriteLine($"# dds={total} formats={formats.Count} cutouts={cutouts} " +
+                              $"decodeFailures={failedDecodes}");
+            return 0;
+        }
+
+        private static string DescribeDds(ReadOnlySpan<byte> data)
+        {
+            if (data.Length < 128 || !data[..4].SequenceEqual("DDS "u8)) return "invalid";
+            uint caps2 = BinaryPrimitives.ReadUInt32LittleEndian(data[112..]);
+            if ((caps2 & 0x200) != 0) return "cubemap";
+            if ((caps2 & 0x200000) != 0) return "volume";
+
+            uint pixelFlags = BinaryPrimitives.ReadUInt32LittleEndian(data[80..]);
+            if ((pixelFlags & 0x4) != 0)
+            {
+                return System.Text.Encoding.ASCII.GetString(data.Slice(84, 4)).TrimEnd('\0');
+            }
+
+            uint bits = BinaryPrimitives.ReadUInt32LittleEndian(data[88..]);
+            uint red = BinaryPrimitives.ReadUInt32LittleEndian(data[92..]);
+            uint green = BinaryPrimitives.ReadUInt32LittleEndian(data[96..]);
+            uint blue = BinaryPrimitives.ReadUInt32LittleEndian(data[100..]);
+            uint alpha = BinaryPrimitives.ReadUInt32LittleEndian(data[104..]);
+            return $"rgb{bits}/r{red:x}/g{green:x}/b{blue:x}/a{alpha:x}";
+        }
+
+        private static int MaterialStats(string[] args)
+        {
+            if (args.Length < 2)
+            {
+                Console.Error.WriteLine("usage: matstats <cpk> [pathFilter]");
+                return 1;
+            }
+
+            string filter = args.Length > 2 ? args[2] : string.Empty;
+            using Pal4CpkArchive archive = Pal4CpkArchive.Open(args[1]);
+            int dffs = 0;
+            int materials = 0;
+            int withAlpha = 0;
+            SortedSet<string> alphaNames = new(StringComparer.OrdinalIgnoreCase);
+            List<string> examples = new();
+            foreach (Pal4CpkEntry entry in archive.Entries)
+            {
+                if (!entry.IsFile || entry.IsDeleted) continue;
+                if (!entry.FullPath.EndsWith(".dff", StringComparison.OrdinalIgnoreCase)) continue;
+                if (filter.Length > 0 && !entry.FullPath.Contains(filter, StringComparison.OrdinalIgnoreCase)) continue;
+
+                dffs++;
+                IReadOnlyList<DffClump> clumps = DffReader.Read(archive.ReadAllBytes(entry));
+                foreach (DffClump clump in clumps)
+                {
+                    foreach (DffGeometry geometry in clump.Geometries)
+                    {
+                        foreach (DffMaterial material in geometry.Materials)
+                        {
+                            materials++;
+                            if (string.IsNullOrEmpty(material.AlphaTextureName)) continue;
+                            withAlpha++;
+                            alphaNames.Add(material.AlphaTextureName);
+                            if (examples.Count < 10)
+                            {
+                                examples.Add(
+                                    $"{entry.FullPath}: tex='{material.TextureName}' alpha='{material.AlphaTextureName}'");
+                            }
+                        }
+                    }
+                }
+            }
+
+            int resolvable = alphaNames.Count(name => archive.Find(name) is { IsFile: true, IsDeleted: false });
+            foreach (string example in examples)
+            {
+                Console.WriteLine(example);
+            }
+
+            Console.WriteLine($"# dffs={dffs} materials={materials} withAlpha={withAlpha} " +
+                              $"uniqueAlpha={alphaNames.Count} resolvable={resolvable}");
+            return 0;
+        }
+
+        private static int Story(string[] args)
+        {
+            if (args.Length < 3)
+            {
+                Console.Error.WriteLine(
+                    "usage: story <script.cpk> list | story <script.cpk> <id> [frames] [--scenedata <cpk>] [--trace]");
+                return 1;
+            }
+
+            if (string.Equals(args[2], "list", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (Pal4StoryPoint point in Pal4StoryPoints.All)
+                {
+                    Console.WriteLine(
+                        $"{point.Id}\t{point.Label}\t{point.Scene}/{point.Block}\tprogress={point.Progress}");
+                }
+
+                return 0;
+            }
+
+            Pal4StoryPoint? selected = Pal4StoryPoints.Find(args[2]);
+            if (selected == null)
+            {
+                Console.Error.WriteLine($"story point '{args[2]}' not found");
+                return 3;
+            }
+
+            int frames = 4000;
+            string? sceneCpk = null;
+            bool trace = false;
+            for (int i = 3; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], "--trace", StringComparison.OrdinalIgnoreCase))
+                {
+                    trace = true;
+                }
+                else if (string.Equals(args[i], "--scenedata", StringComparison.OrdinalIgnoreCase) &&
+                         i + 1 < args.Length)
+                {
+                    sceneCpk = args[++i];
+                }
+                else if (int.TryParse(args[i], out int parsed))
+                {
+                    frames = parsed;
+                }
+            }
+
+            using Pal4ScriptLibrary library = new(args[1]);
+            using Pal4SceneData? sceneData = sceneCpk == null ? null : new Pal4SceneData(sceneCpk);
+            Pal4GameSession game = new(library)
+            {
+                SceneData = sceneData,
+            };
+            game.Log += Console.WriteLine;
+            game.TraceHostCalls = trace;
+
+            if (!game.StartAtStoryPoint(selected))
+            {
+                Console.Error.WriteLine($"story point '{selected.Id}' failed to start");
+                return 4;
+            }
+
+            game.Run(frames);
+            Console.WriteLine(
+                $"# story {selected.Id} frames={frames} scene={game.Scene}/{game.Block} " +
+                $"global0={game.GetSharedGlobal(0)} dialogs={game.DialogCount} canWalk={game.CanWalk} " +
+                $"stubs={game.StubbedHostCalls} faults={game.FaultCount} aborts={game.AbortCount}");
+            return game.FaultCount == 0 && game.AbortCount == 0 ? 0 : 5;
+        }
+
         private static int DumpDff(string[] args)
         {
             if (args.Length < 3)
@@ -601,7 +939,7 @@ namespace Pal4.Cli
                         $"uv={g.TexCoords.Count} pos={g.Vertices.Count} normals={g.Normals.Count} mats={g.Materials.Count}");
                     foreach (DffMaterial m in g.Materials)
                     {
-                        Console.WriteLine($"    material tex='{m.TextureName}' alpha='{m.AlphaTextureName}' color=0x{m.Color:x8}");
+                        Console.WriteLine($"    material tex='{m.TextureName}' alpha='{m.AlphaTextureName}' user='{m.UserDataName}' color=0x{m.Color:x8}");
                     }
 
                     if (g.Vertices.Count > 0)
@@ -667,7 +1005,7 @@ namespace Pal4.Cli
                     byte[] data = assets.ReadTextureData(name) ?? throw new InvalidDataException("missing in BSP block");
                     if (data.AsSpan().StartsWith("DDS "u8))
                     {
-                        DdsBc3Image image = DdsBc3Reader.Read(data);
+                        DdsImage image = DdsReader.Read(data);
                         if (!isLightmap && image.UsesAlphaCutout) alphaCutouts++;
                         bytes += image.Pixels.LongLength;
                         return;

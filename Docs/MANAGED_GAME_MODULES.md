@@ -2,7 +2,7 @@
 
 SharpDemo 为 UnrealSharp 移动端移植提供真实负载。游戏组合、命名和会话选择由项目承担；插件沿用普通程序集装载、原生类型注册和 C# 热重载流程。
 
-本页的移动端和共享源码热重载回归覆盖 PAL3 与 PAL3A。`pal4` 开发分支新增了 `Pal4.Frontend`，通过同一个 `IGameModule` 入口启动。PAL4 目前有 Win64 序章、音视频、镜头、交互和材质的实测记录，移动端打包和设备性能仍待验收。[PAL4 开发入口](PAL4/README.md)
+本页的移动端和共享源码热重载回归覆盖 PAL3 与 PAL3A。`pal4` 开发分支新增了 `Pal4.Frontend`，通过同一个 `IGameModule` 入口启动。PAL4 目前有 Win64 序章、Mac 编辑器/PIE 的标题页/CG 转换/loading/木屋房间剧情，以及音视频、镜头、交互和材质的实测记录；Android APK 打包已通过，设备性能仍待验收。[PAL4 开发入口](PAL4/README.md)
 
 ## 工程组成
 
@@ -24,11 +24,13 @@ UE 反射类型也必须区分：驱动分别为 APal3Driver/APal3ADriver，测�
 
 ## 运行和热重载
 
-`pal4` 分支在 Win64 默认显示仙剑三、问情篇和仙剑四。其他平台默认显示仙剑三和问情篇。GameHost 和发布校验按同一份 `Games.json` 筛选目标平台，校验要求可选游戏的入口和必需程序集列在启动清单中。在 1280×720 的 Win64 验收中，三个条目同屏直接可选。选择记录写入 `Saved/GameHost/SelectedGame.txt`。若已保存的游戏在当前平台不可用，默认选中列表首项。桌面数据路径分别使用 `PAL3_DATA_PATH`、`PAL3A_DATA_PATH` 和 `PAL4_DATA_PATH`。PAL4 的标题页可通过会话接口请求返回 GameHost。文件访问由项目的 `UProjectFileLibrary` 提供。[同屏验收记录](../Saved/Review/GameHostThreeGames-20261129-204244/Result.json)
+`pal4` 分支在桌面和移动端默认都显示仙剑三、问情篇和仙剑四。GameHost 和发布校验按同一份 `Games.json` 筛选目标平台，校验要求可选游戏的入口和必需程序集列在启动清单中。在 1280×720 的 Win64 验收中，三个条目同屏直接可选。选择记录写入 `Saved/GameHost/SelectedGame.txt`。若已保存的游戏在当前平台不可用，默认选中列表首项。桌面数据路径依次取 `PAL3_DATA_PATH`/`PAL3A_DATA_PATH`/`PAL4_DATA_PATH`、`Saved/GameHost/GamePaths.ini` 中对应游戏的 `DataPath`、PAL3 旧的选择记录和平台默认目录；在编辑器里选择过的目录会写回该 ini。PAL4 的标题页可通过会话接口请求返回 GameHost。文件访问由项目的 `UProjectFileLibrary` 提供。[同屏验收记录](../Saved/Review/GameHostThreeGames-20261129-204244/Result.json)
 
 编辑器使用插件上游的源文件监听、脏工程编译、程序集卸载/重载和 Blueprint 更新。不增加“活动集合”、全局禁止重载或精确宿主映像锁。上游原本在 PIE 期间推迟热重载的行为保留。
 
 修改同目录共享源码时两个工程都需要响应监听。Script/PluginRegression 的两个普通小工程提供不依赖游戏的回归：同一源文件返回 revision-1，修改后两种 UE 类型都应返回 revision-2。修复按工程登记监听，避免只监听同目录中的第一个项目。
+
+托管程序集的加载边界：`ModulePublisher`/`BuildUserSolution` 发布到 `Binaries/Managed/net10.0` 的 DLL 不会替换运行中编辑器已经加载的程序集。C# 改动在结束 PIE 后由 UnrealSharp 热重载应用；如果改的是 `Pal4.Core`、新增类型或热重载没有触发，重启编辑器。C++ 模块（例如 `RuntimeBinkVideo`）必须用 `Build.sh` 重建编辑器并重启，和托管发布是两条路径。
 
 ## 构建和交付
 
@@ -67,7 +69,7 @@ dotnet run --project tools/ManagedModules/ModulePublisher.csproj -- Editor all -
 
 普通加载结构下的完整 APK/IPA 及双游戏真机回归，见 [移动端验证记录（2026-11-25）](PAL3A_ORDINARY_MOBILE_VALIDATION_2026-11-25.md)。
 
-下面的 `check-editor-game-host.py` 命令验证 PAL3 和 PAL3A 的启动、场景和读档。脚本按编辑器平台检查 PAL4 是否出现在默认列表中。Win64 三游戏同屏结果见[验收记录](../Saved/Review/GameHostThreeGames-20261129-204244/Result.json)。
+下面的 `check-editor-game-host.py` 命令验证 PAL3 和 PAL3A 的启动、场景和读档，并要求桌面编辑器的默认列表包含三款游戏。Win64 三游戏同屏结果见[验收记录](../Saved/Review/GameHostThreeGames-20261129-204244/Result.json)。
 
 ```powershell
 dotnet run --project tools/ManagedModules/Tests/ManagedModules.Tests.csproj -c Release

@@ -108,10 +108,9 @@ try:
         host=wait(find_host,'game host')
         assert not command('host-status')['running']
         menu=wait(lambda:command('host-ui')['result'] if command('host-ui')['result']['visible'] else None,'menu')
-        expected_games = ['pal3', 'pal3a', 'pal4'] if os.name == 'nt' else ['pal3', 'pal3a']
+        expected_games = ['pal3', 'pal3a', 'pal4']
         game_ids = {game['id'] for game in menu['games']}
         assert set(expected_games) <= game_ids, menu
-        assert ('pal4' in game_ids) == (os.name == 'nt'), menu
         for game in expected_games:
             command('host-click','host_game:'+game);assert not command('host-status')['running']
         command('host-click','host_game:'+args.game);command('host-click','host_start')

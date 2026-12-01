@@ -12,9 +12,10 @@ internal sealed class Pal4MoviePlayback(string dataRoot, string cacheDirectory, 
     private Task<string>? _staging;
     private URuntimeBinkConversion? _conversion;
     private URuntimeBinkVideoWidget? _video;
+    private Pal4LoadingScreen? _loadingScreen;
     private URuntimeJsonWidget? _loading;
 
-    public bool Tick(string movie, bool skip)
+    public bool Tick(string movie, bool skip, float deltaTime)
     {
         if (skip)
         {
@@ -39,7 +40,12 @@ internal sealed class Pal4MoviePlayback(string dataRoot, string cacheDirectory, 
             if (_cachePath == null) Prepare(movie);
             if (_staging is { } staging)
             {
-                if (!staging.IsCompleted) return true;
+                if (!staging.IsCompleted)
+                {
+                    TickLoading(deltaTime, -1f);
+                    return true;
+                }
+
                 _staging = null;
                 string staged = staging.GetAwaiter().GetResult();
                 try
@@ -58,7 +64,9 @@ internal sealed class Pal4MoviePlayback(string dataRoot, string cacheDirectory, 
                 int result = conversion.IsValid() ? conversion.QueryResult() : -1;
                 if (result == 0)
                 {
-                    _loading?.SetElementProgress("movie_progress", Math.Max(0, conversion.QueryProgress()));
+                    float progress = conversion.QueryProgress();
+                    _loading?.SetElementProgress("movie_progress", Math.Max(0, progress));
+                    TickLoading(deltaTime, progress);
                     return true;
                 }
                 _conversion = null;
@@ -93,7 +101,12 @@ internal sealed class Pal4MoviePlayback(string dataRoot, string cacheDirectory, 
         _cachePath = cachePath;
         if (new FileInfo(cachePath) is { Exists: true, Length: > 0 }) return;
 
-        _loading = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(loadingLayout, 100, false);
+        _loadingScreen = Pal4LoadingScreen.TryCreate(dataRoot);
+        if (_loadingScreen == null)
+        {
+            _loading = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(loadingLayout, 100, false);
+        }
+
         _staging = Task.Run(() => StageMovie(movie, key, cachePath));
     }
 
@@ -139,8 +152,16 @@ internal sealed class Pal4MoviePlayback(string dataRoot, string cacheDirectory, 
         _cachePath = null;
     }
 
+    private void TickLoading(float deltaTime, float progress)
+    {
+        _loadingScreen?.SetProgress(progress);
+        _loadingScreen?.Tick(deltaTime);
+    }
+
     private void RemoveLoading()
     {
+        _loadingScreen?.Dispose();
+        _loadingScreen = null;
         if (_loading is { } loading && loading.IsValid()) URuntimeJsonWidgetLibrary.RemoveJsonWidget(loading);
         _loading = null;
     }

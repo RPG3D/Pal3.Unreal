@@ -57,6 +57,11 @@ public:
 	bool SetElementImage(const FString& ElementId, UTexture2D* Texture,
 		float U0 = 0.0f, float V0 = 0.0f, float U1 = 1.0f, float V1 = 1.0f);
 
+	/** Sets one state (0=normal, 1=hovered, 2=pressed, 3=disabled) of a JSON button's image. */
+	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout")
+	bool SetElementButtonImage(const FString& ElementId, int32 State, UTexture2D* Texture,
+		float U0 = 0.0f, float V0 = 0.0f, float U1 = 1.0f, float V1 = 1.0f);
+
 	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout")
 	FName GetLastClickedButton() const { return FName(*LastClickedId); }
 

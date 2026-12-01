@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using Engine.Core.Abstraction;
 using Engine.Core.Implementation;
 using Engine.Services;
+using GameHost.Contracts;
 using Pal3.Core.Contract.Constants;
 using Pal3.Core.DataReader.Nav;
 using Pal3.Core.DataReader.Scn;
@@ -281,6 +282,7 @@ namespace Pal3.Game
         public static void SetDesktopDataPath(string folder)
         {
             _sessionDataPath = folder;
+            GameHostServices.DataPaths?.Set(GameDataFolderName.ToLowerInvariant(), folder);
             try
             {
                 System.IO.File.WriteAllText(DesktopDataPathFile, folder);
@@ -369,6 +371,12 @@ namespace Pal3.Game
 
             if (string.IsNullOrWhiteSpace(dataPath) && isDesktop)
             {
+                string? saved = GameHostServices.DataPaths?.Get(GameDataFolderName.ToLowerInvariant());
+                if (!string.IsNullOrWhiteSpace(saved)) dataPath = saved;
+            }
+
+            if (string.IsNullOrWhiteSpace(dataPath) && isDesktop)
+            {
                 string? persisted = ReadPersistedDesktopDataPath();
                 if (!string.IsNullOrWhiteSpace(persisted)) dataPath = persisted;
             }
@@ -382,6 +390,11 @@ namespace Pal3.Game
                     "Mac" => GetMacDataPath(),
                     _ => DefaultDataPath,
                 };
+            }
+
+            if (isDesktop && !string.IsNullOrWhiteSpace(dataPath) && System.IO.Directory.Exists(dataPath))
+            {
+                GameHostServices.DataPaths?.Set(GameDataFolderName.ToLowerInvariant(), dataPath);
             }
 
             StoragePermissionRequired = isAndroid && dataPath == AndroidDataPath &&

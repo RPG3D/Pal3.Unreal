@@ -30,7 +30,11 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         {
             foreach (BspDrawSection section in background.Sections)
             {
-                UploadMaterialSection(assets, section, index++);
+                // The sky dome is authored for an inside view; the opaque
+                // material culls its backfaces and leaves black holes. The
+                // translucent material is two-sided and the sky textures are
+                // fully opaque, so it renders the dome without sorting issues.
+                UploadMaterialSection(assets, section, index++, translucent: background.IsSky);
             }
 
             HasSky |= background.IsSky;
@@ -39,7 +43,8 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         }
     }
 
-    private void UploadMaterialSection(Pal4WorldAssets assets, BspDrawSection section, int index)
+    private void UploadMaterialSection(Pal4WorldAssets assets, BspDrawSection section, int index,
+        bool translucent = false)
     {
         TextureBinding? diffuse = ReadTexture(assets, section.Material.Diffuse, isLightmap: false);
         TextureBinding? lightmap = ReadTexture(assets, section.Material.Lightmap, isLightmap: true);
@@ -52,7 +57,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         }
 
         UMaterialInterface material = Pal4SurfaceMaterial.Create(diffuse?.UsesAlphaCutout == true,
-            diffuse?.Texture, lightmap?.Texture, assets.Lighting);
+            diffuse?.Texture, lightmap?.Texture, assets.Lighting, translucent);
         _mesh!.SetMaterial(index, material);
     }
 

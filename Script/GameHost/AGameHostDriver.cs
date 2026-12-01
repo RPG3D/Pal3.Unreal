@@ -25,6 +25,9 @@ public partial class AGameHostDriver : AActor
         base.BeginPlay();
         try
         {
+            // Re-read the ini for every PIE session so manual edits take effect.
+            GameHostServices.DataPaths = new GameDataPaths(
+                Path.Combine(UProjectFileLibrary.SavedDirectory, "GameHost/GamePaths.ini"));
             _catalog = new GameCatalog();
             GameHostServices.Catalog = _catalog;
             if (!UnrealSharp.Engine.SystemLibrary.ParseParam(UnrealSharp.Engine.SystemLibrary.CommandLine, "GameHostAutostart"))

@@ -208,6 +208,13 @@ namespace Pal4.Core.AngelScript
 
             private byte[] ReadInstructions(int declaredSize, string context)
             {
+                // One decoded instruction byte is at most four packed file bytes;
+                // validate before allocating from the file-controlled size.
+                if (declaredSize < 0 || declaredSize > 4L * (_data.Length - _pos))
+                {
+                    throw Error($"{context}: instruction stream size {declaredSize} exceeds the module");
+                }
+
                 byte[] inst = new byte[declaredSize];
                 int memoryOffset = 0;
                 int instructionIndex = 0;
@@ -328,7 +335,7 @@ namespace Pal4.Core.AngelScript
 
             private uint ReadU32()
             {
-                if (_pos + 4 > _data.Length)
+                if ((long)_pos + 4 > _data.Length)
                 {
                     throw Error("unexpected end of module while reading u32");
                 }
@@ -340,7 +347,7 @@ namespace Pal4.Core.AngelScript
 
             private byte[] ReadBytes(int count)
             {
-                if (count < 0 || _pos + count > _data.Length)
+                if (count < 0 || (long)_pos + count > _data.Length)
                 {
                     throw Error($"unexpected end of module (wanted {count} bytes)");
                 }

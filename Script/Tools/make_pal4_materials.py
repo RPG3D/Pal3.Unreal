@@ -16,7 +16,7 @@ return lerp(displayColor / 12.92, pow((displayColor + 0.055) / 1.055, 2.4), step
 """
 
 
-def build(name, masked):
+def build(name, masked=False, translucent=False):
     mel = unreal.MaterialEditingLibrary
     path = f"{DIRECTORY}/{name}"
     material = unreal.load_asset(path) if unreal.EditorAssetLibrary.does_asset_exist(path) else None
@@ -29,8 +29,11 @@ def build(name, masked):
         raise RuntimeError(f"Cannot create material {path}")
 
     material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
-    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED if masked else unreal.BlendMode.BLEND_OPAQUE)
-    material.set_editor_property("two_sided", masked)
+    blend = (unreal.BlendMode.BLEND_TRANSLUCENT if translucent
+             else unreal.BlendMode.BLEND_MASKED if masked
+             else unreal.BlendMode.BLEND_OPAQUE)
+    material.set_editor_property("blend_mode", blend)
+    material.set_editor_property("two_sided", masked or translucent)
     material.set_editor_property("opacity_mask_clip_value", 0.5)
 
     def node(kind, x, y, **properties):
@@ -71,11 +74,15 @@ def build(name, masked):
     mel.connect_material_property(color, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     if masked:
         mel.connect_material_property(diffuse, "A", unreal.MaterialProperty.MP_OPACITY_MASK)
+    elif translucent:
+        mel.connect_material_property(diffuse, "A", unreal.MaterialProperty.MP_OPACITY)
 
     if not unreal.EditorAssetLibrary.save_loaded_asset(material):
         raise RuntimeError(f"Cannot save material {path}")
 
 
-for name, masked in [("M_Pal4Surface", False), ("M_Pal4Surface_Masked", True)]:
-    build(name, masked)
+for name, masked, translucent in [("M_Pal4Surface", False, False),
+                                  ("M_Pal4Surface_Masked", True, False),
+                                  ("M_Pal4Surface_Trans", False, True)]:
+    build(name, masked, translucent)
 unreal.log("PAL4 RenderWare materials saved")

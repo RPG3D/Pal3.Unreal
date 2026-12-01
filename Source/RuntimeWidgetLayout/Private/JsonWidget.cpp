@@ -481,6 +481,45 @@ bool URuntimeJsonWidget::SetElementImage(const FString& ElementId, UTexture2D* T
 	return false;
 }
 
+bool URuntimeJsonWidget::SetElementButtonImage(const FString& ElementId, int32 State, UTexture2D* Texture,
+	float U0, float V0, float U1, float V1)
+{
+	UButton* Button = Cast<UButton>(ElementsById.FindRef(ElementId).Get());
+	if (Button == nullptr)
+	{
+		return false;
+	}
+
+	FSlateBrush Brush;
+	if (Texture != nullptr)
+	{
+		Brush.SetResourceObject(Texture);
+		Brush.DrawAs = ESlateBrushDrawType::Image;
+		Brush.SetUVRegion(FBox2f(FVector2f(U0, V0), FVector2f(U1, V1)));
+		Brush.SetImageSize(FVector2D(Texture->GetSizeX() * (U1 - U0), Texture->GetSizeY() * (V1 - V0)));
+	}
+	else
+	{
+		Brush.DrawAs = ESlateBrushDrawType::NoDrawType;
+	}
+
+	FButtonStyle Style = Button->GetStyle();
+	switch (State)
+	{
+	case 0: Style.Normal = Brush; break;
+	case 1: Style.Hovered = Brush; break;
+	case 2: Style.Pressed = Brush; break;
+	case 3: Style.Disabled = Brush; break;
+	default: return false;
+	}
+
+	// The atlas images are already sized; style padding would inset them.
+	Style.NormalPadding = FMargin(0.0f);
+	Style.PressedPadding = FMargin(0.0f);
+	Button->SetStyle(Style);
+	return true;
+}
+
 UWidget* URuntimeJsonWidget::BuildElement(const TSharedPtr<FJsonObject>& Element, UWidgetTree* Tree)
 {
 	if (!Element.IsValid() || Tree == nullptr)

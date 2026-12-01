@@ -20,7 +20,7 @@
 # APK lands in: Packaged/Android-<combo>/
 set -euo pipefail
 
-PROJ=/Users/admin/Documents/GitHub/SharpDemo
+PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UPROJECT="$PROJ/SharpDemo.uproject"
 ENGINE="${UE_ENGINE_ROOT:-/Users/admin/Documents/Code/UE5.9/Engine}"
 if [ -d "$ENGINE/Engine/Build" ]; then ENGINE="$ENGINE/Engine"; fi

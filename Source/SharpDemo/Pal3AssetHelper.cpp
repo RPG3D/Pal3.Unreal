@@ -76,6 +76,16 @@ void UPal3AssetHelper::TakeScreenshot(int32 Width, int32 Height)
 	}
 }
 
+void UPal3AssetHelper::TakeScreenshotUI(int32 Width, int32 Height)
+{
+	if (GEngine && GEngine->GameViewport)
+	{
+		// HighResShotUI is a no-op in this engine; the regular SHOT command
+		// with SHOWUI captures the current viewport including Slate/UMG.
+		GEngine->GameViewport->Exec(nullptr, TEXT("SHOT SHOWUI"), *GLog);
+	}
+}
+
 FString UPal3AssetHelper::GetAssetStats()
 {
 	return FString::Printf(TEXT("texCreated=%d binds=%d retained=%d pendingRelease=%d"),

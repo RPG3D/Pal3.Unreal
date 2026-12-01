@@ -10,7 +10,7 @@ internal readonly record struct Pal4DiffuseTexture(UTexture2D Texture, bool Cuto
     {
         if (bytes.AsSpan().StartsWith("DDS "u8))
         {
-            DdsBc3Image image = DdsBc3Reader.Read(bytes);
+            DdsImage image = DdsReader.Read(bytes);
             UTexture2D texture = UPal3AssetHelper.CreateTextureFromRgba(image.Width, image.Height, image.Pixels) ??
                 throw new InvalidDataException("Cannot upload PAL4 DDS texture");
             return new Pal4DiffuseTexture(texture, image.UsesAlphaCutout);

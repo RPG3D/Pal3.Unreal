@@ -220,7 +220,8 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         Vector3 position = pose.Position;
         view.Actor.SetActorLocation(Pal4WorldView.ToUnreal(position.X, position.Y, position.Z));
         view.Actor.SetActorRotation(new FRotator(0, Pal4WorldView.ToUnrealYaw(pose.Angle), 0));
-        view.Model.Tick(deltaTime, pose.Moving, pose.Running, pose.Action);
+        view.Model.Tick(deltaTime, pose.Moving, pose.Running,
+            pose.Moving ? null : pose.Action);
     }
 
     private void ClearScene()

@@ -6,7 +6,7 @@
 
 SharpDemo 是 **UnrealSharp 移动平台移植项目**的配套工程，用来验证 UnrealSharp 在 Android、iOS 等移动平台上的运行。项目将 Pal3.Unity 移植到 UE5，通过实际游戏流程验证运行时宿主、C# 与 UE 的绑定、托管程序集的发布与打包，以及调试和诊断。工程也用于验证移动端 CoreCLR 适配。 [UnrealSharp 上游仓库](https://github.com/UnrealSharp/UnrealSharp)
 
-`pal4` 开发分支也支持仙剑四的 Win64 序章验证。[PAL4 开发入口](Docs/PAL4/README.md)
+`pal4` 开发分支支持仙剑四的 Win64 序章，以及 Mac 编辑器/PIE 的原版标题页、CG 转换/播放、loading 和木屋房间剧情。[PAL4 开发入口](Docs/PAL4/README.md)
 
 [![SharpDemo 在 Android 平板上运行《仙剑奇侠传三》的剧情对白画面，点击查看原图](Docs/images/pal3-android-preview.png)](Docs/images/pal3-android.png)
 

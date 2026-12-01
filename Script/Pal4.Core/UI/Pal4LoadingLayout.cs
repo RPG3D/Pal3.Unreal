@@ -1,0 +1,395 @@
+namespace Pal4.Core.UI
+{
+    using System;
+    using System.Collections.Generic;
+    using System.Globalization;
+    using System.IO;
+    using System.Linq;
+    using System.Text.Json.Nodes;
+    using System.Xml.Linq;
+    using Pal4.Core.Archive;
+
+    /// <summary>One animated sequence in the original loading layout.</summary>
+    public sealed record Pal4LoadingSequencePlacement(
+        string ElementId, double X, double Y, double Width, double Height,
+        IReadOnlyList<Pal4MenuImageRef> Frames);
+
+    /// <summary>
+    /// Builds the original PAL4 loading screen (<c>layouts/loading.xml</c>) as
+    /// JSON-UMG: the black <c>heitiao</c> plate, the glowing
+    /// <c>loadinglight</c> bar, its transparent <c>loadingblank</c> frame and
+    /// the four-frame <c>juaner</c> mascot. A black mask over the light bar is
+    /// exposed as <c>loading_mask</c> so the frontend can reveal the bar by
+    /// translating it with the conversion/scene progress.
+    /// </summary>
+    public sealed class Pal4LoadingLayout
+    {
+        private const string BarMaskId = "loading_mask";
+
+        private const double LogicalWidth = 800;
+        private const double LogicalHeight = 600;
+
+        private Pal4LoadingLayout(string json, IReadOnlyList<Pal4MenuImagePlacement> images,
+            Pal4LoadingSequencePlacement? sequence, IReadOnlyDictionary<string, string> atlasPaths,
+            string? maskElementId, double fillWidth, double barLeft, string? fairyElementId,
+            double fairyCenterX)
+        {
+            Json = json;
+            Images = images;
+            Sequence = sequence;
+            AtlasPaths = atlasPaths;
+            MaskElementId = maskElementId;
+            FillWidth = fillWidth;
+            BarLeft = barLeft;
+            FairyElementId = fairyElementId;
+            FairyCenterX = fairyCenterX;
+        }
+
+        public string Json { get; }
+        public IReadOnlyList<Pal4MenuImagePlacement> Images { get; }
+        public Pal4LoadingSequencePlacement? Sequence { get; }
+
+        /// <summary>Imageset name to CPK entry path of its atlas PNG.</summary>
+        public IReadOnlyDictionary<string, string> AtlasPaths { get; }
+
+        /// <summary>Black bar used to reveal the light strip; null if not found.</summary>
+        public string? MaskElementId { get; }
+
+        /// <summary>Width of the light strip in screen pixels.</summary>
+        public double FillWidth { get; }
+
+        /// <summary>Screen-space left edge of the light strip.</summary>
+        public double BarLeft { get; }
+
+        /// <summary>The juaner mascot element; its centre tracks the lit bar edge.</summary>
+        public string? FairyElementId { get; }
+
+        /// <summary>Authored screen-space centre of the mascot before translation.</summary>
+        public double FairyCenterX { get; }
+
+        public static Pal4LoadingLayout Build(Pal4CpkArchive archive, double viewportWidth, double viewportHeight)
+        {
+            XDocument document = LoadXml(archive, "layouts/loading.xml");
+            if (document.Root == null)
+            {
+                throw new InvalidDataException("loading.xml has no root element.");
+            }
+
+            Dictionary<string, Imageset> imagesets = ReadImagesets(archive);
+            var images = new List<Pal4MenuImagePlacement>();
+            var sequences = new List<Pal4LoadingSequencePlacement>();
+            foreach (XElement window in document.Root.Elements("Window"))
+            {
+                Walk(window, 0, 0, LogicalWidth, LogicalHeight, imagesets, images, sequences);
+            }
+
+            double scaleX = viewportWidth / LogicalWidth;
+            double scaleY = viewportHeight / LogicalHeight;
+            if (!double.IsFinite(scaleX) || scaleX <= 0) scaleX = 1;
+            if (!double.IsFinite(scaleY) || scaleY <= 0) scaleY = 1;
+            double scale = Math.Min(scaleX, scaleY);
+            double originX = (viewportWidth - LogicalWidth * scale) / 2;
+            double originY = (viewportHeight - LogicalHeight * scale) / 2;
+
+            var children = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["type"] = "border",
+                    ["anchor"] = "full",
+                    ["color"] = new JsonArray(0, 0, 0, 1),
+                },
+            };
+
+            string? maskElementId = null;
+            double fillWidth = 0;
+            double barLeft = 0;
+            foreach (Pal4MenuImagePlacement image in images)
+            {
+                double x = originX + image.X * scale;
+                double y = originY + image.Y * scale;
+                double width = image.Width * scale;
+                double height = image.Height * scale;
+
+                // 'ditu' is the runtime map slot in the original game; the XML
+                // only carries a 2px heitiao placeholder. Stretching that strip
+                // over 800x600 creates a grey/cyan gradient, so keep the dark
+                // plate colour and let the map snapshot be wired later.
+                if (string.Equals(image.Image, "heitiao", StringComparison.OrdinalIgnoreCase))
+                {
+                    // OpenPAL3 stretches the flat background to the full
+                    // viewport so a widescreen never shows the scene through
+                    // letterbox bands; the bar and mascot stay 4:3.
+                    children.Add(new JsonObject
+                    {
+                        ["type"] = "border",
+                        ["id"] = image.ElementId,
+                        ["position"] = new JsonArray(0, 0),
+                        ["size"] = new JsonArray(viewportWidth, viewportHeight),
+                        // Linear equivalent of the heitiao sRGB colour (6,7,28).
+                        ["color"] = new JsonArray(0.0018, 0.0021, 0.0116, 1),
+                    });
+                    continue;
+                }
+
+                children.Add(new JsonObject
+                {
+                    ["type"] = "image",
+                    ["id"] = image.ElementId,
+                    ["position"] = new JsonArray(x, y),
+                    ["size"] = new JsonArray(width, height),
+                });
+
+                // The light strip is drawn before the transparent frame. A
+                // black mask on top reveals it from the left as progress rises.
+                if (string.Equals(image.Image, "loadinglight", StringComparison.OrdinalIgnoreCase))
+                {
+                    maskElementId = BarMaskId;
+                    fillWidth = width;
+                    barLeft = x;
+                    children.Add(new JsonObject
+                    {
+                        ["type"] = "border",
+                        ["id"] = BarMaskId,
+                        ["position"] = new JsonArray(x, y),
+                        ["size"] = new JsonArray(width, height),
+                        ["color"] = new JsonArray(0, 0, 0, 1),
+                    });
+                }
+            }
+
+            foreach (Pal4LoadingSequencePlacement sequence in sequences)
+            {
+                children.Add(new JsonObject
+                {
+                    ["type"] = "image",
+                    ["id"] = sequence.ElementId,
+                    ["position"] = new JsonArray(
+                        originX + sequence.X * scale,
+                        originY + sequence.Y * scale),
+                    ["size"] = new JsonArray(sequence.Width * scale, sequence.Height * scale),
+                });
+            }
+
+            var json = new JsonObject
+            {
+                ["root"] = new JsonObject { ["type"] = "canvas", ["children"] = children },
+            };
+
+            var atlasPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach ((string name, Imageset imageset) in imagesets)
+            {
+                atlasPaths[name] = imageset.AtlasPath;
+            }
+
+            Pal4LoadingSequencePlacement? firstSequence = sequences.FirstOrDefault();
+            // Without a light bar/mask there is no leading edge to track; the
+            // screen would otherwise translate the mascot off-screen by its
+            // authored centre on every tick.
+            string? fairyElementId = maskElementId == null ? null : firstSequence?.ElementId;
+            double fairyCenterX = firstSequence == null
+                ? 0
+                : originX + (firstSequence.X + firstSequence.Width / 2) * scale;
+            return new Pal4LoadingLayout(json.ToJsonString(), images, firstSequence, atlasPaths,
+                maskElementId, fillWidth, barLeft, fairyElementId, fairyCenterX);
+        }
+
+        private static void Walk(XElement window, double parentX, double parentY, double parentWidth,
+            double parentHeight, Dictionary<string, Imageset> imagesets,
+            List<Pal4MenuImagePlacement> images, List<Pal4LoadingSequencePlacement> sequences)
+        {
+            string name = (string?)window.Attribute("Name")
+                ?? throw new InvalidDataException("Window without Name.");
+            string type = (string?)window.Attribute("Type")
+                ?? throw new InvalidDataException($"'{name}' has no Type.");
+            string suffix = type[(type.LastIndexOf('/') + 1)..];
+            (double x, double y, double width, double height) = ReadArea(window, name, parentWidth, parentHeight);
+            double absoluteX = parentX + x;
+            double absoluteY = parentY + y;
+
+            if (suffix == "StaticImage")
+            {
+                if (ReadImageRef(window, "Image") is { } image)
+                {
+                    images.Add(new Pal4MenuImagePlacement(name, image.Set, image.Image, absoluteX, absoluteY,
+                        width, height, image.AtlasX, image.AtlasY, image.AtlasWidth, image.AtlasHeight));
+                }
+            }
+            else if (suffix == "StaticSequence")
+            {
+                if (ReadImageRef(window, "Image") is { } first)
+                {
+                    string prefix = ReadProperty(window, "SegImage") ?? string.Empty;
+                    IReadOnlyList<Pal4MenuImageRef> frames = CollectSequence(first, prefix, imagesets);
+                    sequences.Add(new Pal4LoadingSequencePlacement(name, absoluteX, absoluteY,
+                        width, height, frames));
+                }
+            }
+
+            foreach (XElement child in window.Elements("Window"))
+            {
+                Walk(child, absoluteX, absoluteY, width, height, imagesets, images, sequences);
+            }
+
+            Pal4MenuImageRef? ReadImageRef(XElement element, string property)
+            {
+                string? value = ReadProperty(element, property);
+                if (value == null) return null;
+                (string Set, string Image)? parsed = ParseImageRef(value);
+                if (parsed == null)
+                {
+                    throw new InvalidDataException($"'{name}' has an invalid {property}: '{value}'.");
+                }
+
+                if (!imagesets.TryGetValue(parsed.Value.Set, out Imageset? imageset) ||
+                    !imageset.Images.TryGetValue(parsed.Value.Image, out (int X, int Y, int Width, int Height) rect))
+                {
+                    throw new InvalidDataException(
+                        $"loading.xml references missing image '{parsed.Value.Set}/{parsed.Value.Image}'.");
+                }
+
+                return new Pal4MenuImageRef(parsed.Value.Set, parsed.Value.Image,
+                    rect.X, rect.Y, rect.Width, rect.Height);
+            }
+        }
+
+        private static IReadOnlyList<Pal4MenuImageRef> CollectSequence(Pal4MenuImageRef first, string prefix,
+            Dictionary<string, Imageset> imagesets)
+        {
+            if (prefix.Length == 0 || !imagesets.TryGetValue(first.Set, out Imageset? imageset))
+            {
+                return [first];
+            }
+
+            var frames = imageset.Images
+                .Where(pair => pair.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                    pair.Key.Length > prefix.Length &&
+                    int.TryParse(pair.Key[prefix.Length..], NumberStyles.Integer,
+                        CultureInfo.InvariantCulture, out _))
+                .OrderBy(pair => int.Parse(pair.Key[prefix.Length..], CultureInfo.InvariantCulture))
+                .Select(pair => new Pal4MenuImageRef(first.Set, pair.Key,
+                    pair.Value.X, pair.Value.Y, pair.Value.Width, pair.Value.Height))
+                .ToList();
+            return frames.Count > 0 ? frames : [first];
+        }
+
+        private static (double X, double Y, double Width, double Height) ReadArea(
+            XElement window, string name, double parentWidth, double parentHeight)
+        {
+            string? area = ReadProperty(window, "UnifiedAreaRect")
+                ?? throw new InvalidDataException($"'{name}' has no UnifiedAreaRect.");
+            double[] v = ParseNumbers(area, 8, name);
+            double left = v[0] * parentWidth + v[1];
+            double top = v[2] * parentHeight + v[3];
+            double right = v[4] * parentWidth + v[5];
+            double bottom = v[6] * parentHeight + v[7];
+            if (!double.IsFinite(left) || !double.IsFinite(top) || right < left || bottom < top)
+            {
+                throw new InvalidDataException($"Invalid area in '{name}'.");
+            }
+
+            return (left, top, right - left, bottom - top);
+        }
+
+        private static (string Set, string Image)? ParseImageRef(string value)
+        {
+            string set = string.Empty;
+            string image = string.Empty;
+            foreach (string part in value.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (part.StartsWith("set:", StringComparison.Ordinal)) set = part[4..];
+                else if (part.StartsWith("image:", StringComparison.Ordinal)) image = part[6..];
+            }
+
+            return set.Length > 0 && image.Length > 0 ? (set, image) : null;
+        }
+
+        private static string? ReadProperty(XElement window, string name) =>
+            (string?)window.Elements("Property")
+                .FirstOrDefault(property => (string?)property.Attribute("Name") == name)?
+                .Attribute("Value");
+
+        private static double[] ParseNumbers(string text, int count, string context)
+        {
+            string[] parts = text.Split(['{', '}', ',', ' ', '\t', '\r', '\n'],
+                StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length != count)
+            {
+                throw new InvalidDataException($"Invalid dimensions in '{context}'.");
+            }
+
+            var values = new double[count];
+            for (int i = 0; i < count; i++)
+            {
+                if (!double.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out values[i]) ||
+                    !double.IsFinite(values[i]))
+                {
+                    throw new InvalidDataException($"Invalid dimensions in '{context}'.");
+                }
+            }
+
+            return values;
+        }
+
+        private static XDocument LoadXml(Pal4CpkArchive archive, string path)
+        {
+            Pal4CpkEntry? entry = archive.FindByPath(path);
+            if (entry is not { IsFile: true, IsDeleted: false })
+            {
+                throw new InvalidDataException($"'{path}' is missing from the UI archive.");
+            }
+
+            using var stream = new MemoryStream(archive.ReadAllBytes(entry));
+            return XDocument.Load(stream);
+        }
+
+        private static Dictionary<string, Imageset> ReadImagesets(Pal4CpkArchive archive)
+        {
+            var result = new Dictionary<string, Imageset>(StringComparer.OrdinalIgnoreCase);
+            foreach (Pal4CpkEntry entry in archive.Entries)
+            {
+                if (!entry.IsFile || entry.IsDeleted) continue;
+                if (!entry.FullPath.StartsWith("imagesets/", StringComparison.OrdinalIgnoreCase) ||
+                    !entry.FullPath.EndsWith(".imageset", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                XDocument document;
+                using (var stream = new MemoryStream(archive.ReadAllBytes(entry)))
+                {
+                    document = XDocument.Load(stream);
+                }
+
+                XElement? imageset = document.Root;
+                if (imageset?.Name != "Imageset" || (string?)imageset.Attribute("Name") is not { } name) continue;
+                string imagefile = ((string?)imageset.Attribute("Imagefile") ?? string.Empty)
+                    .Replace('\\', '/');
+                int marker = imagefile.IndexOf("ui/", StringComparison.OrdinalIgnoreCase);
+                string atlasPath = marker >= 0 ? imagefile[(marker + 3)..] : imagefile;
+                var images = new Dictionary<string, (int X, int Y, int Width, int Height)>(
+                    StringComparer.OrdinalIgnoreCase);
+                foreach (XElement image in imageset.Elements("Image"))
+                {
+                    if ((string?)image.Attribute("Name") is not { } imageName) continue;
+                    images[imageName] = (
+                        ReadInt(image, "XPos"), ReadInt(image, "YPos"),
+                        ReadInt(image, "Width"), ReadInt(image, "Height"));
+                }
+
+                result[name] = new Imageset(atlasPath, images);
+            }
+
+            return result;
+        }
+
+        private static int ReadInt(XElement element, string name) =>
+            double.TryParse((string?)element.Attribute(name), NumberStyles.Float, CultureInfo.InvariantCulture,
+                out double value)
+                ? (int)Math.Round(value)
+                : throw new InvalidDataException($"Invalid '{name}' on an imageset image.");
+
+        private sealed record Imageset(string AtlasPath,
+            Dictionary<string, (int X, int Y, int Width, int Height)> Images);
+    }
+}

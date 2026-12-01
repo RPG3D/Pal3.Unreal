@@ -61,11 +61,23 @@ var windowsGames = GameCatalogReader.ReadGames(catalog, "Win64");
 Check(windowsGames.Select(game => game.Id).SequenceEqual(["pal3", "pal3a", "pal4"]), "Win64 catalog exposes all three games");
 Check(GameCatalogReader.ReadGames(catalog, "Windows").Select(game => game.Id)
     .SequenceEqual(windowsGames.Select(game => game.Id)), "Windows runtime and Win64 publisher use the same catalog");
-foreach (string platform in new[] { "Android", "IOS", "Mac" })
+Check(GameCatalogReader.ReadGames(catalog, "Mac").Select(game => game.Id).SequenceEqual(["pal3", "pal3a", "pal4"]),
+    "Mac desktop catalog exposes all three games");
+foreach (string platform in new[] { "Android", "IOS" })
 {
-    Check(GameCatalogReader.ReadGames(catalog, platform).Select(game => game.Id).SequenceEqual(["pal3", "pal3a"]),
-        platform + " catalog exposes PAL3 and PAL3A");
+    Check(GameCatalogReader.ReadGames(catalog, platform).Select(game => game.Id).SequenceEqual(["pal3", "pal3a", "pal4"]),
+        platform + " catalog exposes all three games");
 }
+
+string pathsIni = Path.Combine(fixture, "GamePaths.ini");
+GameDataPaths dataPaths = new(pathsIni);
+Check(dataPaths.Get("pal4") == null, "missing game-path ini yields no saved directory");
+dataPaths.Set("pal4", "/games/PAL4");
+dataPaths.Set("pal3", "/games/PAL3");
+GameDataPaths reloadedPaths = new(pathsIni);
+Check(reloadedPaths.Get("pal4") == "/games/PAL4" && reloadedPaths.Get("pal3") == "/games/PAL3",
+    "game data directories round-trip through the Saved ini");
+Check(!reloadedPaths.Set("pal4", "/games/PAL4"), "unchanged game data directory is not rewritten");
 
 void WriteManifest(string directory, bool collectible, IEnumerable<string> names) =>
     File.WriteAllText(Path.Combine(directory, "UserCode.LoadOrder.json"),
@@ -96,7 +108,7 @@ var androidGames = GameCatalogReader.ReadGames(catalog, shipping.Platform);
 var (mobilePackage, _) = CreatePackage("MobilePackage", androidGames, editor: false);
 ManagedPackage.Verify(mobilePackage, false, androidGames);
 ManagedPackage.Verify(mobilePackage, false, GameCatalogReader.ReadGames(catalog, simulator.Platform));
-Check(!File.Exists(Path.Combine(mobilePackage, "Pal4.Frontend.dll")), "Android and iOS verify a package with only the two supported games");
+Check(File.Exists(Path.Combine(mobilePackage, "Pal4.Frontend.dll")), "Android and iOS packages include PAL4");
 
 var (package, names) = CreatePackage("EditorPackage", windowsGames, editor: true);
 ManagedPackage.Verify(package, true, windowsGames);

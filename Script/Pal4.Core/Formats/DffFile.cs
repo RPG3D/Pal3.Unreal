@@ -1,6 +1,7 @@
 namespace Pal4.Core.Formats
 {
     using System;
+    using System.Buffers.Binary;
     using System.Collections.Generic;
     using System.IO;
     using System.Numerics;
@@ -30,7 +31,7 @@ namespace Pal4.Core.Formats
     }
 
     public sealed record DffMaterial(uint Color, string TextureName, string AlphaTextureName,
-        IReadOnlyList<RwbsChunk> Extensions);
+        string UserDataName, IReadOnlyList<RwbsChunk> Extensions);
 
     public static class DffReader
     {
@@ -335,7 +336,64 @@ namespace Pal4.Core.Formats
                 throw new InvalidDataException($"Unexpected data after {extension} in {chunk}");
             }
 
-            return new DffMaterial(color, name, alpha, RwbsReader.ReadChildren(data, extension));
+            IReadOnlyList<RwbsChunk> extensions = RwbsReader.ReadChildren(data, extension);
+            return new DffMaterial(color, name, alpha, ReadUserDataName(data, extensions), extensions);
+        }
+
+        /// <summary>Reads the material's PLUGIN_USERDATA "name" link (the UVA animation key).</summary>
+        private static string ReadUserDataName(byte[] data, IReadOnlyList<RwbsChunk> extensions)
+        {
+            foreach (RwbsChunk extension in extensions)
+            {
+                if (extension.Type != 0x11F) continue;
+
+                ReadOnlySpan<byte> payload = data.AsSpan(extension.PayloadOffset, extension.PayloadLength);
+                int position = 0;
+                if (payload.Length < 4) continue;
+                uint entries = BinaryPrimitives.ReadUInt32LittleEndian(payload);
+                position += 4;
+                for (uint i = 0; i < entries; i++)
+                {
+                    if (!TryReadString(payload, ref position, out string key)) return string.Empty;
+                    if (position + 8 > payload.Length) return string.Empty;
+                    uint type = BinaryPrimitives.ReadUInt32LittleEndian(payload[position..]);
+                    position += 4;
+                    uint count = BinaryPrimitives.ReadUInt32LittleEndian(payload[position..]);
+                    position += 4;
+                    for (uint j = 0; j < count; j++)
+                    {
+                        if (type is 1 or 2)
+                        {
+                            if (position + 4 > payload.Length) return string.Empty;
+                            position += 4;
+                            continue;
+                        }
+
+                        if (type != 3 || !TryReadString(payload, ref position, out string value))
+                        {
+                            return string.Empty;
+                        }
+
+                        if (string.Equals(key, "name", StringComparison.Ordinal)) return value;
+                    }
+                }
+            }
+
+            return string.Empty;
+        }
+
+        private static bool TryReadString(ReadOnlySpan<byte> payload, ref int position, out string value)
+        {
+            value = string.Empty;
+            if (position < 0 || (long)position + 4 > payload.Length) return false;
+            uint length = BinaryPrimitives.ReadUInt32LittleEndian(payload[position..]);
+            position += 4;
+            // File-controlled length: compare in long/narrowed form, never in
+            // checked int arithmetic (0xFFFFFFFF/0x7FFFFFFF must not throw).
+            if (length > (uint)(payload.Length - position)) return false;
+            value = AssetEncoding.GetString(payload.Slice(position, (int)length)).TrimEnd('\0');
+            position += (int)length;
+            return true;
         }
 
         internal static (string Name, string Alpha) ReadTextureNames(byte[] data, RwbsChunk texture)

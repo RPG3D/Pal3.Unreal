@@ -77,7 +77,10 @@ namespace Pal4.Core.AngelScript
 
         public int AbortCount { get; private set; }
 
-        public int ExecutedInstructions { get; private set; }
+        public long ExecutedInstructions { get; private set; }
+
+        /// <summary>Maximum instructions per <see cref="Execute"/> call; 0 disables the guard.</summary>
+        public int InstructionBudget { get; set; } = 5_000_000;
 
         public void Reset()
         {
@@ -135,6 +138,8 @@ namespace Pal4.Core.AngelScript
             _functionIndex = -1;
             _callStack.Clear();
             _continuations.Clear();
+            _faulted = false;
+            _faultReason = string.Empty;
             RebaseStack("abort");
         }
 
@@ -153,6 +158,7 @@ namespace Pal4.Core.AngelScript
         /// </summary>
         public void Execute(float deltaSeconds)
         {
+            long budgetStart = ExecutedInstructions;
             while (true)
             {
                 if (_module == null)
@@ -196,7 +202,7 @@ namespace Pal4.Core.AngelScript
                 }
 
                 AsFunction function = _module.Functions[_functionIndex];
-                if (_pc < 0 || _pc + 4 > function.Inst.Length)
+                if (_pc < 0 || (long)_pc + 4 > function.Inst.Length)
                 {
                     Fault($"pc {_pc} outside '{function.Name}' ({function.Inst.Length} bytes)");
                     continue;
@@ -204,6 +210,12 @@ namespace Pal4.Core.AngelScript
 
                 AsOpcode opcode = (AsOpcode)function.Inst[_pc];
                 ExecutedInstructions++;
+                if (InstructionBudget > 0 && ExecutedInstructions - budgetStart > InstructionBudget)
+                {
+                    Fault($"instruction budget exceeded ({InstructionBudget}) in {function.Name}");
+                    continue;
+                }
+
                 if (TraceInstructions && _instructionTraceCount < 400)
                 {
                     _instructionTraceCount++;
@@ -293,7 +305,13 @@ namespace Pal4.Core.AngelScript
                 case AsOpcode.Call:
                 {
                     uint functionIndex = ReadU32();
-                    SetFunction(_module!, (int)functionIndex);
+                    if (_module == null || functionIndex >= (uint)_module.Functions.Count)
+                    {
+                        Fault($"function index {functionIndex} out of range (module has {_module?.Functions.Count ?? 0})");
+                        return true;
+                    }
+
+                    SetFunction(_module, (int)functionIndex);
                     return true;
                 }
                 case AsOpcode.Ret:
@@ -305,7 +323,7 @@ namespace Pal4.Core.AngelScript
                 case AsOpcode.Jmp:
                 {
                     int offset = ReadI32();
-                    _pc = unchecked(_pc + offset);
+                    JumpRelative(offset, function);
                     return true;
                 }
                 case AsOpcode.Jz:
@@ -317,7 +335,7 @@ namespace Pal4.Core.AngelScript
                     bool taken = opcode == AsOpcode.Jz ? value == 0 : value != 0;
                     if (taken)
                     {
-                        _pc = unchecked(_pc + offset);
+                        JumpRelative(offset, function);
                     }
 
                     return true;
@@ -439,13 +457,13 @@ namespace Pal4.Core.AngelScript
                     BinaryAtSp((a, b) => unchecked(b << (int)(a & 0xFF)));
                     return true;
                 case AsOpcode.Bsrl:
-                    BinaryAtSp((a, b) => unchecked(b >> (int)(a & 0xFF)));
+                    BinaryAtSp((a, b) => unchecked((int)((uint)b >> (int)(a & 0xFF))));
                     return true;
                 case AsOpcode.Bsra:
                     BinaryAtSp((a, b) => unchecked((int)b >> (int)(a & 0xFF)));
                     return true;
                 case AsOpcode.Ui2f:
-                    TransformAtSp(v => BitConverter.SingleToInt32Bits((float)v));
+                    TransformAtSp(v => BitConverter.SingleToInt32Bits((float)(uint)v));
                     return true;
                 case AsOpcode.F2ui:
                     TransformAtSpBits(v => (int)(uint)BitConverter.Int32BitsToSingle(v));
@@ -596,7 +614,7 @@ namespace Pal4.Core.AngelScript
                 case AsOpcode.Jmpp:
                 {
                     int data = ReadI32();
-                    _pc = unchecked(_pc + 8 * data);
+                    JumpRelative(8L * data, function);
                     return true;
                 }
                 case AsOpcode.Sret4:
@@ -622,11 +640,20 @@ namespace Pal4.Core.AngelScript
                 case AsOpcode.Str:
                 {
                     ushort index = ReadU16();
-                    string text = _module!.Strings[index];
+                    if (_module == null || index >= _module.Strings.Count)
+                    {
+                        Fault($"string index {index} out of range (module has {_module?.Strings.Count ?? 0})");
+                        return true;
+                    }
+
+                    string text = _module.Strings[index];
                     _sp -= 4;
                     WriteU32(_sp, index);
+
+                    // The reference pushes the UTF-8 byte length of the decoded
+                    // string (Rust String::len), not the UTF-16 unit count.
                     _sp -= 4;
-                    WriteU32(_sp, (uint)text.Length);
+                    WriteU32(_sp, (uint)System.Text.Encoding.UTF8.GetByteCount(text));
                     return true;
                 }
                 case AsOpcode.Js:
@@ -650,7 +677,7 @@ namespace Pal4.Core.AngelScript
                     }
                     if (taken)
                     {
-                        _pc = unchecked(_pc + offset);
+                        JumpRelative(offset, function);
                     }
 
                     return true;
@@ -841,7 +868,18 @@ namespace Pal4.Core.AngelScript
 
             AsHostEntry entry = Context.Functions[index];
             int before = _sp;
-            AsHostResult result = Context.Call(index, this);
+            AsHostResult result;
+            try
+            {
+                result = Context.Call(index, this);
+            }
+            catch (Exception error)
+            {
+                // Host implementations touch files, scene data and native
+                // helpers; an exception must not escape into the game tick.
+                AbortScript($"host function {entry.Name}#{index} threw: {error.Message}");
+                return;
+            }
             if (index >= AsGlobalContext.SystemFunctionCount && _module != null && !_faulted)
             {
                 int consumed = _sp - before;
@@ -975,7 +1013,9 @@ namespace Pal4.Core.AngelScript
 
             _sp += 4;
             int dividend = ReadI32At(_sp);
-            int result = remainder ? dividend % divisor : dividend / divisor;
+            int result = dividend == int.MinValue && divisor == -1
+                ? (remainder ? 0 : int.MinValue)
+                : (remainder ? dividend % divisor : dividend / divisor);
             WriteU32(_sp, unchecked((uint)result));
         }
 
@@ -1136,7 +1176,7 @@ namespace Pal4.Core.AngelScript
         public bool IsStackAddress(uint addr)
         {
             int a = (int)addr;
-            return a >= Math.Min(_sp, _fp) && a + 4 <= StackSize;
+            return a >= Math.Min(_sp, _fp) && a <= StackSize - 4;
         }
 
         public int? ResolveObjectIndex(uint word)
@@ -1232,6 +1272,21 @@ namespace Pal4.Core.AngelScript
         }
 
         // ---- raw stack access ---------------------------------------------
+
+        /// <summary>Applies a relative jump, faulting when it leaves the function.</summary>
+        private void JumpRelative(long offset, AsFunction function)
+        {
+            long target = (long)_pc + offset;
+            // Instruction lengths are 4/6/8/12 bytes, so targets are only
+            // required to stay inside the stream; they are not 4-aligned.
+            if (target < 0 || target > function.Inst.Length - 4)
+            {
+                Fault($"jump target 0x{target:x} outside '{function.Name}' ({function.Inst.Length} bytes)");
+                return;
+            }
+
+            _pc = (int)target;
+        }
 
         private void Fault(string reason)
         {
@@ -1351,7 +1406,7 @@ namespace Pal4.Core.AngelScript
         private ushort ReadU16()
         {
             AsFunction? function = _module!.Functions[_functionIndex];
-            if (_pc + 2 > function.Inst.Length)
+            if ((long)_pc + 2 > function.Inst.Length)
             {
                 Fault("instruction operand out of bounds (u16)");
                 return 0;
@@ -1365,7 +1420,7 @@ namespace Pal4.Core.AngelScript
         private uint ReadU32()
         {
             AsFunction function = _module!.Functions[_functionIndex];
-            if (_pc + 4 > function.Inst.Length)
+            if ((long)_pc + 4 > function.Inst.Length)
             {
                 Fault("instruction operand out of bounds (u32)");
                 return 0;
@@ -1383,7 +1438,7 @@ namespace Pal4.Core.AngelScript
         private ulong ReadU64()
         {
             AsFunction function = _module!.Functions[_functionIndex];
-            if (_pc + 8 > function.Inst.Length)
+            if ((long)_pc + 8 > function.Inst.Length)
             {
                 Fault("instruction operand out of bounds (u64)");
                 return 0;

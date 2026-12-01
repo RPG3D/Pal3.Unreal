@@ -19,7 +19,7 @@
       "title": "仙剑奇侠传四",
       "entryAssembly": "Pal4.Frontend",
       "entryType": "ManagedSharpDemo.Pal4GameModule",
-      "platformAllowList": ["Win64"],
+      "platformAllowList": ["Win64", "Mac", "Android", "IOS"],
       "startupAssemblies": ["Pal4.Core"]
     }
   ]

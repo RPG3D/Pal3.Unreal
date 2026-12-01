@@ -32,4 +32,7 @@ public interface IGameCatalog
 public static class GameHostServices
 {
     public static IGameCatalog Catalog { get; set; } = null!;
+
+    /// <summary>Original-data directories shared by the launcher and the game frontends.</summary>
+    public static GameDataPaths? DataPaths { get; set; }
 }

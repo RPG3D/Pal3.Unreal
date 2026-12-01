@@ -54,4 +54,8 @@ public:
 	/** Execs HighResShot via the local player controller viewport (screenshot). */
 	UFUNCTION(BlueprintCallable, Category = "PAL3|Assets")
 	static void TakeScreenshot(int32 Width, int32 Height);
+
+	/** HighResShotUI: includes Slate/UMG widgets (menus) in the capture. */
+	UFUNCTION(BlueprintCallable, Category = "PAL3|Assets")
+	static void TakeScreenshotUI(int32 Width, int32 Height);
 };
