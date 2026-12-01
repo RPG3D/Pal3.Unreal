@@ -37,6 +37,14 @@ namespace Pal4.Core.Game
                 X: -467.6f, Y: 61.7f, Z: -176.5f),
             new("qingluan-descent", "青鸾峰 · 树屋过场后（下山）", "M02", "1", 20200,
                 X: -30f, Y: -140f, Z: 143f),
+            // Q02_Q02_init runs the village-gate cutscene when slot 0 is 20200;
+            // func2001 then advances it to 20300.
+            new("taiping-entry", "太平村 · 初入（村口过场）", "Q02", "Q02", 20200,
+                X: -411.3f, Y: 221.4f, Z: 1477.6f),
+            // The villager chase (func2002) ends at 20600 and drops the player
+            // just north of the exit trigger ev_Q02_Q02_14 -> M03/1.
+            new("taiping-exit", "太平村 · 离开（被赶出后）", "Q02", "Q02", 20600,
+                X: -1942f, Y: -79.8f, Z: -1838f),
         ];
 
         public static Pal4StoryPoint? Find(string id)

@@ -524,7 +524,7 @@ MSYS_NO_PATHCONV=1 ./target/release/csb_inspect.exe \
 
 - **`giUnknown` 槽 90**：原版 `launch.exe` 只有说明「设置人物与镜头夹角对齐，同步方式: 不支持」；当前在 `Q01.func2002`、`M01.func2005` 两个无参数站点放行，其他调用点仍保持 guard。
 - **场景入口**：Q01/N02、N03 回退 `Q01_N01_init`；没有 init 的块按 data-only 加载，`giArenaLoad`/`StartScene` 不再因缺 init abort。
-- **剧情**：剧情点扩到 6 个，含 `M01/3` 11400、`Q01/Q01` 11400 和树屋 `Pal4B` 过场后的 `M02/1` 20200；木屋 N02 55 句→11500，N03 76 句→`M02/1` 20200。下山 `LinkObj01` 的交互按原版水平 XZ 邻近判定，`func1001` 进入 `M02/3`；石头/草药走 GOB `GET_ITEM` 内置拾取。
+- **剧情**：剧情点扩到 8 个，含 `M01/3` 11400、`Q01/Q01` 11400、树屋 `Pal4B` 过场后的 `M02/1` 20200、太平村初入 20200 和离开 20600；木屋 N02 55 句→11500，N03 76 句→`M02/1` 20200。下山 `LinkObj01` 的交互按原版水平 XZ 邻近判定，`func1001` 进入 `M02/3`；石头/草药走 GOB `GET_ITEM` 内置拾取。EVF 触发体按“底环+顶环”棱柱解析任意偶数顶点，太平村出口 `ev_Q02_Q02_14`（6 顶点）恢复触发并进入 `M03/1`。
 - **移动**：Walk/Run 改成原版 75/150（OpenPAL3 PAL4 director），手动移动 150 + C03，UE 模拟 delta 上限 0.05s；移动时 locomotion 优先于剧情动作，动作 sync/时长与走跑混合仍待补。
 - **界面/视频**：原版 `loading.xml` 全屏底/四帧精灵/遮罩/缓动；Mac Bink 运行时转换 + `Saved/Movies/PAL4` 缓存；桌面 GameAndUI + 光标常驻 + 右键镜头。
 - 最新复测、截图和待办见 [PAL4 开发入口](README.md)。

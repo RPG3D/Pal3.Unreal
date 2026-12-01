@@ -66,6 +66,8 @@ macOS/Linux 将 `$data` 换成对应 `gamedata` 路径即可；本机为 `/Volum
 | 青鸾峰 · 墓室脱出后 | `M01/3` | 11400 | 墓室被毁、对白结束后，从出口位置继续 |
 | 青鸾峰 · 木屋（墓室后） | `Q01/Q01` | 11400 | 回到木屋大厅，可进入 N02/N03 房间触发小猪逃跑剧情 |
 | 青鸾峰 · 树屋过场后（下山） | `M02/1` | 20200 | `Q01.func2005` 的 `Pal4B.bik` 播完后，直接落在下山入口 (-30,-140,143) |
+| 太平村 · 初入（村口过场） | `Q02/Q02` | 20200 | 落在村口 (-411.3,221.4,1477.6)；`Q02_Q02_init` 检测到 20200 会播放 `func2001` 村口过场，结束写 20300 |
+| 太平村 · 离开（被赶出后） | `Q02/Q02` | 20600 | 被赶出过场 `func2002` 结束后的位置 (-1942,-79.8,-1838)，由玩家自己走进出口 `ev_Q02_Q02_14` → M03/1 |
 
 剧情点表在 [`Pal4StoryPoint.cs`](../../Script/Pal4.Core/Game/Pal4StoryPoint.cs)，逐点用 `Pal4.Cli story` 验证。标题页的读档入口暂未开放。`qingluan-after-tomb` 供墓室段结束后续玩；`qingluan-house` 从木屋大厅进入 N02/N03 房间继续小猪逃跑剧情；`qingluan-descent` 跳过树屋对白和 `Pal4B` 过场，直接开始下山。
 
@@ -110,7 +112,7 @@ GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`�
 | `Q01/N01` BSP 与纹理 | 16 个绘制分区、6,332 个三角形。12 张漫反射、2 张光照贴图，其中一张为 PNG，零缺失 |
 | VM 与格式回归 | `tools/Pal4Tests` 26 项通过：位运算、除法边界、跳转/操作数越界、UTF-8 字符串长度、fault 恢复、DDS DXT1/DXT3/DXT5/RGB 解码、4/6/8/10/16 顶点 EVF 棱柱与无函数辅助体过滤 |
 | 纹理格式普查 | 9 个归档共 1,846 张 DDS 解码零失败：DXT5 为主，DXT3 25 张（UI/特效/物件），未压缩 RGB 2 张（2d） |
-| 剧情点 | `Pal4.Cli story` 验证 6 个节点：开场重放 12 句对白并推进到 10400；10400/11100/11400/Q01/Q01/新下山点直接进入可行动状态，零 fault/abort；Q01/N02、Q01/N03 房间入口回退到 `Q01_N01_init`，分别推进到 11500 和 M02/1 20200；`qingluan-descent` 以 global0=20200 进入 M02/1 并落在 (-30,-140,143) |
+| 剧情点 | `Pal4.Cli story` 验证 8 个节点：开场重放 12 句对白并推进到 10400；10400/11100/11400/Q01/Q01/新下山点直接进入可行动状态，零 fault/abort；Q01/N02、Q01/N03 房间入口回退到 `Q01_N01_init`，分别推进到 11500 和 M02/1 20200；`qingluan-descent` 以 global0=20200 进入 M02/1 并落在 (-30,-140,143)；`taiping-entry` 播放 34 句村口对白后到 20300，`taiping-exit` 以 20600 从出口走位到 M03/1 |
 | Q01 房间入口 | `Q01/N02` 55 句→11500，`Q01/N03` 76 句→M02/1 20200，零 abort；无 init 的场景块 data-only 加载，不再 abort |
 | 输入与光标 | 右键 1.0°/px、Q/R 120°/s、触屏 220°/s、手动 150 跑速 C03、delta 0.05s；桌面 GameAndUI + `LockOnCapture` + 光标常驻；移动时 locomotion 优先于剧情动作，木屋内云天河滑步与最后剧情点浮空已实机通过；光标/右键手感待确认 |
 | 内置拾取 | M02/1 `item001`：`PropID=3000`、`num=1`，靠近后 target=item001，E 后背包 0→1、对象隐藏；石头/草药走同一 `GET_ITEM` 路径 |
@@ -159,7 +161,7 @@ GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`�
 | [Pal4MoviePlayback](../../Script/Pal4.Frontend/Pal4MoviePlayback.cs) + [RuntimeBinkVideo](../../Source/RuntimeBinkVideo) | `.bik` 运行时转换（ffmpeg/VLC）、`Saved/Movies/PAL4` 缓存、加载/跳过 |
 | [CeguiLayoutTranslator](../../Script/Pal4.Frontend/CeguiLayoutTranslator.cs) | 将项目的标题页和游戏内菜单 XML 转为内存 JSON，覆盖容器、文本、图像、按钮和统一尺寸。主题和按键映射由同目录 JSON 提供，布局随 UFS 暂存 |
 | [Pal4SurfaceMaterial](../../Script/Pal4.Frontend/Pal4SurfaceMaterial.cs) | PAL4 专用不透明、遮罩和半透明材质，按 UV0 读漫反射、UV1 读烘焙光照。UE 网格与纹理上传继续使用通用接口。[材质资产](../../Content/PAL4/Materials) · [生成脚本](../../Script/Tools/make_pal4_materials.py) |
-| [Pal4StoryPoint](../../Script/Pal4.Core/Game/Pal4StoryPoint.cs) | 6 个剧情点、进度和入口位置 |
+| [Pal4StoryPoint](../../Script/Pal4.Core/Game/Pal4StoryPoint.cs) | 8 个剧情点、进度和入口位置 |
 | [GameDataPaths](../../Script/GameHost.Contracts/GameDataPaths.cs) | `Saved/GameHost/GamePaths.ini` 的每游戏数据目录 |
 | [Pal4.Cli](../../Script/Pal4.Cli) + [Pal4Tests](../../tools/Pal4Tests) | 无编辑器 headless 验证：CSB、smoke、play、story、EVF、格式；26 项 VM/DDS/EVF 单测 |
 
