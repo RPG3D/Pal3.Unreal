@@ -1,10 +1,10 @@
-{
+﻿{
   "root": {
     "type": "canvas",
     "children": [
       { "type": "border", "anchor": "center", "size": [820, 560], "color": [0.04, 0.06, 0.10, 0.98],
         "child": { "type": "canvas", "children": [
-          { "type": "text", "text": "选择剧情点", "fontSize": 30, "position": [36, 22], "size": [400, 44] },
+          { "type": "text", "id": "story_title", "text": "选择剧情点", "fontSize": 30, "position": [36, 22], "size": [400, 44] },
           { "type": "text", "id": "story_page", "fontSize": 20, "align": "right", "position": [610, 28], "size": [174, 36] },
           { "type": "button", "id": "story_0", "fontSize": 22, "position": [36, 78], "size": [748, 40],
             "normalColor": [0.12, 0.19, 0.29, 1], "hoverColor": [0.19, 0.29, 0.42, 1] },

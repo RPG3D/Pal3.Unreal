@@ -37,6 +37,15 @@ internal sealed class Pal4JumpHint : IDisposable
         _widget = widget;
         _hudAtlas = hudAtlas;
         _barAtlas = barAtlas;
+
+        // RuntimeWidgetLayout creates every element visible. Hide the charge
+        // bar and arrow up front: the caches below start at false, so a later
+        // SetBar/SetArrow(false) would compare equal and skip the hide,
+        // leaving the bar permanently on screen.
+        _widget.SetElementVisible("jump_bar_frame", false);
+        _widget.SetElementVisible("jump_bar_fill", false);
+        _widget.SetElementVisible("jump_bar_mask", false);
+        _widget.SetElementVisible("jump_arrow", false);
     }
 
     public static Pal4JumpHint? TryCreate(string? dataRoot)

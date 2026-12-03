@@ -48,6 +48,10 @@ namespace Pal4.Cli
                         return DumpRwbs(args);
                     case "dff":
                         return DumpDff(args);
+                    case "dffbox":
+                        return DumpDffBoxes(args);
+                    case "dffcolors":
+                        return DumpDffColors(args);
                     case "bsp":
                         return DumpBsp(args);
                     case "raw":
@@ -56,14 +60,34 @@ namespace Pal4.Cli
                         return DdsStats(args);
                     case "matstats":
                         return MaterialStats(args);
+                    case "pwy":
+                        return DumpPathway(args);
+                    case "gob":
+                        return DumpGob(args);
+                    case "jump":
+                        return ProbeJump(args);
+                    case "floor":
+                        return FloorScan(args);
+                    case "locate":
+                        return LocateBlock(args);
                     case "story":
                         return Story(args);
                     case "save":
                         return SaveEntry(args);
                     case "startmenu":
                         return StartMenu(args);
+                    case "loadmenu":
+                        return LoadMenu(args);
                     case "uva":
                         return DumpUva(args);
+                    case "ddsalpha":
+                        return DumpDdsAlpha(args);
+                    case "saves":
+                        return ListSaves(args);
+                    case "scaninit":
+                        return ScanInits(args);
+                    case "scanstory":
+                        return ScanStoryPoints(args);
                     default:
                         PrintUsage();
                         return 1;
@@ -99,10 +123,16 @@ namespace Pal4.Cli
             Console.WriteLine("  raw <cpk> <entryPath> <offset> <length>");
             Console.WriteLine("  ddsstats <cpk> [pathFilter]     summarize DDS header formats");
             Console.WriteLine("  matstats <cpk> [pathFilter]     summarize DFF material/alpha textures");
+            Console.WriteLine("  jump <script.cpk> <scenedata.cpk> <storyId>");
+            Console.WriteLine("  floor <script.cpk> <scenedata.cpk> <scene> <block> <x> <y> <z> <angle> <max>");
+            Console.WriteLine("  locate <script.cpk> <scenedata.cpk> <scene> <x> <y> <z>");
+            Console.WriteLine("  gob <scenedata.cpk> <scene> <block> [filter]");
+            Console.WriteLine("  pwy <scenedata.cpk> <scene> <block>");
             Console.WriteLine("  story <script.cpk> list");
             Console.WriteLine("  story <script.cpk> <id> [frames] [--scenedata <cpk>] [--trace]");
             Console.WriteLine("  save <cpk> <entryPath> <outputFile>");
             Console.WriteLine("  startmenu <ui.cpk> [width height] [--json out.json]");
+            Console.WriteLine("  loadmenu <ui.cpk> [width height] [--json out.json]");
             Console.WriteLine("  uva <cpk> <entryPath>");
             Console.WriteLine();
             Console.WriteLine("Env: PAL4_DEBUG=1 prints exception details.");
@@ -675,6 +705,78 @@ namespace Pal4.Cli
             return 0;
         }
 
+        private static int LoadMenu(string[] args)
+        {
+            if (args.Length < 2)
+            {
+                Console.Error.WriteLine("usage: loadmenu <ui.cpk> [width height] [--json out.json]");
+                return 1;
+            }
+
+            double width = 1280;
+            double height = 720;
+            int numeric = 0;
+            string? jsonPath = null;
+            for (int i = 2; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], "--json", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    jsonPath = args[++i];
+                }
+                else if (double.TryParse(args[i], NumberStyles.Float, CultureInfo.InvariantCulture, out double value))
+                {
+                    if (numeric == 0) width = value;
+                    else if (numeric == 1) height = value;
+                    numeric++;
+                }
+            }
+
+            using Pal4CpkArchive archive = Pal4CpkArchive.Open(args[1]);
+            Pal4LoadMenuLayout layout = Pal4LoadMenuLayout.Build(archive, width, height);
+            foreach (Pal4MenuImagePlacement image in layout.Images)
+            {
+                Console.WriteLine(
+                    $"image\t{image.ElementId}\t{image.Set}/{image.Image}\t" +
+                    $"screen=({image.X:0},{image.Y:0},{image.Width:0},{image.Height:0})\t" +
+                    $"atlas=({image.AtlasX},{image.AtlasY},{image.AtlasWidth},{image.AtlasHeight})");
+            }
+
+            foreach ((string set, string path) in layout.AtlasPaths)
+            {
+                Console.WriteLine($"atlas\t{set}\t{path}");
+            }
+
+            foreach (Pal4MenuButtonPlacement button in layout.Buttons)
+            {
+                Console.WriteLine(
+                    $"button\t{button.Id}\ttext={button.Text}\t" +
+                    $"screen=({button.X:0},{button.Y:0},{button.Width:0},{button.Height:0})\t" +
+                    $"normal={button.Normal.Set}/{button.Normal.Image}\t" +
+                    $"hover={button.Hover?.Set}/{button.Hover?.Image}\t" +
+                    $"pressed={button.Pressed?.Set}/{button.Pressed?.Image}");
+            }
+
+            foreach (Pal4LoadRowPlacement row in layout.Rows)
+            {
+                Console.WriteLine(
+                    $"row\t{row.Slot}\tbutton={row.ButtonId}\t" +
+                    $"screen=({row.X:0},{row.Y:0},{row.Width:0},{row.Height:0})\t" +
+                    $"thumb=({row.ThumbX:0},{row.ThumbY:0},{row.ThumbWidth:0},{row.ThumbHeight:0})");
+            }
+
+            Console.WriteLine(
+                $"# rows={layout.Rows.Count} buttons={layout.Buttons.Count} " +
+                $"images={layout.Images.Count} scale={layout.Scale:0.###} " +
+                $"dialog=({layout.DialogX:0},{layout.DialogY:0})");
+            if (jsonPath != null)
+            {
+                File.WriteAllText(jsonPath, layout.Json);
+                Console.WriteLine($"# json -> {jsonPath}");
+            }
+
+            return 0;
+        }
+
         private static int DumpUva(string[] args)
         {
             if (args.Length < 3)
@@ -902,6 +1004,644 @@ namespace Pal4.Cli
             return game.FaultCount == 0 && game.AbortCount == 0 ? 0 : 5;
         }
 
+        private static int DumpPathway(string[] args)
+        {
+            if (args.Length < 4)
+            {
+                Console.Error.WriteLine("usage: pwy <scenedata.cpk> <scene> <block>");
+                return 1;
+            }
+
+            using Pal4CpkArchive archive = Pal4CpkArchive.Open(args[1]);
+            Pal4CpkEntry? entry = archive.FindByPath($"{args[2]}/{args[3]}/pathway.pwy");
+            if (entry == null)
+            {
+                Console.Error.WriteLine("pathway.pwy not found");
+                return 3;
+            }
+
+            byte[] data = archive.ReadAllBytes(entry);
+            int p = 0;
+            uint count = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(p, 4)); p += 4;
+            Console.WriteLine($"# {args[2]}/{args[3]} paths={count} bytes={data.Length}");
+            for (int i = 0; i < count && p + 4 <= data.Length; i++)
+            {
+                int len = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(p, 4)); p += 4;
+                string name = System.Text.Encoding.GetEncoding(936).GetString(data, p, Math.Max(0, len - 1)); p += len;
+                uint flag = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(p, 4)); p += 4;
+                uint u1 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(p, 4)); p += 4;
+                uint u2 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(p, 4)); p += 4;
+                uint points = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(p, 4)); p += 4;
+                Console.WriteLine($"{name}	flag={flag} u1={u1} u2={u2} points={points}");
+                for (int k = 0; k < points && p + 12 <= data.Length; k++)
+                {
+                    float x = System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(p, 4));
+                    float y = System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(p + 4, 4));
+                    float z = System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(p + 8, 4));
+                    p += 12;
+                    Console.WriteLine($"    ({x:0.#},{y:0.#},{z:0.#})");
+                }
+            }
+
+            return 0;
+        }
+
+        private static int DumpGob(string[] args)
+        {
+            if (args.Length < 4)
+            {
+                Console.Error.WriteLine("usage: gob <scenedata.cpk> <scene> <block> [filter]");
+                return 1;
+            }
+
+            string filter = args.Length > 4 ? args[4] : string.Empty;
+            using Pal4SceneData data = new(args[1]);
+            Pal4ScenePopulation population = data.GetPopulation(args[2], args[3], args[3]);
+            Console.WriteLine(
+                $"# {args[2]}/{args[3]} gob={population.Objects.Count} npc={population.Npcs.Count} filter='{filter}'");
+            foreach (GobPlacement obj in population.Objects)
+            {
+                if (filter.Length > 0 &&
+                    obj.Model.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0 &&
+                    obj.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    continue;
+                }
+
+                string parameters = obj.Parameters == null ? string.Empty :
+                    string.Join("; ", System.Linq.Enumerable.Select(obj.Parameters,
+                        pair => pair.Key + "=" + (pair.Value?.ToString() ?? "null")));
+                Console.WriteLine(
+                    $"{obj.Name}	{obj.Model}	{obj.Kind}	({obj.Position.X:0.#},{obj.Position.Y:0.#},{obj.Position.Z:0.#})" +
+                    (parameters.Length > 0 ? "	" + parameters : string.Empty));
+            }
+
+            return 0;
+        }
+
+        private static int ProbeJump(string[] args)
+        {
+            if (args.Length < 4)
+            {
+                Console.Error.WriteLine("usage: jump <script.cpk> <scenedata.cpk> <storyId>");
+                return 1;
+            }
+
+            using Pal4ScriptLibrary library = new(args[1]);
+            using Pal4SceneData sceneData = new(args[2]);
+            Pal4GameSession game = new(library) { SceneData = sceneData };
+            string label;
+            if (args.Length >= 8)
+            {
+                string scene = args[3];
+                string block = args[4];
+                var position = new System.Numerics.Vector3(
+                    float.Parse(args[5], System.Globalization.CultureInfo.InvariantCulture),
+                    float.Parse(args[6], System.Globalization.CultureInfo.InvariantCulture),
+                    float.Parse(args[7], System.Globalization.CultureInfo.InvariantCulture));
+                game.StartScene(scene, block);
+                game.DebugSetPlayerPosition(position);
+                label = $"{scene}/{block}";
+            }
+            else
+            {
+                Pal4StoryPoint? point = Pal4StoryPoints.Find(args[3]);
+                if (point == null)
+                {
+                    Console.Error.WriteLine($"story point '{args[3]}' not found");
+                    return 3;
+                }
+
+                game.StartAtStoryPoint(point);
+                label = point.Id;
+            }
+
+            Console.WriteLine(
+                $"# {label} scene={game.Scene}/{game.Block} pos=({game.PlayerPosition.X:0.#},{game.PlayerPosition.Y:0.#},{game.PlayerPosition.Z:0.#}) " +
+                $"angle={game.PlayerAngle:0.#} canWalk={game.CanWalk} zone={game.JumpZoneName}");
+            // Nearby GOB objects: jumpable trunks are props, not block-wall
+            // triangles, so the geometric probe alone cannot see them.
+            if (game.Scene is { } probeScene && game.Block is { } probeBlock)
+            {
+                Pal4ScenePopulation population = sceneData.GetPopulation(probeScene, probeBlock, probeBlock);
+                var nearby = new System.Collections.Generic.List<(GobPlacement Obj, float Distance)>();
+                foreach (GobPlacement obj in population.Objects)
+                {
+                    float distance = System.Numerics.Vector3.Distance(obj.Position, game.PlayerPosition);
+                    if (distance < 500f) nearby.Add((obj, distance));
+                }
+                nearby.Sort((a, b) => a.Distance.CompareTo(b.Distance));
+                Console.WriteLine($"# nearby GOB objects (<500): {nearby.Count}");
+                foreach ((GobPlacement obj, float distance) in nearby)
+                {
+                    string parameters = obj.Parameters == null ? "" :
+                        string.Join(",", System.Linq.Enumerable.Select(obj.Parameters.Keys, k => k));
+                    Console.WriteLine(
+                        $"gob {obj.Name} model={obj.Model} kind={obj.Kind} dist={distance:0.#} " +
+                        $"pos=({obj.Position.X:0.#},{obj.Position.Y:0.#},{obj.Position.Z:0.#}) [{parameters}]");
+                }
+            }
+
+            int hits = 0;
+            for (float angle = 0; angle < 360; angle += 30)
+            {
+                bool found = game.ProbeJumpRaw(angle, out Vector3 landing, out Pal4JumpProbe probe);
+                if (found) hits++;
+                Console.WriteLine(
+                    $"angle {angle,3:0}  {(found ? "JUMP" : "    ")}  {probe}  " +
+                    $"landing=({landing.X:0.#},{landing.Y:0.#},{landing.Z:0.#})");
+            }
+
+            int leaps = 0;
+            for (float angle = 0; angle < 360; angle += 30)
+            {
+                bool found = game.ProbeLeapRaw(angle, 320f, out Vector3 leapLanding, out float leapDistance);
+                if (found) leaps++;
+                Console.WriteLine(
+                    $"leap  {angle,3:0}  {(found ? "LAND" : "    ")}  dist={leapDistance:0.#}  " +
+                    $"landing=({leapLanding.X:0.#},{leapLanding.Y:0.#},{leapLanding.Z:0.#})");
+            }
+
+            // Floor scan in the +X direction (angle 90) at the wall001 test spot.
+            for (float distance = 120; distance <= 360; distance += 20)
+            {
+                var f = new System.Numerics.Vector2(1f, 0f);
+                System.Numerics.Vector3 p0 = game.PlayerPosition;
+                var sample = new System.Numerics.Vector3(p0.X + distance, p0.Y, p0.Z);
+                bool hit = game.DebugSampleFloor(sample, out float floorY);
+                Console.WriteLine($"floor +X {distance,4:0}  {(hit ? $"y={floorY:0.#} (dy={floorY - p0.Y:0.#})" : "none")}");
+            }
+
+            Console.WriteLine($"# directions with a jump spot: {hits}");
+            return 0;
+        }
+
+        private static int FloorScan(string[] args)
+        {
+            if (args.Length < 10)
+            {
+                Console.Error.WriteLine(
+                    "usage: floor <script.cpk> <scenedata.cpk> <scene> <block> <x> <y> <z> <angle> <max>");
+                return 1;
+            }
+
+            using Pal4ScriptLibrary library = new(args[1]);
+            using Pal4SceneData sceneData = new(args[2]);
+            Pal4GameSession game = new(library) { SceneData = sceneData };
+            string scene = args[3];
+            string block = args[4];
+            var position = new Vector3(
+                float.Parse(args[5], CultureInfo.InvariantCulture),
+                float.Parse(args[6], CultureInfo.InvariantCulture),
+                float.Parse(args[7], CultureInfo.InvariantCulture));
+            float angle = float.Parse(args[8], CultureInfo.InvariantCulture);
+            float max = float.Parse(args[9], CultureInfo.InvariantCulture);
+            game.StartScene(scene, block);
+            game.DebugSetPlayerPosition(position);
+            float radians = angle * (MathF.PI / 180f);
+            var forward = new Vector2(MathF.Sin(radians), MathF.Cos(radians));
+            Console.WriteLine(
+                $"# floor scan {scene}/{block} pos=({position.X:0.#},{position.Y:0.#},{position.Z:0.#}) angle={angle:0.#}");
+            for (float distance = 15f; distance <= max; distance += 15f)
+            {
+                var sample = new Vector3(
+                    position.X + forward.X * distance, position.Y, position.Z + forward.Y * distance);
+                bool hit = game.DebugSampleFloor(sample, 1000f, out float floorY);
+                Console.WriteLine(hit
+                    ? $"d={distance,4:0}  y={floorY:0.#} (dy={floorY - position.Y:0.#})"
+                    : $"d={distance,4:0}  none");
+            }
+
+            return 0;
+        }
+
+        private static int LocateBlock(string[] args)
+        {
+            if (args.Length < 7)
+            {
+                Console.Error.WriteLine("usage: locate <script.cpk> <scenedata.cpk> <scene> <x> <y> <z>");
+                return 1;
+            }
+
+            using Pal4ScriptLibrary library = new(args[1]);
+            using Pal4SceneData sceneData = new(args[2]);
+            Pal4GameSession game = new(library) { SceneData = sceneData };
+            string scene = args[3];
+            var position = new Vector3(
+                float.Parse(args[4], CultureInfo.InvariantCulture),
+                float.Parse(args[5], CultureInfo.InvariantCulture),
+                float.Parse(args[6], CultureInfo.InvariantCulture));
+            var blocks = new List<string>();
+            using (Pal4CpkArchive archive = Pal4CpkArchive.Open(args[2]))
+            {
+                string prefix = scene + "/";
+                foreach (Pal4CpkEntry entry in archive.Entries)
+                {
+                    string path = entry.FullPath;
+                    if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                    int slash = path.IndexOf('/', prefix.Length);
+                    if (slash < 0) continue;
+                    string block = path.Substring(prefix.Length, slash - prefix.Length);
+                    if (!path.EndsWith("/" + block + "_floor.dff", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!blocks.Contains(block)) blocks.Add(block);
+                }
+            }
+
+            Console.WriteLine(
+                $"# locate {scene} ({position.X:0.#},{position.Y:0.#},{position.Z:0.#}) blocks={string.Join(",", blocks)}");
+            foreach (string block in blocks)
+            {
+                game.StartScene(scene, block);
+                game.DebugSetPlayerPosition(position);
+                if (game.DebugSampleFloor(position, 600f, out float floorY))
+                {
+                    Console.WriteLine($"{scene}/{block}\tfloorY={floorY:0.##}\tdy={floorY - position.Y:0.##}");
+                }
+                else
+                {
+                    Console.WriteLine($"{scene}/{block}\tno-floor");
+                }
+            }
+
+            return 0;
+        }
+
+        private static int ScanInits(string[] args)
+        {
+            if (args.Length < 2)
+            {
+                Console.Error.WriteLine("usage: scaninit <script.cpk>");
+                return 1;
+            }
+
+            using Pal4ScriptLibrary library = new(args[1]);
+            List<(string Name, AsModule Module)> modules = CollectModules(library, args[1]);
+
+            int total = 0;
+            foreach ((string name, AsModule module) in modules)
+            {
+                foreach (AsFunction function in module.Functions)
+                {
+                    if (!function.Name.EndsWith("_init", StringComparison.Ordinal)) continue;
+                    List<uint> thresholds = ExtractProgressThresholds(function);
+                    if (thresholds.Count == 0) continue;
+                    total += thresholds.Count;
+                    Console.WriteLine($"{name}\t{function.Name}\t{string.Join(",", thresholds)}");
+                }
+            }
+
+            Console.WriteLine($"# {total} progress thresholds");
+            return 0;
+        }
+
+        private static List<(string Name, AsModule Module)> CollectModules(Pal4ScriptLibrary library, string cpk)
+        {
+            var modules = new List<(string Name, AsModule Module)>();
+            using Pal4CpkArchive archive = Pal4CpkArchive.Open(cpk);
+            foreach (Pal4CpkEntry entry in archive.Entries)
+            {
+                if (!entry.IsFile || entry.IsDeleted ||
+                    !entry.FullPath.EndsWith(".csb", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string name = Path.GetFileNameWithoutExtension(entry.FullPath);
+                AsModule? module = library.GetModule(name);
+                if (module != null) modules.Add((name, module));
+            }
+
+            return modules;
+        }
+
+        /// <summary>
+        /// Runs every init function once per progress threshold found in its
+        /// bytecode and records the resulting scene/block/position. This
+        /// enumerates checkpoints from the scripts alone (no save files).
+        /// </summary>
+        private static int ScanStoryPoints(string[] args)
+        {
+            if (args.Length < 2)
+            {
+                Console.Error.WriteLine(
+                    "usage: scanstory <script.cpk> [--scenedata <cpk>] [frames]");
+                return 1;
+            }
+
+            string? sceneCpk = null;
+            int frames = 1500;
+            for (int i = 2; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], "--scenedata", StringComparison.OrdinalIgnoreCase) &&
+                    i + 1 < args.Length)
+                {
+                    sceneCpk = args[++i];
+                }
+                else if (int.TryParse(args[i], out int parsed))
+                {
+                    frames = parsed;
+                }
+            }
+
+            using Pal4ScriptLibrary library = new(args[1]);
+            using Pal4SceneData? sceneData = sceneCpk == null ? null : new Pal4SceneData(sceneCpk);
+            List<(string Name, AsModule Module)> modules = CollectModules(library, args[1]);
+
+            var candidates = new List<(string Scene, string Block, uint Progress)>();
+            foreach ((string name, AsModule module) in modules)
+            {
+                foreach (AsFunction function in module.Functions)
+                {
+                    if (!function.Name.EndsWith("_init", StringComparison.Ordinal)) continue;
+                    string block = function.Name[..^5];
+                    if (block.StartsWith(name + "_", StringComparison.OrdinalIgnoreCase))
+                    {
+                        block = block[(name.Length + 1)..];
+                    }
+
+                    if (block.Length == 0) continue;
+                    foreach (uint progress in ExtractProgressThresholds(function))
+                    {
+                        candidates.Add((name, block, progress));
+                    }
+                }
+            }
+
+            candidates.Sort((a, b) =>
+            {
+                int scene = string.CompareOrdinal(a.Scene, b.Scene);
+                if (scene != 0) return scene;
+                int block = string.CompareOrdinal(a.Block, b.Block);
+                return block != 0 ? block : a.Progress.CompareTo(b.Progress);
+            });
+
+            Console.WriteLine("scene/block\tprogress\tpos\tdialogs\tcanWalk");
+            var seen = new HashSet<(string Scene, string Block, int X, int Y, int Z)>();
+            int accepted = 0;
+            foreach ((string scene, string block, uint progress) in candidates)
+            {
+                // A fresh session per candidate: aborts, script state and the
+                // player position must not leak between runs.
+                Pal4GameSession run = new(library) { SceneData = sceneData };
+                bool started;
+                try
+                {
+                    started = run.StartScene(scene, block);
+                }
+                catch (Exception error) when (error is InvalidDataException or IOException)
+                {
+                    continue;
+                }
+
+                if (!started) continue;
+                run.SetSharedGlobal(0, progress);
+                run.RunUntilIdle(frames);
+                if (run.FaultCount != 0 || run.AbortCount != 0) continue;
+                if (!run.CanWalk || run.Scene != scene || run.Block != block) continue;
+                Vector3 position = run.PlayerPosition;
+                bool guessed = false;
+                if (MathF.Abs(position.X) + MathF.Abs(position.Y) + MathF.Abs(position.Z) < 1f &&
+                    sceneData?.GetTriggers(scene, block) is { Count: > 0 } triggers)
+                {
+                    // The init branch does not place the player: use the first
+                    // ground-level EVF trigger corner as a plausible spawn.
+                    EvfEvent? pick = null;
+                    foreach (EvfEvent candidate in triggers)
+                    {
+                        if (candidate.Vertices.Count > 0 &&
+                            !string.IsNullOrEmpty(candidate.Function.Function))
+                        {
+                            pick = candidate;
+                            break;
+                        }
+                    }
+
+                    pick ??= triggers[0].Vertices.Count > 0 ? triggers[0] : null;
+                    if (pick != null)
+                    {
+                        Vec3f corner = pick.Vertices[0].Center;
+                        position = new Vector3(corner.X, corner.Y, corner.Z);
+                        guessed = true;
+                    }
+                }
+
+                var key = (scene, block, (int)MathF.Round(position.X),
+                    (int)MathF.Round(position.Y), (int)MathF.Round(position.Z));
+                if (!seen.Add(key)) continue;
+                accepted++;
+                Console.WriteLine(
+                    $"{scene}/{block}\t{progress}\t({position.X:0.#},{position.Y:0.#},{position.Z:0.#})\t" +
+                    $"{run.DialogCount}\t{run.CanWalk}\t{(guessed ? "evf-spawn" : "script-spawn")}");
+            }
+
+            Console.WriteLine($"# {accepted} script-derived checkpoints (from {candidates.Count} candidates)");
+            return 0;
+        }
+
+        /// <summary>
+        /// Finds constants compared against shared global slot 0 (the story
+        /// progress): <c>Rdga4/Pga -1</c> followed by <c>Cmpii/Cmpi/Cmpif</c>.
+        /// </summary>
+        private static List<uint> ExtractProgressThresholds(AsFunction function)
+        {
+            var values = new List<uint>();
+            IReadOnlyList<AsInstruction> instructions = function.Instructions;
+            for (int i = 0; i + 1 < instructions.Count; i++)
+            {
+                AsInstruction current = instructions[i];
+                if (current.Opcode != (byte)AsOpcode.Rdga4 && current.Opcode != (byte)AsOpcode.Pga)
+                {
+                    continue;
+                }
+
+                if (current.Operands.Length < 4 ||
+                    BinaryPrimitives.ReadInt32LittleEndian(current.Operands) != -1)
+                {
+                    continue;
+                }
+
+                AsInstruction next = instructions[i + 1];
+                long value;
+                if (next.Opcode is (byte)AsOpcode.Cmpii or (byte)AsOpcode.Cmpi)
+                {
+                    if (next.Operands.Length < 4) continue;
+                    value = BinaryPrimitives.ReadInt32LittleEndian(next.Operands);
+                }
+                else if (next.Opcode == (byte)AsOpcode.Cmpif)
+                {
+                    if (next.Operands.Length < 4) continue;
+                    float numeric = BinaryPrimitives.ReadSingleLittleEndian(next.Operands);
+                    if (!float.IsFinite(numeric) || numeric != MathF.Floor(numeric)) continue;
+                    value = (long)numeric;
+                }
+                else
+                {
+                    continue;
+                }
+
+                if (value is < 10000 or > 200000) continue;
+                if (!values.Contains((uint)value)) values.Add((uint)value);
+            }
+
+            values.Sort();
+            return values;
+        }
+
+        private static int ListSaves(string[] args)
+        {
+            if (args.Length < 2)
+            {
+                Console.Error.WriteLine("usage: saves <gamedataDir|saveDir>");
+                return 1;
+            }
+
+            IReadOnlyList<Pal4SaveSlot> slots = Pal4SaveFile.Enumerate(args[1]);
+            Console.WriteLine($"# {slots.Count} save slots from {args[1]}");
+            foreach (Pal4SaveSlot slot in slots)
+            {
+                Console.WriteLine(
+                    $"{slot.Index}\t{slot.Title}\tprogress={slot.Progress}\t{slot.Scene}/{slot.Block}\t" +
+                    $"pos=({slot.Position.X:0.#},{slot.Position.Y:0.#},{slot.Position.Z:0.#})");
+            }
+
+            return 0;
+        }
+
+        private static int DumpDdsAlpha(string[] args)
+        {
+            if (args.Length < 2)
+            {
+                Console.Error.WriteLine("usage: ddsalpha <file.dds>");
+                return 1;
+            }
+
+            byte[] data = File.ReadAllBytes(args[1]);
+            DdsImage image = DdsReader.Read(data);
+            long alpha = 0;
+            int min = 255, max = 0;
+            int count = image.Pixels.Length / 4;
+            for (int i = 3; i < image.Pixels.Length; i += 4)
+            {
+                int value = image.Pixels[i];
+                alpha += value;
+                min = Math.Min(min, value);
+                max = Math.Max(max, value);
+            }
+
+            Console.WriteLine(
+                $"{args[1]} {image.Width}x{image.Height} pixels alpha avg={alpha / Math.Max(1, count)} " +
+                $"min={min} max={max} cutout={image.UsesAlphaCutout}");
+            return 0;
+        }
+
+        private static int DumpDffBoxes(string[] args)
+        {
+            if (args.Length < 3)
+            {
+                Console.Error.WriteLine("usage: dffbox <world.cpk> <entryPath>");
+                return 1;
+            }
+
+            string dffPath = args[2].Replace('\\', '/');
+            int slash = dffPath.IndexOf('/');
+            if (slash < 0)
+            {
+                Console.Error.WriteLine("entryPath must be <block>/<file>");
+                return 1;
+            }
+
+            string block = dffPath[..slash];
+            using Pal4WorldAssets? assets = Pal4WorldAssets.Open(args[1], $"{block}/{block}.bsp");
+            if (assets == null)
+            {
+                Console.Error.WriteLine($"cannot open {block}/{block}.bsp");
+                return 3;
+            }
+
+            IReadOnlyList<BspDrawSection>? sections = assets.ReadDffSections(dffPath);
+            if (sections == null)
+            {
+                Console.Error.WriteLine($"entry '{dffPath}' not found");
+                return 3;
+            }
+
+            Console.WriteLine($"# {dffPath} sections={sections.Count}");
+            for (int i = 0; i < sections.Count; i++)
+            {
+                BspDrawSection section = sections[i];
+                float minX = float.MaxValue, minY = float.MaxValue, minZ = float.MaxValue;
+                float maxX = float.MinValue, maxY = float.MinValue, maxZ = float.MinValue;
+                foreach (BspDrawVertex vertex in section.Vertices)
+                {
+                    minX = MathF.Min(minX, vertex.Position.X);
+                    minY = MathF.Min(minY, vertex.Position.Y);
+                    minZ = MathF.Min(minZ, vertex.Position.Z);
+                    maxX = MathF.Max(maxX, vertex.Position.X);
+                    maxY = MathF.Max(maxY, vertex.Position.Y);
+                    maxZ = MathF.Max(maxZ, vertex.Position.Z);
+                }
+
+                Console.WriteLine(
+                    $"section {i}\tmat={section.Material.Diffuse}\tuser={section.Material.Name}\t" +
+                    $"verts={section.Vertices.Count}\ttris={section.Indices.Count / 3}\t" +
+                    $"bbox=({minX:0.#},{minY:0.#},{minZ:0.#})-({maxX:0.#},{maxY:0.#},{maxZ:0.#})");
+            }
+
+            return 0;
+        }
+
+        private static int DumpDffColors(string[] args)
+        {
+            if (args.Length < 3)
+            {
+                Console.Error.WriteLine("usage: dffcolors <cpk> <entryPath>");
+                return 1;
+            }
+
+            using Pal4CpkArchive archive = Pal4CpkArchive.Open(args[1]);
+            Pal4CpkEntry? entry = archive.FindByPath(args[2]) ?? archive.Find(args[2]);
+            if (entry == null)
+            {
+                Console.Error.WriteLine($"entry '{args[2]}' not found");
+                return 3;
+            }
+
+            IReadOnlyList<DffClump> clumps = DffReader.Read(archive.ReadAllBytes(entry));
+            for (int c = 0; c < clumps.Count; c++)
+            {
+                for (int g = 0; g < clumps[c].Geometries.Count; g++)
+                {
+                    DffGeometry geometry = clumps[c].Geometries[g];
+                    string materials = string.Join(",", geometry.Materials.Select(m => m.TextureName));
+                    if (geometry.VertexColors.Count == 0)
+                    {
+                        Console.WriteLine($"clump {c} geo {g}\tmats={materials}\tno-vertex-colors");
+                        continue;
+                    }
+
+                    long r = 0, g2 = 0, b = 0, a = 0;
+                    int amin = 255, amax = 0;
+                    foreach (uint color in geometry.VertexColors)
+                    {
+                        r += color & 0xff;
+                        g2 += (color >> 8) & 0xff;
+                        b += (color >> 16) & 0xff;
+                        int alpha = (int)((color >> 24) & 0xff);
+                        a += alpha;
+                        amin = Math.Min(amin, alpha);
+                        amax = Math.Max(amax, alpha);
+                    }
+
+                    int count = geometry.VertexColors.Count;
+                    Console.WriteLine(
+                        $"clump {c} geo {g}\tmats={materials}\tcolors={count}\t" +
+                        $"avg=({r / count},{g2 / count},{b / count},{a / count})\talpha={amin}..{amax}");
+                }
+            }
+
+            return 0;
+        }
+
         private static int DumpDff(string[] args)
         {
             if (args.Length < 3)
@@ -976,6 +1716,35 @@ namespace Pal4.Cli
                 $"mats={world.Materials.Count} lightmaps={world.Materials.Count(material => material.LightmapName.Length > 0)}");
             Console.WriteLine($"uv={string.Join(',', world.Sectors.Select(sector => sector.TexCoords.Length).Distinct())} " +
                 $"tint={lightmap.Tint} intensity={lightmap.Intensity}");
+            if (Array.IndexOf(args, "--mats") >= 0)
+            {
+                IReadOnlyList<BspDrawSection> sections = assets.BuildSections();
+                foreach (var group in sections
+                             .GroupBy(section => section.Material.Diffuse, StringComparer.OrdinalIgnoreCase)
+                             .OrderByDescending(group => group.Sum(section => section.Indices.Count)))
+                {
+                    int tris = group.Sum(section => section.Indices.Count) / 3;
+                    float minX = float.MaxValue, minY = float.MaxValue, minZ = float.MaxValue;
+                    float maxX = float.MinValue, maxY = float.MinValue, maxZ = float.MinValue;
+                    foreach (BspDrawSection section in group)
+                    {
+                        foreach (BspDrawVertex vertex in section.Vertices)
+                        {
+                            minX = MathF.Min(minX, vertex.Position.X);
+                            minY = MathF.Min(minY, vertex.Position.Y);
+                            minZ = MathF.Min(minZ, vertex.Position.Z);
+                            maxX = MathF.Max(maxX, vertex.Position.X);
+                            maxY = MathF.Max(maxY, vertex.Position.Y);
+                            maxZ = MathF.Max(maxZ, vertex.Position.Z);
+                        }
+                    }
+
+                    Console.WriteLine(
+                        $"mat {group.Key}\tsections={group.Count()}\ttris={tris}\t" +
+                        $"bbox=({minX:0.#},{minY:0.#},{minZ:0.#})-({maxX:0.#},{maxY:0.#},{maxZ:0.#})");
+                }
+            }
+
             return Array.IndexOf(args, "--textures") >= 0 ? VerifyBspTextures(assets) : 0;
         }
 

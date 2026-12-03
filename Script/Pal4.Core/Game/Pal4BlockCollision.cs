@@ -6,6 +6,23 @@ namespace Pal4.Core.Game
     using System.Numerics;
     using Pal4.Core.Formats;
 
+    /// <summary>Diagnostic values from one jump-spot probe (CLI/RE use).</summary>
+    public sealed class Pal4JumpProbe
+    {
+        public float NearestWallDistance { get; set; } = float.PositiveInfinity;
+        public float ObstacleTop { get; set; }
+        public float ObstacleHeight { get; set; }
+        public float WallNormalY { get; set; }
+        public bool Wide { get; set; }
+        public bool HasLanding { get; set; }
+        public float LandingDistance { get; set; }
+        public float LandingFloorY { get; set; }
+
+        public override string ToString() =>
+            $"wall={NearestWallDistance:0.#} top={ObstacleTop:0.#} h={ObstacleHeight:0.#} nY={WallNormalY:0.##} wide={Wide} " +
+            $"landing={(HasLanding ? $"{LandingDistance:0.#}@y{LandingFloorY:0.#}" : "none")}";
+    }
+
     internal sealed class Pal4BlockCollision
     {
         private readonly List<Triangle> _floor;
@@ -58,10 +75,15 @@ namespace Pal4.Core.Game
         /// top is above the 30-unit step-up but below jump height.
         /// </summary>
         public bool TryFindJumpSpot(Vector3 from, Vector2 forward, float maxDistance,
-            out Vector3 landing, out float obstacleTop)
+            out Vector3 landing, out float obstacleTop) =>
+            TryFindJumpSpot(from, forward, maxDistance, out landing, out obstacleTop, out _);
+
+        public bool TryFindJumpSpot(Vector3 from, Vector2 forward, float maxDistance,
+            out Vector3 landing, out float obstacleTop, out Pal4JumpProbe probe)
         {
             landing = default;
             obstacleTop = from.Y;
+            probe = new Pal4JumpProbe();
             float length = forward.Length();
             if (length < 1e-4f || maxDistance <= 0) return false;
             forward /= length;
@@ -78,26 +100,194 @@ namespace Pal4.Core.Game
                 if (distance >= nearest) continue;
                 nearest = distance;
                 obstacleTop = MathF.Max(triangle.A.Y, MathF.Max(triangle.B.Y, triangle.C.Y));
+                Vector3 normal = Vector3.Normalize(Vector3.Cross(triangle.B - triangle.A, triangle.C - triangle.A));
+                probe.WallNormalY = MathF.Abs(normal.Y);
             }
 
+            probe.NearestWallDistance = nearest;
+            probe.ObstacleTop = obstacleTop;
+            probe.ObstacleHeight = obstacleTop - from.Y;
             if (float.IsPositiveInfinity(nearest)) return false;
             float height = obstacleTop - from.Y;
             if (height <= 30f || height > 260f) return false;
+
+            // Narrow obstacles (石沉溪洞's ice spikes) must not qualify.
+            // A jumpable fallen trunk spans the path: rays offset to both
+            // sides hit a wall at the same depth. A cone/spike leaves at
+            // least one side clear.
+            var side = new Vector3(direction.Z, 0, -direction.X);
+            bool leftHit = false, rightHit = false;
+            foreach (Triangle triangle in _walls)
+            {
+                if (!leftHit &&
+                    triangle.TryHit(eye + side * 16f, direction * probeDistance, out float tl) &&
+                    MathF.Abs(tl * probeDistance - nearest) <= 35f)
+                {
+                    leftHit = true;
+                }
+
+                if (!rightHit &&
+                    triangle.TryHit(eye - side * 16f, direction * probeDistance, out float tr) &&
+                    MathF.Abs(tr * probeDistance - nearest) <= 35f)
+                {
+                    rightHit = true;
+                }
+
+                if (leftHit && rightHit) break;
+            }
+
+            probe.Wide = leftHit && rightHit;
+            if (!leftHit || !rightHit) return false;
 
             // The obstacle must be close; then find a floor patch behind it.
             if (nearest > probeDistance) return false;
             float max = Math.Clamp(maxDistance, probeDistance, 420f);
             for (float distance = nearest + 25f; distance <= max; distance += 15f)
             {
-                Vector3 probe = from + direction * distance;
-                if (!TrySampleFloor(probe, 300f, out float floorY)) continue;
+                Vector3 sample = from + direction * distance;
+                if (!TrySampleFloor(sample, 300f, out float floorY)) continue;
                 if (MathF.Abs(floorY - from.Y) > 180f) continue;
-                landing = new Vector3(probe.X, floorY, probe.Z);
+                landing = new Vector3(sample.X, floorY, sample.Z);
+                probe.HasLanding = true;
+                probe.LandingDistance = distance;
+                probe.LandingFloorY = floorY;
                 return true;
             }
 
             return false;
         }
+
+        /// <summary>
+        /// True when the point lies inside a designer jump marker. PAL4 marks
+        /// jump spots with EVF volumes that carry no script function: M03
+        /// uses flat <c>leaping_area*</c> polygons and M05/M10 use <c>wall*</c>
+        /// prisms around fence segments. These volumes are the only authored
+        /// marker; the original does not derive jumping from obstacle height.
+        /// </summary>
+        public static bool IsInsideJumpZone(EvfEvent ev, Vector3 position)
+        {
+            int count = ev.Vertices.Count;
+            if (count < 3) return false;
+
+            // Prisms store the bottom ring first and the top ring second.
+            // Flat leaping areas repeat the same ring twice at one height, so
+            // a vertical offset is what distinguishes the two layouts.
+            int half = (count & 1) == 0 ? count / 2 : count;
+            bool prism = false;
+            if (half >= 3 && half * 2 == count)
+            {
+                float bottom = 0f, top = 0f;
+                for (int i = 0; i < half; i++) bottom += ev.Vertices[i].Center.Y;
+                for (int i = half; i < count; i++) top += ev.Vertices[i].Center.Y;
+                prism = MathF.Abs(bottom / half - top / half) > 1f;
+            }
+
+            int ringCount = prism ? half : count;
+            float minY = float.PositiveInfinity, maxY = float.NegativeInfinity;
+            for (int i = 0; i < count; i++)
+            {
+                float y = ev.Vertices[i].Center.Y;
+                minY = MathF.Min(minY, y);
+                maxY = MathF.Max(maxY, y);
+            }
+
+            // The capsule stands on the authored ground; keep a tolerant
+            // vertical window so a few units of floor offset still count.
+            if (position.Y < minY - 80f || position.Y > maxY + 80f) return false;
+
+            bool inside = false;
+            for (int i = 0, j = ringCount - 1; i < ringCount; j = i++)
+            {
+                Vec3f a = ev.Vertices[i].Center;
+                Vec3f b = ev.Vertices[j].Center;
+                if ((a.Z > position.Z) != (b.Z > position.Z) &&
+                    position.X < (b.X - a.X) * (position.Z - a.Z) / (b.Z - a.Z) + a.X)
+                {
+                    inside = !inside;
+                }
+            }
+
+            return inside;
+        }
+
+        /// <summary>
+        /// Picks the landing of a charged jump inside a designer jump zone:
+        /// the farthest walkable floor the charge can reach. M03's leaping
+        /// area is a chasm crossed by a root — a short charge lands on the
+        /// root, a full charge reaches the far bank.
+        /// </summary>
+        public bool TryFindLeapLanding(Vector3 from, Vector2 forward, float maxDistance,
+            out Vector3 landing, out float distance)
+        {
+            landing = default;
+            distance = 0f;
+            float length = forward.Length();
+            if (length < 1e-4f || maxDistance <= 0) return false;
+            forward /= length;
+            var direction = new Vector3(forward.X, 0, forward.Y);
+            float max = Math.Clamp(maxDistance, 60f, 420f);
+            Vector3 last = default;
+            float lastDistance = 0f;
+            for (float d = 45f; d <= max; d += 15f)
+            {
+                Vector3 sample = from + direction * d;
+                if (!TrySampleFloor(sample, 300f, out float floorY) ||
+                    MathF.Abs(floorY - from.Y) > 180f)
+                {
+                    continue;
+                }
+
+                last = new Vector3(sample.X, floorY, sample.Z);
+                lastDistance = d;
+            }
+
+            if (lastDistance <= 0f) return false;
+            landing = last;
+            distance = lastDistance;
+            return true;
+        }
+
+        /// <summary>
+        /// Finds a floor patch behind an obstacle at a given distance range.
+        /// Used by the GOB-prop jump path where the obstacle itself is a
+        /// placed prop (not a block-wall triangle).
+        /// </summary>
+        public bool TryFindLanding(Vector3 from, Vector2 forward, float startDistance, float maxDistance,
+            out Vector3 landing)
+        {
+            landing = default;
+            float length = forward.Length();
+            if (length < 1e-4f) return false;
+            forward /= length;
+            var direction = new Vector3(forward.X, 0, forward.Y);
+            float max = Math.Clamp(maxDistance, 0f, 420f);
+            // Narrow maze paths can miss the straight line; try small lateral
+            // offsets before giving up.
+            ReadOnlySpan<float> lateral = stackalloc float[] { 0f, -30f, 30f, -60f, 60f };
+            for (float distance = MathF.Max(25f, startDistance); distance <= max; distance += 15f)
+            {
+                Vector3 center = from + direction * distance;
+                var side = new Vector3(direction.Z, 0, -direction.X);
+                foreach (float offset in lateral)
+                {
+                    Vector3 sample = center + side * offset;
+                    if (!TrySampleFloor(sample, 300f, out float floorY)) continue;
+                    if (MathF.Abs(floorY - from.Y) > 180f) continue;
+                    landing = new Vector3(sample.X, floorY, sample.Z);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>CLI diagnostic wrapper around the floor ray.</summary>
+        public bool DebugSampleFloor(Vector3 position, out float floorY) =>
+            TrySampleFloor(position, 300f, out floorY);
+
+        /// <summary>CLI diagnostic floor ray with a custom drop distance.</summary>
+        public bool DebugSampleFloor(Vector3 position, float maxDrop, out float floorY) =>
+            TrySampleFloor(position, maxDrop, out floorY);
 
         private bool TrySampleFloor(Vector3 position, float maxDrop, out float floorY)
         {

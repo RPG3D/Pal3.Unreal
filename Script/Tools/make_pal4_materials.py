@@ -85,4 +85,55 @@ for name, masked, translucent in [("M_Pal4Surface", False, False),
                                   ("M_Pal4Surface_Masked", True, False),
                                   ("M_Pal4Surface_Trans", False, True)]:
     build(name, masked, translucent)
+
+
+def build_water():
+    """Translucent water overlay: PAL4's white water textures get a cool tint
+    and slightly reduced opacity so the waterfall reads as water instead of a
+    flat white curtain (tint/opacity remain instance parameters)."""
+    mel = unreal.MaterialEditingLibrary
+    name = "M_Pal4Surface_Water"
+    path = f"{DIRECTORY}/{name}"
+    material = unreal.load_asset(path) if unreal.EditorAssetLibrary.does_asset_exist(path) else None
+    if material is None:
+        material = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+            name, DIRECTORY, unreal.Material, unreal.MaterialFactoryNew())
+    else:
+        mel.delete_all_material_expressions(material)
+    if material is None:
+        raise RuntimeError(f"Cannot create material {path}")
+
+    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    material.set_editor_property("two_sided", True)
+
+    def node(kind, x, y, **properties):
+        expression = mel.create_material_expression(material, kind, x, y)
+        for key, value in properties.items():
+            expression.set_editor_property(key, value)
+        return expression
+
+    white = unreal.load_asset(WHITE_TEXTURE)
+    if white is None:
+        raise RuntimeError("Cannot load the engine white texture.")
+    diffuse = node(unreal.MaterialExpressionTextureSampleParameter2D, -700, -250,
+                   parameter_name="Diffuse", texture=white)
+    tint = node(unreal.MaterialExpressionVectorParameter, -700, 100,
+                parameter_name="WaterTint", default_value=unreal.LinearColor(0.72, 0.85, 1.0, 1.0))
+    opacity = node(unreal.MaterialExpressionScalarParameter, -700, 250,
+                   parameter_name="WaterOpacity", default_value=0.75)
+    color = node(unreal.MaterialExpressionMultiply, -350, -250)
+    alpha = node(unreal.MaterialExpressionMultiply, -350, 100)
+    mel.connect_material_expressions(diffuse, "RGB", color, "A")
+    mel.connect_material_expressions(tint, "", color, "B")
+    mel.connect_material_expressions(diffuse, "A", alpha, "A")
+    mel.connect_material_expressions(opacity, "", alpha, "B")
+    mel.connect_material_property(color, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    mel.connect_material_property(alpha, "", unreal.MaterialProperty.MP_OPACITY)
+
+    if not unreal.EditorAssetLibrary.save_loaded_asset(material):
+        raise RuntimeError(f"Cannot save material {path}")
+
+
+build_water()
 unreal.log("PAL4 RenderWare materials saved")

@@ -23,9 +23,11 @@ rem                                             loads plugin managed assemblies 
 rem                                             Binaries/Managed/<tfm>/ (backfilled by the
 rem                                             editor-target [UnrealSharp] build step) and
 rem                                             guarantees editor binaries exist.
-rem   B.  RunUAT BuildCookRun Android         - standard UAT packaging: build (Android
-rem                                             target) + cook + pak + stage + archive,
-rem                                             ending with gradle producing the APK.
+rem   B.  Build.bat SharpDemo Android         - prebuild the Android target with the
+rem                                             system .NET (UBT rules need .NET 11).
+rem   C.  RunUAT BuildCookRun Android         - cook + pak + stage + archive + gradle
+rem                                             with -NoCompile (no -Build): UAT must
+rem                                             not spawn its bundled-.NET UBT.
 rem
 rem Steps 1 and 2.5 are idempotent/incremental (~40s when warm); neither is skippable
 rem on a cold tree (glue / flat managed would be missing or stale).
@@ -42,6 +44,12 @@ rem which rewrites PATH entries without the trailing backslash that
 rem UnrealSharp's GetDotNetDirectory() matches against ("Program Files\dotnet\").
 set "DOTNET_DISABLE_BUILD_SERVERS=1"
 set "PLUGIN_DIR=%PROJ_DIR%\Plugins\UnrealSharp"
+
+rem Run Build.bat/RunUAT.bat on the system .NET. UAT's internal UBT launch
+rem ignores this variable and still uses the engine's bundled .NET 10, which
+rem cannot load this project's .NET 11 rules; Step 3 therefore prebuilds the
+rem target through Build.bat and runs UAT with -NoCompile (no -Build).
+set "UE_USE_SYSTEM_DOTNET=1"
 
 rem mobile20261120 publishes application assemblies independently of the runtime.
 rem DotNetRuntimeSDK stages the matching Mono/CoreCLR BCL and native library.
@@ -152,9 +160,38 @@ if %ERRORLEVEL% neq 0 (
 )
 echo.
 echo ==============================================================
-echo [Step 3/4] Packaging APK (BuildCookRun Android)...
+echo [Step 3/4] Prebuilding Android target (system dotnet)...
 echo ==============================================================
-set "STEP3_ARGS=BuildCookRun -project="%PROJ_FILE%" -Build -Target=SharpDemo -TargetPlatform=Android -ClientConfig=%BUILD_CONFIG% -Cook -Pak -Stage -Archive -package -nocompileuat"
+set "ANDROID_ARGS=SharpDemo Android %BUILD_CONFIG% -Project="%PROJ_FILE%" -WaitMutex"
+call "%BUILD%" %ANDROID_ARGS%
+if %ERRORLEVEL% neq 0 (
+    echo [FAIL] Step 3 - Android target build failed
+    exit /b 1
+)
+echo [ OK ] Android target complete.
+
+rem Stage the Mono BCL (System.Private.CoreLib.dll etc.) into
+rem Content\Managed\Android before cook. UBT normally maps these as UFS
+rem runtime dependencies, but the -NoCompile packaging path (and a plain
+rem Build.bat target build) leaves the folder without them; UnrealPak then
+rem warns "Missing file ... will not be added" and the APK crashes at startup
+rem with "Mono runtime files are missing". Stage after the target build,
+rem because that build can re-publish Content\Managed\Android.
+set "MONO_BCL=%PLUGIN_DIR%\Source\ThirdParty\DotNetRuntimeSDK\Mono\Android\arm64\runtime"
+if exist "%MONO_BCL%\System.Private.CoreLib.dll" (
+    if not exist "%PROJ_DIR%\Content\Managed\Android" mkdir "%PROJ_DIR%\Content\Managed\Android"
+    xcopy /y /d /q "%MONO_BCL%\*.dll" "%PROJ_DIR%\Content\Managed\Android\" >nul
+    xcopy /y /d /q "%MONO_BCL%\*.pdb" "%PROJ_DIR%\Content\Managed\Android\" >nul
+    echo [ OK ] Staged Mono Android BCL into Content\Managed\Android.
+) else (
+    echo [WARN] Mono Android BCL payload not found at %MONO_BCL%
+)
+
+echo.
+echo ==============================================================
+echo [Step 3/4] Packaging APK (BuildCookRun Android, -NoCompile)...
+echo ==============================================================
+set "STEP3_ARGS=BuildCookRun -project="%PROJ_FILE%" -NoCompile -Target=SharpDemo -TargetPlatform=Android -ClientConfig=%BUILD_CONFIG% -Cook -Pak -Stage -Archive -package -nocompileuat"
 call "%UAT%" %STEP3_ARGS%
 if %ERRORLEVEL% neq 0 (
     echo [FAIL] Step 3 - BuildCookRun failed

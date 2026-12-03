@@ -17,6 +17,13 @@ namespace Pal4.Core.Game
     /// <summary>An EVF event of the current block that transfers to another scene.</summary>
     public sealed record Pal4MazeExit(string TriggerName, string Scene, string Block);
 
+    /// <summary>Designer jump marker kind under the player's feet.</summary>
+    public enum Pal4JumpZoneKind
+    {
+        None,
+        LeapingArea,
+    }
+
     /// <summary>PAL4 script host and session state shared by the CLI and UE driver.</summary>
     public sealed class Pal4GameSession
     {
@@ -98,6 +105,11 @@ namespace Pal4.Core.Game
         public float PlayerAngle => _leader.Angle;
 
         public bool IsPlayerLocked { get; private set; }
+
+        /// <summary>giAlwaysJump: the M10 tutorial force-enables jumping.</summary>
+        public bool AlwaysJump { get; private set; }
+
+        private Vector3? _jumpStart;
 
         public bool IsPlayerJumping => _leader.Jump != null;
 
@@ -295,18 +307,227 @@ namespace Pal4.Core.Game
         /// <summary>True when a low obstacle is directly ahead and a floor exists beyond it.</summary>
         public bool FindJumpSpot(out Vector3 landing) => FindJumpSpot(320f, out landing);
 
-        private bool FindJumpSpot(float maxDistance, out Vector3 landing)
+        private bool FindJumpSpot(float maxDistance, out Vector3 landing) =>
+            TryPlanJump(maxDistance, 0.5f, out landing, out _);
+
+        /// <summary>
+        /// Designer jump markers: PAL4 puts a flat <c>leaping_area*</c> EVF
+        /// volume at every spot where the original shows the jump prompt
+        /// (M03's prologue log). Other blocks, including 石沉溪洞, have no
+        /// such volume and must not allow jumping. Chaohu's fences are
+        /// separate: they are GOB props literally named <c>wall*</c>.
+        /// </summary>
+        private Pal4JumpZoneKind JumpZoneAt(Vector3 position)
+        {
+            if (SceneData is not { } data || Scene is not { } scene || Block is not { } block)
+            {
+                return Pal4JumpZoneKind.None;
+            }
+
+            IReadOnlyList<EvfEvent>? triggers = data.GetTriggers(scene, GetTriggerBlock(data, scene, block));
+            if (triggers == null) return Pal4JumpZoneKind.None;
+            foreach (EvfEvent ev in triggers)
+            {
+                if (ev.Name.StartsWith("leaping_area", StringComparison.OrdinalIgnoreCase) &&
+                    Pal4BlockCollision.IsInsideJumpZone(ev, position))
+                {
+                    return Pal4JumpZoneKind.LeapingArea;
+                }
+            }
+
+            return Pal4JumpZoneKind.None;
+        }
+
+        /// <summary>Diagnostic label for the jump zone under the player.</summary>
+        public string JumpZoneName => JumpZoneAt(_leader.Position) switch
+        {
+            Pal4JumpZoneKind.LeapingArea => "leaping_area",
+            _ => "-",
+        };
+
+        private bool TryPlanJump(float maxDistance, float charge, out Vector3 landing, out float height)
         {
             landing = default;
+            height = 0f;
             if (!CanWalk || SceneData is not { } data || Scene is not { } scene || Block is not { } block)
             {
                 return false;
             }
 
             Pal4BlockCollision? collision = data.GetCollision(scene, block);
-            return collision != null &&
-                   collision.TryFindJumpSpot(_leader.Position, PlayerForward(), maxDistance,
-                       out landing, out _);
+            if (collision == null) return false;
+
+            // M03-style leaping area: the designer volume itself authorizes
+            // the leap; pick floor ahead (or the first floor past a gap).
+            if (JumpZoneAt(_leader.Position) == Pal4JumpZoneKind.LeapingArea ||
+                AlwaysJump)
+            {
+                if (collision.TryFindLeapLanding(_leader.Position, PlayerForward(), maxDistance,
+                        out landing, out _))
+                {
+                    height = Math.Clamp(120f + charge * 100f, 120f, 220f);
+                    return true;
+                }
+            }
+
+            // Chaohu's fences are placed GOB props (name wall*, model B),
+            // not block-wall triangles: the BSP probe cannot see them.
+            // Jump over the prop and land beyond it.
+            Pal4ScenePopulation population = data.GetPopulation(scene, block, DataBlock ?? block);
+            Vector2 forward = PlayerForward();
+            foreach (GobPlacement obj in population.Objects)
+            {
+                if (!obj.HasMesh) continue;
+                if (!obj.Name.StartsWith("wall", StringComparison.OrdinalIgnoreCase)) continue;
+
+                float dx = obj.Position.X - _leader.Position.X;
+                float dz = obj.Position.Z - _leader.Position.Z;
+                float distance = MathF.Sqrt(dx * dx + dz * dz);
+                if (distance < 15f || distance > 160f) continue;
+                if (MathF.Abs(obj.Position.Y - _leader.Position.Y) > 120f) continue;
+                if ((dx * forward.X + dz * forward.Y) / distance < 0.55f) continue;
+
+                // Aim the landing line at the fence itself so the arc crosses
+                // the prop instead of landing beside it when the player is
+                // facing slightly off.
+                var wallForward = new Vector2(dx / distance, dz / distance);
+                if (collision.TryFindLanding(_leader.Position, wallForward, distance + 30f, distance + 220f,
+                        out landing))
+                {
+                    height = Math.Clamp(140f + charge * 80f, 140f, 220f);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>CLI diagnostic: moves the leader without touching script state.</summary>
+        public void DebugSetPlayerPosition(Vector3 position) => _leader.Position = position;
+
+        /// <summary>CLI diagnostic: sets the leader facing angle in degrees.</summary>
+        public void DebugSetPlayerAngle(float angleDegrees) => _leader.Angle = angleDegrees;
+
+        /// <summary>CLI diagnostic: pins an explicit script-camera pose (PAL4 coordinates).</summary>
+        public void DebugSetCameraPose(Vector3 eye, Vector3 target)
+        {
+            ScriptCameraPose = new Pal4CameraPose(eye, target, 0f);
+            DebugCameraPinned = true;
+        }
+
+        /// <summary>CLI diagnostic: returns to the follow camera.</summary>
+        public void DebugClearCameraPose()
+        {
+            ScriptCameraPose = null;
+            DebugCameraPinned = false;
+        }
+
+        /// <summary>Keeps a debug camera pose alive while the player can walk.</summary>
+        public bool DebugCameraPinned { get; private set; }
+
+        /// <summary>CLI diagnostic: geometric jump probe ignoring CanWalk.</summary>
+        public bool ProbeJumpRaw(float angleDegrees, out Vector3 landing, out Pal4JumpProbe probe)
+        {
+            landing = default;
+            probe = new Pal4JumpProbe();
+            if (SceneData is not { } data || Scene is not { } scene || Block is not { } block)
+            {
+                return false;
+            }
+
+            Pal4BlockCollision? collision = data.GetCollision(scene, block);
+            if (collision == null) return false;
+            float radians = angleDegrees * (MathF.PI / 180f);
+            var forward = new Vector2(MathF.Sin(radians), MathF.Cos(radians));
+            return collision.TryFindJumpSpot(_leader.Position, forward, 320f, out landing, out _, out probe);
+        }
+
+        /// <summary>CLI diagnostic: designer-zone leap landing ignoring CanWalk.</summary>
+        public bool ProbeLeapRaw(float angleDegrees, float maxDistance, out Vector3 landing, out float distance)
+        {
+            landing = default;
+            distance = 0f;
+            if (SceneData is not { } data || Scene is not { } scene || Block is not { } block)
+            {
+                return false;
+            }
+
+            Pal4BlockCollision? collision = data.GetCollision(scene, block);
+            if (collision == null) return false;
+            float radians = angleDegrees * (MathF.PI / 180f);
+            var forward = new Vector2(MathF.Sin(radians), MathF.Cos(radians));
+            return collision.TryFindLeapLanding(_leader.Position, forward, maxDistance,
+                out landing, out distance);
+        }
+
+        /// <summary>Diagnostic dump of every input to the jump plan.</summary>
+        public string DebugJumpState()
+        {
+            var text = new System.Text.StringBuilder();
+            text.Append($"zone={JumpZoneName} always={AlwaysJump} canWalk={CanWalk} angle={_leader.Angle:0.#} ");
+            if (SceneData is not { } data || Scene is not { } scene || Block is not { } block ||
+                data.GetCollision(scene, block) is not { } collision)
+            {
+                text.Append("no-collision");
+                return text.ToString();
+            }
+
+            bool leap = collision.TryFindLeapLanding(_leader.Position, PlayerForward(), 347f,
+                out Vector3 leapLanding, out float leapDistance);
+            text.Append($"leap={leap} leapDist={leapDistance:0.#} " +
+                $"leapLanding=({leapLanding.X:0.#},{leapLanding.Y:0.#},{leapLanding.Z:0.#}) ");
+
+            Pal4ScenePopulation population = data.GetPopulation(scene, block, DataBlock ?? block);
+            Vector2 forward = PlayerForward();
+            foreach (GobPlacement obj in population.Objects)
+            {
+                if (!obj.Name.StartsWith("wall", StringComparison.OrdinalIgnoreCase)) continue;
+                float dx = obj.Position.X - _leader.Position.X;
+                float dz = obj.Position.Z - _leader.Position.Z;
+                float d = MathF.Sqrt(dx * dx + dz * dz);
+                float dot = d > 0f ? (dx * forward.X + dz * forward.Y) / d : 0f;
+                text.Append($"wall={obj.Name}@{d:0.#} dot={dot:0.##} ");
+            }
+
+            text.Append(FindJumpSpot(320f, out Vector3 plan)
+                ? $"plan=({plan.X:0.#},{plan.Y:0.#},{plan.Z:0.#})"
+                : "plan=none");
+            return text.ToString();
+        }
+
+        /// <summary>CLI diagnostic: floor sample at an arbitrary point.</summary>
+        public bool DebugSampleFloor(Vector3 position, out float floorY)
+        {
+            floorY = 0f;
+            if (SceneData is not { } data || Scene is not { } scene || Block is not { } block) return false;
+            Pal4BlockCollision? collision = data.GetCollision(scene, block);
+            return collision != null && collision.DebugSampleFloor(position, out floorY);
+        }
+
+        /// <summary>CLI diagnostic: floor sample with a custom drop distance.</summary>
+        public bool DebugSampleFloor(Vector3 position, float maxDrop, out float floorY)
+        {
+            floorY = 0f;
+            if (SceneData is not { } data || Scene is not { } scene || Block is not { } block) return false;
+            Pal4BlockCollision? collision = data.GetCollision(scene, block);
+            return collision != null && collision.DebugSampleFloor(position, maxDrop, out floorY);
+        }
+
+        /// <summary>CLI diagnostic: probes a jump spot in the given facing direction.</summary>
+        public bool ProbeJump(float angleDegrees, out Vector3 landing, out Pal4JumpProbe probe)
+        {
+            landing = default;
+            probe = new Pal4JumpProbe();
+            if (!CanWalk || SceneData is not { } data || Scene is not { } scene || Block is not { } block)
+            {
+                return false;
+            }
+
+            Pal4BlockCollision? collision = data.GetCollision(scene, block);
+            if (collision == null) return false;
+            float radians = angleDegrees * (MathF.PI / 180f);
+            var forward = new Vector2(MathF.Sin(radians), MathF.Cos(radians));
+            return collision.TryFindJumpSpot(_leader.Position, forward, 320f, out landing, out _, out probe);
         }
 
         /// <summary>Schedules a charged jump over the obstacle ahead (0..1 charge).</summary>
@@ -320,21 +541,22 @@ namespace Pal4.Core.Game
             Pal4BlockCollision? collision = data.GetCollision(scene, block);
             if (collision == null) return false;
             float maxDistance = 180f + Math.Clamp(charge, 0f, 1f) * 220f;
-            if (!collision.TryFindJumpSpot(_leader.Position, PlayerForward(), maxDistance,
-                    out Vector3 landing, out float obstacleTop))
+            if (!TryPlanJump(maxDistance, charge, out Vector3 landing, out float height))
             {
                 return false;
             }
 
+            Vector3 from = _leader.Position;
             float distance = Vector2.Distance(
-                new Vector2(_leader.Position.X, _leader.Position.Z),
+                new Vector2(from.X, from.Z),
                 new Vector2(landing.X, landing.Z));
             float duration = Math.Clamp(0.45f + distance / 600f, 0.5f, 1.3f);
-            float height = Math.Clamp(obstacleTop - _leader.Position.Y + 60f, 100f, 260f);
-            _leader.Jump = (_leader.Position, landing, height, duration, 0f);
+            _jumpStart = from;
+            _leader.Jump = (from, landing, height, duration, 0f);
             _leader.Move = null;
             _leader.Action = null;
-            Log?.Invoke($"[game] jump {distance:0.#} units, height {height:0.#} (charge {charge:0.##})");
+            Log?.Invoke(
+                $"[game] jump {distance:0.#} units, height {height:0.#} (charge {charge:0.##}, zone {JumpZoneName})");
             return true;
         }
 
@@ -342,6 +564,31 @@ namespace Pal4.Core.Game
         {
             float radians = _leader.Angle * (MathF.PI / 180f);
             return new Vector2(MathF.Sin(radians), MathF.Cos(radians));
+        }
+
+        /// <summary>giAlwaysJump(bool): M10's tutorial enables jumping anywhere.</summary>
+        private AsHostResult AlwaysJumpCommand(AsVm vm, string name)
+        {
+            bool enabled = vm.PopBool();
+            AlwaysJump = enabled;
+            Log?.Invoke($"[game] jump always={enabled}");
+            return AsHostResult.Completed;
+        }
+
+        /// <summary>giResetPlayerToJumpStart: danger triggers send the player
+        /// back to where the current jump began.</summary>
+        private AsHostResult ResetPlayerToJumpStart(AsVm vm, string name)
+        {
+            if (_jumpStart is { } start)
+            {
+                _leader.Position = start;
+                _leader.Jump = null;
+                _leader.Move = null;
+                _leader.Action = null;
+                Log?.Invoke($"[game] reset to jump start ({start.X:0.#}, {start.Y:0.#}, {start.Z:0.#})");
+            }
+
+            return AsHostResult.Completed;
         }
 
         private static void AdvancePlayerJump(PlayerState player, float deltaSeconds)
@@ -744,7 +991,7 @@ namespace Pal4.Core.Game
                 return;
             }
 
-            if (CanWalk && ScriptCameraPose != null) ClearActiveCamera();
+            if (CanWalk && ScriptCameraPose != null && !DebugCameraPinned) ClearActiveCamera();
 
             if (_selectSceneMusic)
             {
@@ -827,6 +1074,8 @@ namespace Pal4.Core.Game
                     ["giPlayerEndAction"] = PlayerEndAction,
                     ["giPlayerCurrentSetVisible"] = PlayerCurrentSetVisible,
                     ["giPlayerSetVisible"] = PlayerSetVisible,
+                    ["giAlwaysJump"] = AlwaysJumpCommand,
+                    ["giResetPlayerToJumpStart"] = ResetPlayerToJumpStart,
                     ["giCurrentPlayerFaceToNpc"] = FaceToNpc,
                     ["giNpcFaceToCurrentPlayer"] = NpcFaceToPlayer,
                     ["giNpcResetDir"] = NpcResetDir,
@@ -1037,6 +1286,9 @@ namespace Pal4.Core.Game
             _leader.Move = null;
             _leader.Action = null;
             _leader.Jump = null;
+            // A danger trigger in the new block must not teleport the player
+            // back to a jump start recorded in the previous scene.
+            _jumpStart = null;
             _mazeExitsCached = false;
             _mazeExitsCache.Clear();
             foreach (PlayerState player in _otherPlayers.Values)

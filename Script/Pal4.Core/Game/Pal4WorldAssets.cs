@@ -1,6 +1,7 @@
 namespace Pal4.Core.Game
 {
     using System;
+    using System.Buffers.Binary;
     using System.Collections.Generic;
     using System.IO;
     using System.Numerics;
@@ -8,6 +9,17 @@ namespace Pal4.Core.Game
     using Pal4.Core.Formats;
 
     public readonly record struct BspMaterialBinding(string Diffuse, string Lightmap, string Name = "");
+
+    /// <summary>
+    /// Scene fog from the world block's <c>&lt;block&gt;_fog</c> (21 bytes):
+    /// enabled byte, BGRA color, mode (3 = linear), start/end distances and
+    /// a density factor. PAL4 fades distant geometry into the fog color.
+    /// </summary>
+    public readonly record struct Pal4FogSettings(bool Enabled, float R, float G, float B,
+        float Start, float End, float Density)
+    {
+        public static Pal4FogSettings None => new(false, 1f, 1f, 1f, 0f, 0f, 0f);
+    }
 
     public readonly record struct BspDrawVertex(Vec3f Position, Vec3f Normal, Vector2 Uv0, Vector2 Uv1);
     public sealed record Pal4Background(string Path, bool IsSky, IReadOnlyList<BspDrawSection> Sections);
@@ -22,6 +34,28 @@ namespace Pal4.Core.Game
         public BspMaterialBinding Material { get; }
         public List<BspDrawVertex> Vertices { get; } = new();
         public List<int> Indices { get; } = new();
+
+        /// <summary>Creates a horizontal translucent quad for a water-mist layer.</summary>
+        public static BspDrawSection CreateHorizontalQuad(Vector3 center, float halfX, float halfZ,
+            float uMax, float vMax)
+        {
+            var section = new BspDrawSection(default);
+            var normal = new Vec3f(0, 1, 0);
+            section.Vertices.Add(new BspDrawVertex(
+                new Vec3f(center.X - halfX, center.Y, center.Z - halfZ), normal,
+                new Vector2(0, 0), new Vector2(0, 0)));
+            section.Vertices.Add(new BspDrawVertex(
+                new Vec3f(center.X + halfX, center.Y, center.Z - halfZ), normal,
+                new Vector2(uMax, 0), new Vector2(0, 0)));
+            section.Vertices.Add(new BspDrawVertex(
+                new Vec3f(center.X + halfX, center.Y, center.Z + halfZ), normal,
+                new Vector2(uMax, vMax), new Vector2(0, 0)));
+            section.Vertices.Add(new BspDrawVertex(
+                new Vec3f(center.X - halfX, center.Y, center.Z + halfZ), normal,
+                new Vector2(0, vMax), new Vector2(0, 0)));
+            section.Indices.AddRange(new[] { 0, 1, 2, 0, 2, 3 });
+            return section;
+        }
     }
 
     /// <summary>Opens a single BSP and resolves textures relative to its block within the world archive.</summary>
@@ -102,6 +136,60 @@ namespace Pal4.Core.Game
         {
             Pal4CpkEntry? entry = _archive.FindByPath(path.Replace('\\', '/'));
             return entry is { IsFile: true, IsDeleted: false } ? _archive.ReadAllBytes(entry) : null;
+        }
+
+        /// <summary>
+        /// True for the W#### water textures used by the explicit water DFFs.
+        /// BSP material names are NOT reliable (SHUI/CHUAN turned out to be
+        /// tree trunks and wooden piers), so only the DFF overlay is water.
+        /// </summary>
+        public static bool IsWaterTexture(string name) =>
+            name.Length == 5 && (name[0] == 'w' || name[0] == 'W') &&
+            name[1] >= '0' && name[1] <= '9' && name[2] >= '0' && name[2] <= '9' &&
+            name[3] >= '0' && name[3] <= '9' && name[4] >= '0' && name[4] <= '9';
+
+        /// <summary>The block's translucent water DFF beside the BSP, if any.</summary>
+        public string? WaterOverlayPath
+        {
+            get
+            {
+                string candidate = Path[..^4] + "_water.dff";
+                return _archive.FindByPath(candidate) is { IsFile: true, IsDeleted: false }
+                    ? candidate
+                    : null;
+            }
+        }
+
+        /// <summary>Water surface meshes (rivers/lakes/waterfalls) for this block.</summary>
+        public IReadOnlyList<BspDrawSection>? ReadWaterSections() =>
+            WaterOverlayPath is { } path ? ReadDffSections(path) : null;
+
+        /// <summary>Optional UV animation dictionary beside the water DFF.</summary>
+        public byte[]? ReadWaterUva() => ReadEntryBytes(Path[..^4] + "_water.uva");
+
+        /// <summary>Linear scene fog parameters beside the BSP, if present.</summary>
+        public Pal4FogSettings ReadFog()
+        {
+            byte[]? bytes = ReadEntryBytes(Path[..^4] + "_fog");
+            if (bytes is not { Length: >= 21 } || bytes[0] == 0)
+            {
+                return Pal4FogSettings.None;
+            }
+
+            // 21-byte layout: enabled, BGRA color, mode, start, end, density.
+            byte blue = bytes[1];
+            byte green = bytes[2];
+            byte red = bytes[3];
+            float start = BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(9));
+            float end = BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(13));
+            float density = BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(17));
+            if (!float.IsFinite(start) || !float.IsFinite(end) || !float.IsFinite(density))
+            {
+                return Pal4FogSettings.None;
+            }
+
+            return new Pal4FogSettings(true, red / 255f, green / 255f, blue / 255f,
+                start, end, Math.Max(0f, density));
         }
 
         /// <summary>
