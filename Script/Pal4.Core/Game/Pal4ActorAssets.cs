@@ -32,8 +32,10 @@ public sealed class Pal4ActorAssets : IDisposable
 
     public Pal4ActorModel Model { get; }
 
+    // DFF texture identifiers may end in a numeric suffix (e.g. "face.1").
+    // Try the exact entry, then image suffixes; a dot alone is not a file type.
     public byte[]? ReadTexture(string name) => name.Length == 0 ? null :
-        Path.HasExtension(name) ? ReadAsset(name) : ReadAsset(name + ".png") ?? ReadAsset(name + ".dds");
+        ReadAsset(name) ?? ReadAsset(name + ".png") ?? ReadAsset(name + ".dds");
 
     public Pal4Animation? GetAnimation(string animation)
     {

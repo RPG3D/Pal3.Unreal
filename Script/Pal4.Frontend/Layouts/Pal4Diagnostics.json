@@ -1,0 +1,15 @@
+{
+  "root": { "type": "canvas", "children": [
+    { "type": "border", "position": [16, 16], "size": [900, 380],
+      "color": [0.02, 0.03, 0.05, 0.90],
+      "child": { "type": "canvas", "children": [
+        { "type": "text", "text": "PAL4  /  DIAGNOSTICS   ·   菜单内开关", "fontSize": 19,
+          "color": [0.63, 0.87, 0.77, 1], "align": "left", "position": [16, 10], "size": [868, 32] },
+        { "type": "text", "id": "diag_status", "fontSize": 16, "align": "left", "wrap": true,
+          "position": [16, 48], "size": [868, 106], "color": [0.85, 0.92, 0.95, 1] },
+        { "type": "text", "id": "diag_lines", "fontSize": 14, "align": "left", "wrap": true,
+          "position": [16, 162], "size": [868, 208], "color": [0.72, 0.82, 0.86, 1] }
+      ] }
+    }
+  ] }
+}

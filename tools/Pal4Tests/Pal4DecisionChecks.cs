@@ -1,0 +1,237 @@
+using System.Numerics;
+using System.Text.Json.Nodes;
+using Pal4.Core.AngelScript;
+using Pal4.Core.Archive;
+using Pal4.Core.Game;
+using Pal4.Core.UI;
+
+internal static class Pal4DecisionChecks
+{
+    public static void Run(Action<bool, string> check)
+    {
+        var dialogs = new Pal4ScriptDialogs();
+        dialogs.AddChoice("继续"); dialogs.AddChoice("离开"); dialogs.SetDefaultIndex(1);
+        var prompt = dialogs.Begin(Pal4PromptKind.Selection, "请选择", new Vector2(0.5f));
+        check(prompt.DefaultIndex == 1 && prompt.Choices.SequenceEqual(new[] { "继续", "离开" }),
+            "Selection preserves options and highlights the configured default");
+        check(!dialogs.Choose(prompt.Id, -1) && !dialogs.Choose(prompt.Id, 2) && dialogs.Current == prompt,
+            "Out-of-range answers leave the decision pending");
+        check(!dialogs.AddChoice("late") && dialogs.Current!.Choices.Count == 2,
+            "An active decision cannot be mutated by another script");
+        check(dialogs.Choose(prompt.Id, 1) && dialogs.TakeSelectionResult() == 1 && dialogs.TakeSelectionResult() == 0,
+            "Select-dialog returns zero-based results and consumes each answer once");
+        var confirmation = dialogs.Begin(Pal4PromptKind.Confirmation, "确定吗？", new Vector2(0.5f));
+        check(confirmation.Choices.SequenceEqual(new[] { "是", "否" }) && !dialogs.Choose(prompt.Id, 0),
+            "Confirmation exposes yes/no and rejects an earlier prompt's click");
+        dialogs.Choose(confirmation.Id, 1);
+        check(dialogs.TakeCommonResult() == 2, "Common-dialog returns one-based No=2");
+        dialogs.AddChoice("discard me"); dialogs.SetDefaultIndex(100);
+        var message = dialogs.Begin(Pal4PromptKind.Message, "消息", Vector2.Zero);
+        dialogs.Choose(message.Id, 0);
+        var empty = dialogs.Begin(Pal4PromptKind.Selection, "空列表", Vector2.Zero);
+        check(empty.Choices.SequenceEqual(new[] { "确定" }) && empty.DefaultIndex == 0,
+            "Dialog kinds and consecutive prompts do not leak options or defaults");
+        dialogs.Reset();
+        var afterReset = dialogs.Begin(Pal4PromptKind.Message, "new scene", Vector2.Zero);
+        check(afterReset.Id > empty.Id && !dialogs.Choose(empty.Id, 0),
+            "Scene resets do not recycle prompt IDs");
+
+        string project = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(project, "SharpDemo.uproject")))
+            project = Directory.GetParent(project)?.FullName ?? throw new DirectoryNotFoundException("Project root");
+        string template = File.ReadAllText(Path.Combine(project, "Script/Pal4.Frontend/Layouts/Pal4Prompt.json"));
+        var document = JsonNode.Parse(Pal4PromptLayout.Fit(template, 640, 360, new Vector2(0, 1)))!;
+        var nodes = Walk(document).OfType<JsonObject>().Where(n => n["id"] != null)
+            .ToDictionary(n => n["id"]!.GetValue<string>());
+        var panel = nodes["prompt_panel"]["size"]!.AsArray();
+        check(panel[0]!.GetValue<double>() <= 592 && panel[1]!.GetValue<double>() <= 328.001,
+            "Static prompt layout fits small viewports with safe margins");
+        check(Enumerable.Range(0, Pal4PromptLayout.RowsPerPage).All(i => nodes.ContainsKey("prompt_choice_" + i)) &&
+            nodes.ContainsKey("prompt_message_page") && nodes.ContainsKey("prompt_choice_page"),
+            "Prompt JSON rows and switcher IDs match their C# bindings");
+
+        string? root = Environment.GetEnvironmentVariable("PAL4_DATA_PATH");
+        if (string.IsNullOrWhiteSpace(root)) return;
+        if (Directory.Exists(Path.Combine(root, "gamedata"))) root = Path.Combine(root, "gamedata");
+        using var library = new Pal4ScriptLibrary(Path.Combine(root, "script.cpk"));
+        using var sceneData = new Pal4SceneData(Path.Combine(root, "scenedata.cpk"));
+
+        foreach (bool common in new[] { false, true })
+            foreach (int answer in new[] { 0, 1 })
+                CheckBranch(library, check, common, answer);
+        CheckPeriodicMessage(library, check);
+        CheckObjects(library, sceneData, check);
+        CheckOriginalCover(library, sceneData, check);
+
+        // A short shipped selection script: choosing No must return control,
+        // not silently execute its first branch through a zero return stub.
+        var real = new Pal4GameSession(library) { SceneData = sceneData };
+        real.StartAtStoryPoint(Pal4StoryPoints.Find("shouyang-city")!);
+        Settle(real);
+        check(real.StartFunction("Q03", "func2099"), "Original Q03 choice script starts");
+        for (int i = 0; i < 300 && real.Prompts.Current == null; i++) real.Tick(0.05f);
+        var original = real.Prompts.Current;
+        check(original is { Kind: Pal4PromptKind.Selection } && original.Choices.Count == 2 && original.DefaultIndex == 1,
+            "Original Q03 script reaches its real two-choice decision with No highlighted");
+        if (original != null)
+        {
+            real.Run(60, 0.05f);
+            check(real.Prompts.Current?.Id == original.Id && !real.CanWalk,
+                "Automatic dialogue does not answer the original decision");
+            real.Prompts.Choose(original.Id, 1);
+            Settle(real);
+            check(real.Prompts.Current == null && real.FaultCount == 0 && real.AbortCount == 0,
+                "Original Q03 No branch resumes the VM and unlocks the player");
+        }
+    }
+
+    private static void CheckBranch(Pal4ScriptLibrary library, Action<bool, string> check, bool common, int answer)
+    {
+        var game = new Pal4GameSession(library);
+        var code = new List<(AsOpcode, byte[])>();
+        if (!common)
+        {
+            AddStringCall(code, game, "giSelectDialogAddItem", "first");
+            AddStringCall(code, game, "giSelectDialogAddItem", "second");
+            code.Add((AsOpcode.Set4, BitConverter.GetBytes(1)));
+            Sys(code, game, "giSelectDialogSetDefaultSelect");
+        }
+        if (common)
+        {
+            code.Add((AsOpcode.Set4, BitConverter.GetBytes(0.5f)));
+            code.Add((AsOpcode.Set4, BitConverter.GetBytes(0.5f)));
+        }
+        AddStringCall(code, game, common ? "giShowCommonDialogInSelectMode" : "giShowSelectDialog", "question");
+        Sys(code, game, common ? "giCommonDialogGetLastSelect" : "giSelectDialogGetLastSelect");
+        StoreResult(code);
+        StartCode(game, code);
+        for (int i = 0; i < 30 && game.Prompts.Current == null; i++) game.Tick(0.05f);
+        var prompt = game.Prompts.Current!;
+        game.Run(30, 0.05f);
+        game.AdvanceDialog(); game.Tick(0.05f);
+        check(prompt != null && game.Prompts.Current?.Id == prompt.Id && game.GetSharedGlobal(7) == 999,
+            $"{(common ? "Common" : "Select")} VM waits for explicit input, not advance/timers");
+        if (prompt == null) return;
+        game.Prompts.Choose(prompt.Id, answer);
+        check(!game.StartFunction("Q01", "func1001"), "A queued decision result cannot be overwritten by another script");
+        for (int i = 0; i < 30 && game.Vm.IsRunning; i++) game.Tick(0.05f);
+        check(game.GetSharedGlobal(7) == (uint)(answer + (common ? 1 : 0)) &&
+            game.FaultCount == 0 && game.AbortCount == 0 && game.CanWalk,
+            $"{(common ? "Common" : "Select")} actual VM branch receives answer {answer + (common ? 1 : 0)}");
+    }
+
+    private static void CheckObjects(Pal4ScriptLibrary library, Pal4SceneData data, Action<bool, string> check)
+    {
+        var game = new Pal4GameSession(library) { SceneData = data };
+        game.StartScene("M06", "4");
+        var obj = game.Population.Objects.First(o => o.InitiallyVisible);
+        check(game.IsObjectVisible(obj.Name.ToLowerInvariant()) && !game.IsObjectVisible("not-an-object"),
+            "Object queries read authored visibility case-insensitively and reject missing names");
+        foreach (bool visible in new[] { false, true })
+        {
+            var code = new List<(AsOpcode, byte[])>
+            {
+                (AsOpcode.Set4, BitConverter.GetBytes(1)),
+                (AsOpcode.Set4, BitConverter.GetBytes(0.3f)),
+            };
+            AddStringCall(code, game, visible ? "giOBJBlendIn" : "giOBJBlendOut", obj.Name);
+            AddStringCall(code, game, "giGetVisibleObject", obj.Name);
+            StoreResult(code); StartCode(game, code);
+            game.Tick(0.05f); game.Tick(0.05f);
+            check(game.IsObjectVisible(obj.Name) == visible && game.GetSharedGlobal(7) == 999,
+                "Blend updates the query/render state together and honours its sync wait");
+            for (int i = 0; i < 40 && game.Vm.IsRunning; i++) game.Tick(0.05f);
+            check(game.GetSharedGlobal(7) == (visible ? 1u : 0u) && game.FaultCount == 0,
+                "Visible-object result reaches the bytecode after a blend");
+        }
+    }
+
+    private static void CheckPeriodicMessage(Pal4ScriptLibrary library, Action<bool, string> check)
+    {
+        var game = new Pal4GameSession(library);
+        var main = new List<(AsOpcode, byte[])>
+        {
+            (AsOpcode.Set4, BitConverter.GetBytes(game.Vm.PushObject("periodic_prompt"))),
+            (AsOpcode.Set4, BitConverter.GetBytes(1f)),
+        };
+        Sys(main, game, "giTimeScript"); main.Add((AsOpcode.Ret, BitConverter.GetBytes((ushort)0)));
+        var periodic = new List<(AsOpcode, byte[])>
+        {
+            (AsOpcode.Set4, BitConverter.GetBytes(0.5f)),
+            (AsOpcode.Set4, BitConverter.GetBytes(0.5f)),
+        };
+        // Both VMs have separate string heaps: use a heap-free empty string
+        // fallback in this synthetic host call, the decision ownership matters.
+        periodic.Add((AsOpcode.Set4, BitConverter.GetBytes(12345)));
+        Sys(periodic, game, "giShowCommonDialog");
+        periodic.Add((AsOpcode.Set4, BitConverter.GetBytes(77)));
+        periodic.Add((AsOpcode.Movga4, BitConverter.GetBytes(-9)));
+        periodic.Add((AsOpcode.Ret, BitConverter.GetBytes((ushort)0)));
+        var module = new AsModule();
+        module.Functions.Add(new AsFunction { Name = "main", Inst = Bytes(main) });
+        module.Functions.Add(new AsFunction { Name = "periodic_prompt", Inst = Bytes(periodic) });
+        game.Vm.SetFunction(module, 0);
+        for (int i = 0; i < 30 && game.Prompts.Current == null; i++) game.Tick(0.05f);
+        var prompt = game.Prompts.Current;
+        check(prompt is { Kind: Pal4PromptKind.Message } && !game.Vm.IsRunning && !game.CanWalk,
+            "A periodic VM can own a message without allowing player movement");
+        game.AdvanceDialog(); game.Tick(0.05f);
+        check(game.GetSharedGlobal(8) == 77 && game.Prompts.Current == null && game.FaultCount == 0,
+            "Message acknowledgement resumes the periodic owner instead of the foreground VM");
+    }
+
+    private static void CheckOriginalCover(Pal4ScriptLibrary library, Pal4SceneData data, Action<bool, string> check)
+    {
+        var game = new Pal4GameSession(library) { SceneData = data };
+        game.StartScene("M06", "1A"); game.SetSharedGlobal(0, 31100);
+        check(game.IsObjectVisible("cover02"), "Original Nvluoyan cover starts closed in data block 1A");
+        game.StartFunction("M06", "func1007"); Settle(game);
+        check(game.Transitions.Count == 0, "Original M06 exit script rejects the still-visible cover");
+        var vm = game.Vm;
+        vm.PushU32(0); vm.PushU32(BitConverter.SingleToUInt32Bits(0.3f));
+        vm.PushU32((uint)vm.PushObject("cover02"));
+        vm.Context.Functions.Single(e => e.Name == "giOBJBlendOut").Invoke(vm);
+        game.StartFunction("M06", "func1007"); Settle(game);
+        check(game.Transitions.Count == 1 && !game.IsObjectVisible("cover02") &&
+            game.FaultCount == 0 && game.AbortCount == 0,
+            "Original M06 cover query opens its authored scene transition after hiding");
+        Console.WriteLine($"M06 cover transition: {string.Join(",", game.Transitions)} data={game.DataBlock}");
+    }
+
+    private static void AddStringCall(List<(AsOpcode, byte[])> code, Pal4GameSession game, string host, string text)
+    {
+        code.Add((AsOpcode.Set4, BitConverter.GetBytes(game.Vm.PushObject(text)))); Sys(code, game, host);
+    }
+    private static void Sys(List<(AsOpcode, byte[])> code, Pal4GameSession game, string name) =>
+        code.Add((AsOpcode.CallSys, BitConverter.GetBytes(-game.Vm.Context.Functions.FindIndex(e => e.Name == name) - 1)));
+    private static void StoreResult(List<(AsOpcode, byte[])> code)
+    {
+        code.Add((AsOpcode.Rret4, [])); code.Add((AsOpcode.Movga4, BitConverter.GetBytes(-8)));
+        code.Add((AsOpcode.Ret, BitConverter.GetBytes((ushort)0)));
+    }
+    private static void StartCode(Pal4GameSession game, List<(AsOpcode, byte[])> code)
+    {
+        game.Vm.Reset(); game.SetSharedGlobal(7, 999);
+        var module = new AsModule(); module.Functions.Add(new AsFunction { Name = "decision_test", Inst = Bytes(code) });
+        game.Vm.SetFunction(module, 0);
+    }
+    private static byte[] Bytes(List<(AsOpcode, byte[])> code)
+    {
+        var bytes = new List<byte>();
+        foreach (var (op, operand) in code) { bytes.Add((byte)op); bytes.AddRange(new byte[3]); bytes.AddRange(operand); }
+        return bytes.ToArray();
+    }
+    private static void Settle(Pal4GameSession game)
+    {
+        for (int i = 0; i < 3000 && (i == 0 || !game.CanWalk); i++) game.Tick(0.05f);
+        if (!game.CanWalk || game.FaultCount != 0 || game.AbortCount != 0)
+            throw new Exception("Decision regression did not return control");
+    }
+    private static IEnumerable<JsonNode> Walk(JsonNode node)
+    {
+        yield return node;
+        IEnumerable<JsonNode?> children = node is JsonObject obj ? obj.Select(p => p.Value)
+            : node is JsonArray array ? array : [];
+        foreach (var child in children) if (child != null) foreach (var descendant in Walk(child)) yield return descendant;
+    }
+}

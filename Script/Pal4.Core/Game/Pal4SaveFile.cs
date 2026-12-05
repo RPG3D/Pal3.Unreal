@@ -70,13 +70,23 @@ namespace Pal4.Core.Game
             return slots;
         }
 
-        /// <summary>The <c>save</c> directory beside the given gamedata folder.</summary>
+        /// <summary>
+        /// The <c>save</c> directory for the given gamedata folder. The PC
+        /// layout puts it beside <c>gamedata</c>; Android copies sometimes put
+        /// it inside the data folder, so fall back to <c>gamedata/save</c>.
+        /// </summary>
         public static string FindSaveDirectory(string dataRoot)
         {
             string root = Path.TrimEndingDirectorySeparator(dataRoot);
-            return string.Equals(Path.GetFileName(root), "save", StringComparison.OrdinalIgnoreCase)
-                ? root
-                : Path.Combine(Path.GetDirectoryName(root) ?? root, "save");
+            if (string.Equals(Path.GetFileName(root), "save", StringComparison.OrdinalIgnoreCase))
+            {
+                return root;
+            }
+
+            string sibling = Path.Combine(Path.GetDirectoryName(root) ?? root, "save");
+            if (Directory.Exists(sibling)) return sibling;
+            string nested = Path.Combine(root, "save");
+            return Directory.Exists(nested) ? nested : sibling;
         }
 
         /// <summary>The original 98x75 screenshot of a slot, or null when absent.</summary>

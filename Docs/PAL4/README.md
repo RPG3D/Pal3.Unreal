@@ -1,16 +1,21 @@
 # PAL4 开发入口
 
-更新于 2026-12-01。当前基线为 `pal4` 分支的工作树，已使用本机 Steam 正版数据验证托管 CLI、Mac 编辑器/PIE 和 Win64 UE 游戏模式。
+更新于 2026-12-05。当前基线为 `pal4` 分支的工作树。使用本机 Steam 正版数据验证托管 CLI、Win64 PIE，以及 Android 代表性地图、存档界面和特效；Mac 为此前记录，iOS 尚未完成设备验收。当前 review 修补及精确验证边界见[提交前审查](PAL4_LOCAL_REVIEW_2026-12-05.md)。
 
 ## 当前进展
 
 - **启动与界面**。GameHost 三款游戏同屏。选 PAL4 进入标题页：标题页直接渲染原版 `MainWindow.xml`（统一比例 + 四边锚点，剧情点按钮复用去字后的旧的回忆椭圆三态贴图），背后是原版 `ZJM.bsp` 3D 场景；暂停/项目菜单仍由 CEGUI XML 转 JSON UMG。再由原版 `NewGame` 脚本按顺序播放两段 CG。
 - **序章玩法**。Win64 UE 已从 CG 后跑到屋外，通过门口事件走进房间，靠近装备按 E 拿到剑和弓，回到屋外恢复移动，剧情进度 `10300`。从 `M01/1` 起跑的后续路线在 CLI 共推进 188 句对白，往返石沉溪洞后到 `11100`；墓室段已越过 `giUnknown` 解锁点，木屋 Q01/N02、N03 房间入口回退到 `Q01_N01_init`，分别推进到 `11500` 和 `M02/1` 20200。
 - **对白与声音**。语音、对白头像、自动或手动推进和场景 BGM 已接通。CG 在 Mac 上没有引擎内 Bink 1 解码器，首次播放把 `.bik` 转成 `Saved/Movies/PAL4/*.mp4` 缓存（优先 ffmpeg，找不到时用 VLC 的 libavcodec 兜底；ffmpeg 可执行 `sudo port install ffmpeg` 安装，或用 `RUNTIME_BINK_FFMPEG` 指定）；缓存命中直接播放，1A/Pal4A 已生成 1.97MB/40.7MB 本地缓存。`gi2DSoundPlay` 等音效入口仍需继续接入。
-- **加载与过场**。首次 CG 转换和 `giArenaLoad(loading=True)` 场景切换显示原版 `layouts/loading.xml`：全屏 `heitiao` 暗底、四帧 `juaner` 精灵跟随亮条前沿、`loadinglight`/`loadingblank` 光带与进度缓动；场景切换先挂起约 0.25s 显示 loading，进入块后再停留 0.5s。无 init 的房间只加载数据，由 EVF/GOB 驱动。
+- **加载与过场**。首次 CG 转换和 `giArenaLoad(loading=True)` 场景切换显示原版 `layouts/loading.xml`：全屏 `heitiao` 暗底、四帧 `juaner` 精灵跟随亮条前沿、`loadinglight`/`loadingblank` 光带与进度缓动；场景切换先挂起约 0.25s 显示 loading，进入块后按帧提交 BSP 分区、GOB 和 NPC，暂停脚本与输入直到加载结束，再停留 0.5s。无 init 的房间只加载数据，由 EVF/GOB 驱动。
 - **拾取与天空**。GOB `GET_ITEM` 的 `PropID`/`EquipID`/`num` 参数直接驱动内置拾取：靠近按 E 入包并隐藏对象，石头/草药不再依赖 `ExamineFunction`。`_sky.dff` 的 `yj01`/`yun` 贴图 alpha 全为 255；把它改成双面半透明材质（`M_Pal4Surface_Trans`）后，M02/1 实机天空仍有黑色区域，说明不是（或不只是）背面剔除，已记录为已知问题，按决定本轮不修。
-- **场景与镜头**。地图、物件和角色走 PAL4 独立的 RenderWare 材质。UE 适配统一使用 `(z, -x, y)`，`.cam` 控制剧情机位，PAL4 相机使用固定手动曝光。桌面端光标常驻，按住右键拖动转镜头（1.0°/px；Q/R 120°/s，触屏 220°/s）；手动移动用 150 跑速和 C03，剧情 walk/run 用原版 75/150，避免短距离走位瞬移；移动时 locomotion 优先于剧情动作（动作只在站立时播放），避免动作姿势滑步。模拟 tick 的 delta 上限 0.05s。序章室内已与 Rust 做同帧比对。
+- **场景与镜头**。地图、物件和角色走 PAL4 独立的 RenderWare 材质。UE 适配统一使用 `(z, -x, y)`，`.cam` 控制剧情机位，PAL4 相机使用固定手动曝光。桌面端光标常驻，按住右键拖动转镜头（2.0°/px；Q/R 120°/s，触屏 200°/s）；手动移动用 225 跑速和 C03，剧情 walk/run 用原版 75/150，避免短距离走位瞬移；移动时 locomotion 优先于剧情动作（动作只在站立时播放），避免动作姿势滑步。模拟 tick 的 delta 上限 0.05s。序章室内已与 Rust 做同帧比对。
 - **人物与路段实体**。云天河模型、133 根骨骼和站立、走跑及多个开场动作已接入，当前使用 CPU 蒙皮。GOB 和 NPC 跟随剧情指令显隐、移动和播放动作，覆盖青鸾峰追逐与洞口选定路段。
+
+
+- **存档与诊断**。标题页的「旧的回忆」和游戏菜单的「存档与读档」打开同一份列表：自动槽 0、手动槽 1–20，写入 UE Saved 下的 `PAL4Saves`。条目连续显示「槽位 · 章节/剧情 · 地图 · 保存时间」，只按可用宽度自然换行；只在角色可操作时存档，不保存 VM 执行栈或计时器的指令位置。快照包含玩家队伍、NPC、物件覆盖和数据块。诊断面板在 Tab/Menu 中开关，不占用 UE 的 F1 渲染快捷键。
+- **柳府特效**。EFT 按有类型的节点读取，按实例表保留重复引用、独立轨道、嵌套变换和颜色；蓝色法阵的两层外圈分别反向旋转，A/B 的中央气旋保留相反旋转参数，C 无中央气旋。特效实例保留 GOB 的完整三轴旋转，避免丢掉门的正反面；8 个方向门已通过 PIE 配置/绘制朝向比对。柳府蓝色光门、传送爆发的两个圆柱、旋转和淡出已接入，顶点色材质位于 `/Game/PAL4/Materials/`。原版 apitrace 对照还修正了对象「旋转后缩放」顺序，补齐 EFT 灯笼静态模型和柳府夜间动态紫雾；天气选择目前仅恢复该场景，完整天气宿主和其余特效任务类型仍待补齐。
+- **剧情选择与物件状态**。选择、确认和提示框由独立的 `Pal4Prompt.json` 静态布局与 C# 逻辑驱动，支持触屏大按钮、键盘选择和分页；自动对白不会替玩家选择。选择结果按原脚本 ABI 分别返回 0 起始或 1 起始索引。补齐物件可见性查询与 `giOBJBlendIn/Out`，女萝岩盖子显隐可驱动出口判断；目前 Blend 立即切换显隐并执行同步等待，尚无材质透明度渐变。真实寿阳选择和女萝岩出口已通过核心脚本回归，寿阳选择另通过 Win64 PIE/RC 验证。
 
 ## 运行和复测
 
@@ -40,18 +45,18 @@ dotnet $cli story "$data\script.cpk" qingluan-house --scenedata "$data\scenedata
 dotnet $cli startmenu "$data\ui.cpk" 1280 720 --json Saved/Review/Pal4Ui/StartMenu.json
 dotnet $cli save "$data\ui.cpk" layouts/MainWindow.xml Saved/Review/Pal4Ui/MainWindow.xml
 dotnet $cli uva "$data\ui.cpk" uiWorld/zjm/ZJM_trans.uva
-dotnet run --project tools/Pal4Tests/Pal4Tests.csproj -c Release
+dotnet run --no-launch-profile --project tools/Pal4Tests/Pal4Tests.csproj -c Release
 ```
 
 macOS/Linux 将 `$data` 换成对应 `gamedata` 路径即可；本机为 `/Volumes/Samsung/Program Files (x86)/Steam/steamapps/common/Chinese Paladin 4/gamedata`。
 
 ### 数据目录与移动端
 
-`PAL4_DATA_PATH` 接受原版安装根目录或 `gamedata`。桌面编辑器里若找不到数据，点「开始新游戏」会弹出与 PAL3 相同的目录选择框；选择成功后会写入 `Saved/GameHost/GamePaths.ini` 的 `[pal4]` 段，下次启动不再需要环境变量。PAL3/PAL3A 共用同一份 ini（`[pal3]`/`[pal3a]`），环境变量仍优先。Android 默认读取 `/sdcard/Download/PAL4/gamedata`，缺少文件访问权限时会在标题页请求授权；iOS 在找不到数据时打开文件夹选择器（选 `gamedata` 文件夹，授权以 bookmark 持久化）。移动端目前只完成打包接入，尚未做设备验收。
+`PAL4_DATA_PATH` 接受原版安装根目录或 `gamedata`。桌面编辑器里若找不到数据，点「开始新游戏」会弹出与 PAL3 相同的目录选择框；选择成功后会写入 `Saved/GameHost/GamePaths.ini` 的 `[pal4]` 段，下次启动不再需要环境变量。PAL3/PAL3A 共用同一份 ini（`[pal3]`/`[pal3a]`），环境变量仍优先。Android 默认读取 `/sdcard/Download/PAL4/gamedata`，缺少文件访问权限时会在标题页请求授权；iOS 在找不到数据时打开文件夹选择器（选 `gamedata` 文件夹，授权以 bookmark 持久化）。Android 已在真机验证代表性流程；iOS 的目录授权和玩法仍待设备验收。GameHost 在启动游戏前请求 Android 共享存储权限，PAL4 标题页保留数据访问的补充处理。
 
 ### 标题页
 
-在 GameHost 选择 PAL4，点「开始游戏」进入 PAL4 标题页。标题页优先直接渲染原版 `ui/layouts/MainWindow.xml`：核心层解析原版 800×600 布局和 `biaoti0/20/30` 图集，用一个统一比例缩放按钮、logo 和四角装饰并锚定到对应屏幕边，只让四条边框装饰带沿长轴拉伸来补满四边，然后生成 JSON-UMG；图集 PNG 以 UV 切片上传，8 个原版按钮分别使用 normal/hover/pressed 三张切片，悬停和按下与原版一致。菜单背后的 3D 背景使用原版 `ui/uiWorld/zjm/ZJM.bsp`（7 个分区、5,880 个三角形、7 张纹理），相机按 OpenPAL3 的参数放在 `(20,280,550)`、看向 `(20,370,0)`、垂直 FOV 60，色彩变换与游戏内一致（手动 0 EV、无色调曲线和暗角）。`新游戏`、`读取存档`、`离开游戏` 对应原版按钮；读取存档和其余原版按钮（前尘忆梦、游戏信息、仙剑探秘、仙剑问答、丹青绘卷）暂时显示「未开放/尚未接入」。数据缺失或 `ui.cpk` 不可读时退回内置的简单标题页，底部仍有本项目新增的「剧情点」入口。
+在 GameHost 选择 PAL4，点「开始游戏」进入 PAL4 标题页。标题页优先直接渲染原版 `ui/layouts/MainWindow.xml`：核心层解析原版 800×600 布局和 `biaoti0/20/30` 图集，用一个统一比例缩放按钮、logo 和四角装饰并锚定到对应屏幕边，只让四条边框装饰带沿长轴拉伸来补满四边，然后生成 JSON-UMG；图集 PNG 以 UV 切片上传，8 个原版按钮分别使用 normal/hover/pressed 三张切片，悬停和按下与原版一致。菜单背后的 3D 背景使用原版 `ui/uiWorld/zjm/ZJM.bsp`（7 个分区、5,880 个三角形、7 张纹理），相机按 OpenPAL3 的参数放在 `(20,280,550)`、看向 `(20,370,0)`、垂直 FOV 60，色彩变换与游戏内一致（手动 0 EV、无色调曲线和暗角）。`新游戏`、`读取存档`、`离开游戏` 对应原版按钮；读取存档打开移植版存档界面；其余原版按钮（前尘忆梦、游戏信息、仙剑探秘、仙剑问答、丹青绘卷）暂时显示「未开放/尚未接入」。数据缺失或 `ui.cpk` 不可读时退回内置的简单标题页，底部仍有本项目新增的「剧情点」入口。
 
 ### 开始新游戏与剧情点
 
@@ -70,7 +75,7 @@ macOS/Linux 将 `$data` 换成对应 `gamedata` 路径即可；本机为 `/Volum
 | 太平村 · 离开（被赶出后） | `Q02/Q02` | 20600 | 被赶出过场 `func2002` 结束后的位置 (-1942,-79.8,-1838)，由玩家自己走进出口 `ev_Q02_Q02_14` → M03/1 |
 | 巢湖 · 迷宫入口 | `M05/1` | 20900 | 落在 (1525.3,-281.5,1837.6)；向北走就是第一段横倒树干，可直接测跳跃 |
 
-剧情点表在 [`Pal4StoryPoint.cs`](../../Script/Pal4.Core/Game/Pal4StoryPoint.cs)，逐点用 `Pal4.Cli story` 验证。标题页的读档入口暂未开放。`qingluan-after-tomb` 供墓室段结束后续玩；`qingluan-house` 从木屋大厅进入 N02/N03 房间继续小猪逃跑剧情；`qingluan-descent` 跳过树屋对白和 `Pal4B` 过场，直接开始下山。
+剧情点表在 [`Pal4StoryPoint.cs`](../../Script/Pal4.Core/Game/Pal4StoryPoint.cs)，逐点用 `Pal4.Cli story` 验证。标题页的「旧的回忆」可读取移植版存档，并通过「原版存档」进入只读的 Steam 存档浏览器。`qingluan-after-tomb` 供墓室段结束后续玩；`qingluan-house` 从木屋大厅进入 N02/N03 房间继续小猪逃跑剧情；`qingluan-descent` 跳过树屋对白和 `Pal4B` 过场，直接开始下山。
 
 游戏内按 Tab（移动端菜单按钮）打开的游戏菜单里也有「剧情点」：复用同一个列表，打开时暂停世界；选择后释放当前会话并从检查点重新开始，不保留当前进度，用于开发和测试。
 
@@ -88,7 +93,7 @@ EVF 触发体是“底环 + 顶环”的棱柱：前一半顶点是底环，后�
 |---|---|
 | 返回游戏列表 | 标题页按 Esc 或点击「返回游戏列表」 |
 | 跳过 CG | 空格逐段跳过；触屏点右下「跳过」 |
-| 移动和转镜头 | WASD 按镜头方向移动（150 跑速），Q/R 转镜头（120°/s），按住鼠标右键拖动也可转镜头（1.0°/px）；触屏镜头 220°/s。桌面端光标常驻，右键捕获时锁定但保持可见。Android/iOS 使用左下移动摇杆和右下镜头摇杆；桌面预览设 `PAL4_TOUCH_STICK=1` |
+| 移动和转镜头 | WASD 按镜头方向移动（225 跑速），Q/R 转镜头（120°/s），按住鼠标右键拖动也可转镜头（2.0°/px）；触屏镜头 200°/s。桌面端光标常驻，右键捕获时锁定但保持可见。Android/iOS 使用左下移动摇杆和右下镜头摇杆；桌面预览设 `PAL4_TOUCH_STICK=1` |
 | 光标 | 桌面端常驻显示；右键拖动时锁定光标但保持可见 |
 | 交互 | 靠近出现头顶提示的物件后按 E。序章的剑和弓共用一次拾取交互。触屏点右下「交互」 |
 | 跳跃 | 靠近横倒树干等低矮障碍时，头顶出现「E 跳跃」（触屏「跳跃」）交互提示和原版黄色三帧箭头（`gy0:tiaoyuetishi1..3`）；按 E、触屏「交互」（此时按钮显示「跳跃」）或「跳跃」按钮都能直接跳过去；桌面也可按住空格蓄力、松开起跳，显示原版跳跃框（`JumpHintWindow.xml` 的红条+黑遮罩） |
@@ -107,7 +112,15 @@ GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`�
 
 游戏内菜单新增「迷宫出口或剧情点」，与 PAL3 的入口对应：打开同一个列表，顶部先列出当前块的场景转移出口，其余是剧情点。出口检测在隔离的会话里逐个试跑候选函数，只在函数确实调用 `giArenaLoad` 且目标场景不同时记录；EVF 触发器和 GOB examine 函数都会扫描（例如巢湖的 `tengman` → `M06/1`），按离玩家的距离排序，标签显示目标场景/块。选择出口会直接执行该事件，由原有 loading/场景切换逻辑进入下一张地图。
 
-`Script/Tools/shot_pal4_menu.py`、`diag_pal4_newgame.py`、`diag_pal4_scene_loading.py` 通过 Remote Control 启动编辑器/PIE、驱动 GameHost 并截图；实机现场可直接用 RC `status` 和 `~/Library/Logs/Unreal Engine/SharpDemoEditor/SharpDemo.log` 查看场景、global、abort 和移动状态。
+`Script/Tools/shot_pal4_menu.py`、`diag_pal4_newgame.py`、`diag_pal4_scene_loading.py` 是早期 Mac 诊断工具，会直接启动新编辑器，带本机默认路径及 POSIX 清理逻辑。有用户编辑器或需保留的 PIE 时不要直接运行，优先使用下文复用已有实例的验证入口；完整分类与限制见[自动化流程](../AUTOMATION_WORKFLOW.md)。运行日志路径以实际平台和 `-abslog` 配置为准。
+
+### C# 性能插桩
+
+第一批仅标记 driver 总体、特效、场景人物、主角四个范围。通过现有 `ExecuteGameCommand("tick-profile", "trace-on")` / `"trace-off"` 开关 Insights 插桩，默认关闭；再经控制台开启 `Trace.File <Saved绝对路径>.utrace cpu,frame,bookmark,counters,ThreadIdleScope` 采集。`tick-profile on` 仍为独立的 Stopwatch/分配统计，`off` 关闭两种收集。范围必须同步配对，不跨 await。
+
+Android 设备已得到第一批真实事件，随后增加 `PAL4.Effects.Build/Submit`。项目现已改为 Vulkan Mobile 唯一后端；诊断启动参数可接通 GPU timers，但时间戳顺序/校准警告尚未解决，暂不宣称已得到可信的逐 pass 成本。[采样与限制](PAL4_ANDROID_RHI_2026-12-05.md)。
+
+`effects-gpu on|off|stats` 控制第一批固定 additive billboard 材质动画，供同实例对照；不支持的任务和混合类型仍走 CPU。参数和几何一次设置，正常播放由 GPU 更新，C# 只在暂停/恢复等状态变化时校正时钟。[实现与验证](PAL4_EFFECT_MATERIAL_ANIMATION_2026-12-05.md)。
 
 ## 验收记录
 
@@ -126,7 +139,7 @@ GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`�
 | 纹理格式普查 | 9 个归档共 1,846 张 DDS 解码零失败：DXT5 为主，DXT3 25 张（UI/特效/物件），未压缩 RGB 2 张（2d） |
 | 剧情点 | `Pal4.Cli story` 验证 9 个节点：开场重放 12 句对白并推进到 10400；10400/11100/11400/Q01/Q01/新下山点直接进入可行动状态，零 fault/abort；Q01/N02、Q01/N03 房间入口回退到 `Q01_N01_init`，分别推进到 11500 和 M02/1 20200；`qingluan-descent` 以 global0=20200 进入 M02/1 并落在 (-30,-140,143)；`taiping-entry` 播放 34 句村口对白后到 20300，`taiping-exit` 以 20600 从出口走位到 M03/1 |
 | Q01 房间入口 | `Q01/N02` 55 句→11500，`Q01/N03` 76 句→M02/1 20200，零 abort；无 init 的场景块 data-only 加载，不再 abort |
-| 输入与光标 | 右键 1.0°/px、Q/R 120°/s、触屏 220°/s、手动 150 跑速 C03、delta 0.05s；桌面 GameAndUI + `LockOnCapture` + 光标常驻；移动时 locomotion 优先于剧情动作，木屋内云天河滑步与最后剧情点浮空已实机通过；光标/右键手感待确认 |
+| 输入与光标 | 右键 1.0°/px、Q/R 120°/s、触屏 200°/s、手动 150 跑速 C03、delta 0.05s；桌面 GameAndUI + `LockOnCapture` + 光标常驻；移动时 locomotion 优先于剧情动作，木屋内云天河滑步与最后剧情点浮空已实机通过；光标/右键手感待确认 |
 | 内置拾取 | M02/1 `item001`：`PropID=3000`、`num=1`，靠近后 target=item001，E 后背包 0→1、对象隐藏；石头/草药走同一 `GET_ITEM` 路径 |
 | 下山路口 | M02/1 现场 PAL4 (-1570.3,-1160.4,-1746.5)：target=`LinkObj01`（XZ 73.3 < 143），E 后 `func1001` → `giArenaLoad(M02/3)`，玩家 (-899.5,119.9,1167.6)；CLI 复现通过，待实机 |
 | 太平村出口 | Q02/Q02 `ev_Q02_Q02_14`（6 顶点三角柱）→ `func1024` → `giArenaLoad(M03/1)`。CLI 用真实碰撞从 (-1932.5,-70.7,-2161) 每步 5 单位向 +Z 走入触发，第 46 步切到 M03/1，零 fault/abort；同时验证 `FireTrigger` 直达 M03/1 |
@@ -177,7 +190,8 @@ GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`�
 | [Pal4SurfaceMaterial](../../Script/Pal4.Frontend/Pal4SurfaceMaterial.cs) | PAL4 专用不透明、遮罩和半透明材质，按 UV0 读漫反射、UV1 读烘焙光照。UE 网格与纹理上传继续使用通用接口。[材质资产](../../Content/PAL4/Materials) · [生成脚本](../../Script/Tools/make_pal4_materials.py) |
 | [Pal4StoryPoint](../../Script/Pal4.Core/Game/Pal4StoryPoint.cs) | 9 个剧情点、进度和入口位置 |
 | [GameDataPaths](../../Script/GameHost.Contracts/GameDataPaths.cs) | `Saved/GameHost/GamePaths.ini` 的每游戏数据目录 |
-| [Pal4.Cli](../../Script/Pal4.Cli) + [Pal4Tests](../../tools/Pal4Tests) | 无编辑器 headless 验证：CSB、smoke、play、story、EVF、格式；26 项 VM/DDS/EVF 单测 |
+| [Pal4ScriptDialogs](../../Script/Pal4.Core/Game/Pal4ScriptDialogs.cs) / [Pal4PromptScreen](../../Script/Pal4.Frontend/Pal4PromptScreen.cs) | 独立于引擎的决策状态、静态 JSON UMG 与共用 RC 操作入口；提示/确认/选择和防过期请求 |
+| [Pal4.Cli](../../Script/Pal4.Cli) + [Pal4Tests](../../tools/Pal4Tests) | 无编辑器 headless 验证：CSB、smoke、play、story、EVF、格式；当前带原版数据共 135 项检查 |
 
 `AsVm` 按 ABI 槽调用宿主并检查弹栈字节数。`giArenaLoad` 保留数据子块，切换前解析目标入口，换块时清理旧周期任务、移动、对白和可见性状态。场景入口按 `scene_dataBlock_init` → `scene_block_init` → 房间基块约定（N02/N03→N01）→ `scene_1_init` 分层解析；没有 init 的块按 data-only 加载，不再 abort。UE 里 `giArenaLoad` 通过 `PendingArenaLoad` 先给 loading 0.25s，CLI 不等待。
 
@@ -185,7 +199,7 @@ GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`�
 
 `giUnknown`（宿主槽 90）没有可恢复的声明字符串；原版 `launch.exe` 里该槽只留下说明「设置人物与镜头夹角对齐，同步方式: 不支持」，推测是人物/镜头朝向对齐接口。已通过字节码核实两个无参数调用点：序章 `Q01.func2002` 和墓室段 `M01.func2005`（在 `giCameraSeekToPlayer` 与 `giPlayerUnLock` 之间），作为桩放行；其他带参数调用点仍保持中止保护，避免破坏 VM 栈。`giCheckMagicMastered` 仍通过计数桩跳过魔法教程。
 
-玩家锁定由锁定和解锁直接设置控制状态，跨块初始化重复锁定后可用一次解锁恢复输入。脚本指定角色的移动、位置、朝向、动作与可见性分别保存。当前由云天河承担玩家操作，韩菱纱和 NPC 会按剧情指令显示和移动。
+玩家锁定由锁定和解锁直接设置控制状态，跨块初始化重复锁定后可用一次解锁恢复输入。脚本指定角色的移动、位置、朝向、动作与可见性分别保存。当前由云天河承担玩家操作，韩菱纱、柳梦璃、慕容紫英和 NPC 会按各自剧情槽位显示和移动；三个同伴模型随实体分帧准备，切图隐藏并复用，`party-state` 可查看脚本显隐与实际渲染状态。
 
 ## 下一验收点
 
@@ -199,6 +213,8 @@ GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`�
 ## 待办
 
 ### 已知未修（2026-12-01）
+
+- **初遇柳梦璃的站位逻辑**（2026-12-05 补记，按用户要求后续研究）。`M04.func2002` 一段中几人的站位不合逻辑；当前只记录现象，尚未归因于脚本坐标、槽位、朝向或镜头。当时 Windows 手动对白的状态与队友位置记录在 `Saved/Review/LiuFirstMeeting-20261205/PositionIssue.json`；测试编辑器已经退出，后续按记录重建现场，不得用性能调参或改镜头掩盖此项。
 
 - **M02/1 天空盒黑色区域**。现象：进入 M02/1 后天空出现大片黑块，双面半透明 `M_Pal4Surface_Trans` 未消除。已确认 `yj01`/`yun` 贴图 alpha 全 255，因此不是透明裁切；背面剔除只是最初假设，实机已否定。下一步需要逐 section 打印天空球材质/顶点包围盒，并和 BSP 天空面一起比对，定位是几何缺口、UV 越界还是光照通道。按用户决定本轮不修，只记录。
 
@@ -221,10 +237,18 @@ GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`�
 - **机关/攀爬**：上游 `mechanisms.rs`/`platform_motion.rs`/`rewards.rs` 已实现存储式旋转、平移、定时激活、机关奖励和联动；我们目前只补了 `GET_ITEM` 内置拾取和 XZ 邻近交互。M02/1 下山段的 `LinkObj01`（`Generic`、examine=`func1001`、d=143）在崖底、玩家在崖顶，PAL4 邻近触发器只算水平 XZ 距离，因此原版能隔 362 的落差按 F；`func1001` 直接 `giArenaLoad(M02/3)` 并把玩家放到 (-899.5,119.9,1167.6)。之前我们用 3D 距离导致够不到，已改为 XZ 并验证。`climb1` 是 `Animated`、examine 为空、researchable=false，只是自动播放的装饰/机关动画，不是本次交互目标。存储式 Machine/平台机关仍未实现，是下一个 gameplay 工作流。
 - **计时器 / 存读档 / 拾取**：`01b0a834`、`b1d5f1a6`/`b6cabdf1`、`ec81f1bd`/`9fda7939` 先作为后续参考，不在本轮对齐。
 - **场景入口**：OpenPAL3 的 `set_block_init_function` 只尝试 `scene_subBlock_init` / `scene_block_init`，找不到就 warning 并让场景继续加载。我们的 `FindSceneEntry` 现在分层解析：精确 sub-block/block → 房间基块约定（N02/N03→N01）→ 数字块回退 `scene_1_init` → 无 init 时 **data-only 加载，不再 abort**。房间基块仍是命名约定，权威 scene→script 映射待从原版数据/引擎恢复后替换。
-- **移动速度**：`WalkSpeed=75`、`RunSpeed=150`，与 OpenPAL3 的 PAL4 director 一致；之前的 260/420 placeholder 会让剧情短距离走位瞬间到达。手动移动用 150 跑速和 C03，剧情 walk/run 分别 75/150；移动时忽略剧情动作的全身覆盖，动作只在站立时播放。UE tick 的模拟 delta 上限 0.05s，避免加载/着色器卡顿后一步跳到目标。`giPlayerDoAction` 的 sync/时长和动作/走跑混合仍待补。
+- **移动速度**：`WalkSpeed=75`、`RunSpeed=150`，与 OpenPAL3 的 PAL4 director 一致；之前的 260/420 placeholder 会让剧情短距离走位瞬间到达。手动移动用 225 跑速和 C03，剧情 walk/run 分别 75/150；移动时忽略剧情动作的全身覆盖，动作只在站立时播放。UE tick 的模拟 delta 上限 0.05s，避免加载/着色器卡顿后一步跳到目标。`giPlayerDoAction` 的 sync/时长和动作/走跑混合仍待补。
 - **桌面输入/光标**：GameAndUI + `ShowMouseCursor=true`，右键捕获时 `LockOnCapture` 且 `hideCursorDuringCapture=false`，光标常驻；移动端仍用 GameOnly。
 
 ### 测试与诊断
+
+新地图精修按[标准流程](../MAP_REFINEMENT_WORKFLOW.md)固定现场、追溯资源和原版绘制、实施修复与分层验收；逐图使用[精修记录模板](../templates/MAP_REFINEMENT_REPORT.md)。柳府的具体证据仍保留在其 D3D9 对照记录中。
+
+跨游戏的构建、设备通道、脚本清单和待完善方向见[自动化流程](../AUTOMATION_WORKFLOW.md)。
+
+`python Script/Tools/verify_pal4_gate_directions.py` 在已有编辑器中验证柳府光门。通过 `effect-placements` 读取原始 GOB 三轴旋转，再与 `effects-state` 返回的实际实例旋转、绘制平面法线和中央轨道逐门比对；覆盖 8 个方向门、A/C 样本、网格动画指纹及原版夜间传送后的解锁。输出在 `Saved/Review/Pal4GateDirections-*`，结束时停止自己启动的 PIE。
+
+`python Script/Tools/verify_pal4_decisions.py` 只连接已有编辑器 RC，要求 PIE 起初未运行；自动验证寿阳原版选择、默认选项、过期请求、七项分页、确认取消和提示确认，结束后停止自己启动的 PIE。按钮、键盘与 RC 的 `prompt-action` 经过同一个 C# 处理方法；`dialog-choose` 使用 `id,index`（索引从 0 开始），`prompt-state` 返回当前请求及可选项，`object-visible` 查询当前 GOB。输出在 `Saved/Review/Pal4Decisions-*`；具体语义与剩余范围见 [本轮记录](PAL4_REVIEW_FIXES_2026-12-04.md#剧情选择与物件状态)。
 
 `Pal4.Cli` 是 headless 逻辑回归入口：`verify`/`smoke`/`play`/`story`/`run`/`evf`/`strings` 和格式工具，配合 `tools/Pal4Tests`。本轮用 `story`/`play` 抓住了墓室 `giUnknown` 解锁、Q01/N02/N03 入口和 75/150 速度回归；UE 侧用 RC `status` + 实时日志抓到了 `giArenaLoad` 的 abort 现场。
 
@@ -243,3 +267,10 @@ GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`�
 - [PAL4 RenderWare 材质与镜头终点（2026-11-29）](PAL4_RENDERWARE_VISUALS_2026-11-29.md) 记录独立材质、曝光和终点取景的同帧测量。
 
 后续技术研究按主题另立文档，文件名使用 `PAL4_<TOPIC>_YYYY-MM-DD.md`。
+
+原版绘制证据、灯笼与四主角回归、天气边界见 [D3D9 对照记录](PAL4_D3D9_REFERENCE_2026-12-05.md)。
+
+
+### 性能研究暂停
+
+2026-12-05 按用户要求暂停扩展优化，优先整理本地成果准备提交。已验证的固定 billboard GPU 模式保留，`effects-gpu on|off|stats` 可运行时对照，引擎优化开关保持默认；CPU 粒子、门圈、天气和 CPU 蒙皮继续沿用当前实现。研究起点、收益边界和原始证据见[材质化归档](PAL4_EFFECT_MATERIAL_ANIMATION_2026-12-05.md)与[Android RHI 记录](PAL4_ANDROID_RHI_2026-12-05.md)。

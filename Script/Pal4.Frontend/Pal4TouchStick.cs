@@ -22,6 +22,9 @@ internal sealed class Pal4TouchStick : IDisposable
     private bool _cameraVisible;
     private int _pressedPointers;
 
+    /// <summary>True while the movement stick widget is shown.</summary>
+    public bool Visible => _visible;
+
     public static bool IsSupported { get; } =
         UGameplayStatics.PlatformName is "Android" or "IOS" ||
         Environment.GetEnvironmentVariable("PAL4_TOUCH_STICK") == "1";

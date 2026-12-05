@@ -1,6 +1,7 @@
 // JsonWidget.cpp — JSON → UMG tree builder.
 #include "JsonWidget.h"
 #include "JsonButton.h"
+#include "JsonColorTagDecorator.h"
 #include "JsonWidgetLibrary.h"
 
 #include "Blueprint/WidgetTree.h"
@@ -12,6 +13,7 @@
 #include "Components/CanvasPanelSlot.h"
 #include "Components/Image.h"
 #include "Components/ProgressBar.h"
+#include "Components/RichTextBlock.h"
 #include "Components/ScaleBox.h"
 #include "Components/ScrollBox.h"
 #include "Components/TextBlock.h"
@@ -29,11 +31,11 @@
 
 namespace
 {
-	bool IsActiveButton(const UWidget* Button)
+	bool IsActiveButton(const UWidget* Button, bool bAllowHitTestInvisible = false)
 	{
 		for (const UWidget* Widget = Button; Widget; Widget = Widget->GetParent())
 		{
-			if (!Widget->IsVisible() || Widget->GetVisibility() == ESlateVisibility::HitTestInvisible ||
+			if (!Widget->IsVisible() || (!bAllowHitTestInvisible && Widget->GetVisibility() == ESlateVisibility::HitTestInvisible) ||
 				!Widget->GetIsEnabled())
 			{
 				return false;
@@ -233,6 +235,57 @@ namespace
 
 		return Text;
 	}
+
+	URichTextBlock* MakeRichText(UWidgetTree* Tree, const TSharedPtr<FJsonObject>& Element,
+		const FString& DefaultText)
+	{
+		URichTextBlock* Text = Tree->ConstructWidget<URichTextBlock>(URichTextBlock::StaticClass());
+		TArray<TSubclassOf<URichTextBlockDecorator>> Decorators;
+		Decorators.Add(UJsonColorTagDecorator::StaticClass());
+		Text->SetDecorators(Decorators);
+
+		const FString Content = GetString(Element, TEXT("text"), DefaultText);
+		Text->SetText(URuntimeJsonWidgetLibrary::GetLocalizedText(GetString(Element, TEXT("textKey")), Content));
+		bool bWrap = false;
+		Element->TryGetBoolField(TEXT("wrap"), bWrap);
+		Text->SetAutoWrapText(bWrap);
+
+		FSlateFontInfo Font = Text->GetDefaultTextStyle().Font;
+		Font.Size = URuntimeJsonWidgetLibrary::ResolveFontSize((int32)GetNumber(Element, TEXT("fontSize"), Font.Size));
+		if (UFont* FontAsset = URuntimeJsonWidgetLibrary::ResolveFont(GetString(Element, TEXT("fontAsset"))))
+		{
+			Font.FontObject = FontAsset;
+			Font.TypefaceFontName = NAME_None;
+		}
+		Text->SetDefaultFont(Font);
+
+		FVector2D ShadowOffset;
+		if (GetVector2(Element, TEXT("shadowOffset"), ShadowOffset)) Text->SetDefaultShadowOffset(ShadowOffset);
+		FLinearColor ShadowColor;
+		if (GetColor(Element, TEXT("shadowColor"), ShadowColor)) Text->SetDefaultShadowColorAndOpacity(ShadowColor);
+
+		FLinearColor Color(1.0f, 1.0f, 1.0f, 1.0f);
+		if (GetColor(Element, TEXT("color"), Color))
+		{
+			Text->SetDefaultColorAndOpacity(FSlateColor(Color));
+		}
+
+		FString Align = GetString(Element, TEXT("align"), TEXT("center"));
+		if (Align.Equals(TEXT("left"), ESearchCase::IgnoreCase))
+		{
+			Text->SetJustification(ETextJustify::Left);
+		}
+		else if (Align.Equals(TEXT("right"), ESearchCase::IgnoreCase))
+		{
+			Text->SetJustification(ETextJustify::Right);
+		}
+		else
+		{
+			Text->SetJustification(ETextJustify::Center);
+		}
+
+		return Text;
+	}
 }
 
 bool URuntimeJsonWidget::BuildFromJson(const FString& Json)
@@ -281,6 +334,21 @@ bool URuntimeJsonWidget::BuildFromJson(const FString& Json)
 	}
 	SetIsFocusable(!KeyActions.IsEmpty());
 
+	TouchScrollBox.Reset();
+	TouchScrollRowPrefix.Reset();
+	TouchScrollRowSpacing = 64.0f;
+	TouchScrollRowCount = 0;
+	FString TouchScrollTargetId;
+	const TSharedPtr<FJsonObject>* TouchScrollObject = nullptr;
+	if (Document->TryGetObjectField(TEXT("touchScroll"), TouchScrollObject) &&
+		TouchScrollObject && TouchScrollObject->IsValid())
+	{
+		TouchScrollTargetId = GetString(*TouchScrollObject, TEXT("target"));
+		TouchScrollRowPrefix = GetString(*TouchScrollObject, TEXT("rowPrefix"), TEXT("row_"));
+		TouchScrollRowSpacing = (float)GetNumber(*TouchScrollObject, TEXT("rowSpacing"), 64.0);
+		TouchScrollRowCount = (int32)GetNumber(*TouchScrollObject, TEXT("rowCount"), 0);
+	}
+
 	UWidget* RootWidget = BuildElement(RootElement, WidgetTree);
 	if (RootWidget == nullptr)
 	{
@@ -288,7 +356,195 @@ bool URuntimeJsonWidget::BuildFromJson(const FString& Json)
 	}
 
 	WidgetTree->RootWidget = RootWidget;
+
+	if (!TouchScrollTargetId.IsEmpty())
+	{
+		if (UWidget* Target = ElementsById.FindRef(TouchScrollTargetId).Get())
+		{
+			TouchScrollBox = Cast<UScrollBox>(Target);
+			if (TouchScrollBox.IsValid())
+			{
+				// The row buttons must not capture the touch; this widget
+				// handles drag-to-scroll and tap-to-select instead.
+				TouchScrollBox->SetVisibility(ESlateVisibility::HitTestInvisible);
+			}
+		}
+	}
+
 	return true;
+}
+
+bool URuntimeJsonWidget::IsInTouchScrollArea(const FVector2D& ScreenPosition) const
+{
+	const UScrollBox* ScrollBox = TouchScrollBox.Get();
+	return ScrollBox != nullptr && IsActiveButton(ScrollBox, true) &&
+		ScrollBox->GetCachedGeometry().IsUnderLocation(ScreenPosition);
+}
+
+void URuntimeJsonWidget::BeginTouchScroll(const FVector2D& ScreenPosition)
+{
+	if (!TouchScrollBox.IsValid()) return;
+	TouchScrollBox->SetScrollOffset(FMath::Clamp(TouchScrollBox->GetScrollOffset(), 0.0f,
+		FMath::Max(0.0f, TouchScrollBox->GetScrollOffsetOfEnd())));
+	TouchDragStart = ScreenPosition;
+	TouchDragStartLocal = TouchScrollBox->GetCachedGeometry().AbsoluteToLocal(ScreenPosition);
+	TouchDragStartOffset = TouchScrollBox->GetScrollOffset();
+	bTouchMoved = false;
+}
+
+void URuntimeJsonWidget::UpdateTouchScroll(const FVector2D& ScreenPosition)
+{
+	if (!TouchScrollBox.IsValid()) return;
+	const FVector2D Delta = ScreenPosition - TouchDragStart;
+	// Finger jitter on a tap is routinely 10-20 physical pixels; only a real
+	// drag should suppress the row click.
+	if (Delta.SizeSquared() > 576.0) bTouchMoved = true;
+	const FVector2D Local = TouchScrollBox->GetCachedGeometry().AbsoluteToLocal(ScreenPosition);
+	const float Offset = FMath::Clamp(TouchDragStartOffset - (Local.Y - TouchDragStartLocal.Y), 0.0f,
+		FMath::Max(0.0f, TouchScrollBox->GetScrollOffsetOfEnd()));
+	TouchScrollBox->SetScrollOffset(Offset);
+}
+
+void URuntimeJsonWidget::EndTouchScroll(const FVector2D& ScreenPosition, bool bTap)
+{
+	// A drag that ends outside the list must not select a row at the release
+	// point; only taps released inside the scroll area count.
+	if (bTap && !bTouchMoved && TouchScrollBox.IsValid() && TouchScrollRowCount > 0 &&
+		IsInTouchScrollArea(ScreenPosition))
+	{
+		const FVector2D Local = TouchScrollBox->GetCachedGeometry().AbsoluteToLocal(ScreenPosition);
+		const float Offset = TouchScrollBox->GetScrollOffset();
+		const int32 Row = FMath::FloorToInt(
+			(Local.Y + Offset) / FMath::Max(1.0f, TouchScrollRowSpacing));
+		if (Row >= 0 && Row < TouchScrollRowCount)
+		{
+			const FString RowId = TouchScrollRowPrefix + FString::FromInt(Row);
+			const UWidget* RowWidget = ElementsById.FindRef(RowId).Get();
+			// Fixed-height rows can have gaps. A tap must hit the actual row,
+			// and must not activate disabled/hidden rows in a generic layout.
+			if (RowWidget && IsActiveButton(RowWidget, true) &&
+				RowWidget->GetCachedGeometry().IsUnderLocation(ScreenPosition))
+			{
+				NotifyButtonClicked(RowId);
+			}
+		}
+	}
+
+	bTouchMoved = false;
+}
+
+FReply URuntimeJsonWidget::NativeOnTouchStarted(const FGeometry& InGeometry,
+	const FPointerEvent& InGestureEvent)
+{
+	const FVector2D ScreenPosition = InGestureEvent.GetScreenSpacePosition();
+	if (!bTouchDragging && !bMouseDragging && IsInTouchScrollArea(ScreenPosition))
+	{
+		bTouchDragging = true;
+		TouchPointerIndex = InGestureEvent.GetPointerIndex();
+		BeginTouchScroll(ScreenPosition);
+		if (TSharedPtr<SWidget> CachedWidget = GetCachedWidget())
+		{
+			return FReply::Handled().CaptureMouse(CachedWidget.ToSharedRef());
+		}
+		return FReply::Handled();
+	}
+
+	return Super::NativeOnTouchStarted(InGeometry, InGestureEvent);
+}
+
+FReply URuntimeJsonWidget::NativeOnTouchMoved(const FGeometry& InGeometry,
+	const FPointerEvent& InGestureEvent)
+{
+	if (bTouchDragging && InGestureEvent.GetPointerIndex() == TouchPointerIndex)
+	{
+		UpdateTouchScroll(InGestureEvent.GetScreenSpacePosition());
+		return FReply::Handled();
+	}
+
+	return Super::NativeOnTouchMoved(InGeometry, InGestureEvent);
+}
+
+FReply URuntimeJsonWidget::NativeOnTouchEnded(const FGeometry& InGeometry,
+	const FPointerEvent& InGestureEvent)
+{
+	if (bTouchDragging && InGestureEvent.GetPointerIndex() == TouchPointerIndex)
+	{
+		bTouchDragging = false;
+		TouchPointerIndex = INDEX_NONE;
+		EndTouchScroll(InGestureEvent.GetScreenSpacePosition(), true);
+		return FReply::Handled().ReleaseMouseCapture();
+	}
+
+	return Super::NativeOnTouchEnded(InGeometry, InGestureEvent);
+}
+
+FReply URuntimeJsonWidget::NativeOnMouseButtonDown(const FGeometry& InGeometry,
+	const FPointerEvent& InMouseEvent)
+{
+	const FVector2D ScreenPosition = InMouseEvent.GetScreenSpacePosition();
+	if (!bMouseDragging && !bTouchDragging && InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton &&
+		IsInTouchScrollArea(ScreenPosition))
+	{
+		bMouseDragging = true;
+		BeginTouchScroll(ScreenPosition);
+		if (TSharedPtr<SWidget> CachedWidget = GetCachedWidget())
+		{
+			return FReply::Handled().CaptureMouse(CachedWidget.ToSharedRef());
+		}
+		return FReply::Handled();
+	}
+
+	return Super::NativeOnMouseButtonDown(InGeometry, InMouseEvent);
+}
+
+FReply URuntimeJsonWidget::NativeOnMouseMove(const FGeometry& InGeometry,
+	const FPointerEvent& InMouseEvent)
+{
+	if (bMouseDragging)
+	{
+		UpdateTouchScroll(InMouseEvent.GetScreenSpacePosition());
+		return FReply::Handled();
+	}
+
+	return Super::NativeOnMouseMove(InGeometry, InMouseEvent);
+}
+
+FReply URuntimeJsonWidget::NativeOnMouseButtonUp(const FGeometry& InGeometry,
+	const FPointerEvent& InMouseEvent)
+{
+	if (bMouseDragging && InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
+	{
+		bMouseDragging = false;
+		EndTouchScroll(InMouseEvent.GetScreenSpacePosition(), true);
+		return FReply::Handled().ReleaseMouseCapture();
+	}
+
+	return Super::NativeOnMouseButtonUp(InGeometry, InMouseEvent);
+}
+
+void URuntimeJsonWidget::NativeOnMouseCaptureLost(const FCaptureLostEvent& CaptureLostEvent)
+{
+	bMouseDragging = false;
+	bTouchDragging = false;
+	bTouchMoved = false;
+	TouchPointerIndex = INDEX_NONE;
+	Super::NativeOnMouseCaptureLost(CaptureLostEvent);
+}
+
+FReply URuntimeJsonWidget::NativeOnMouseWheel(const FGeometry& InGeometry,
+	const FPointerEvent& InMouseEvent)
+{
+	if (TouchScrollBox.IsValid() &&
+		IsInTouchScrollArea(InMouseEvent.GetScreenSpacePosition()))
+	{
+		const float Offset = FMath::Clamp(
+			TouchScrollBox->GetScrollOffset() - InMouseEvent.GetWheelDelta() * 48.0f,
+			0.0f, FMath::Max(0.0f, TouchScrollBox->GetScrollOffsetOfEnd()));
+		TouchScrollBox->SetScrollOffset(Offset);
+		return FReply::Handled();
+	}
+
+	return Super::NativeOnMouseWheel(InGeometry, InMouseEvent);
 }
 
 FReply URuntimeJsonWidget::NativeOnPreviewKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent)
@@ -366,6 +622,12 @@ bool URuntimeJsonWidget::SetElementTextValue(const FString& ElementId, const FTe
 	{
 		Element = Button->GetContent();
 	}
+	if (URichTextBlock* RichText = Cast<URichTextBlock>(Element))
+	{
+		RichText->SetText(Text);
+		if (UScrollBox* ScrollBox = Cast<UScrollBox>(RichText->GetParent())) ScrollBox->ScrollToStart();
+		return true;
+	}
 	if (UTextBlock* TextBlock = Cast<UTextBlock>(Element))
 	{
 		TextBlock->SetText(Text);
@@ -380,6 +642,26 @@ bool URuntimeJsonWidget::SetElementProgress(const FString& ElementId, float Perc
 	if (UProgressBar* Bar = Cast<UProgressBar>(ElementsById.FindRef(ElementId).Get()))
 	{
 		Bar->SetPercent(FMath::Clamp(Percent, 0.0f, 1.0f));
+		return true;
+	}
+	return false;
+}
+
+bool URuntimeJsonWidget::ResetScrollBox(const FString& ElementId)
+{
+	if (UScrollBox* ScrollBox = Cast<UScrollBox>(ElementsById.FindRef(ElementId).Get()))
+	{
+		ScrollBox->ScrollToStart();
+		return true;
+	}
+	return false;
+}
+
+bool URuntimeJsonWidget::ScrollScrollBoxBy(const FString& ElementId, float DeltaSlateUnits)
+{
+	if (UScrollBox* ScrollBox = Cast<UScrollBox>(ElementsById.FindRef(ElementId).Get()))
+	{
+		ScrollBox->SetScrollOffset(FMath::Max(0.0f, ScrollBox->GetScrollOffset() + DeltaSlateUnits));
 		return true;
 	}
 	return false;
@@ -599,6 +881,10 @@ UWidget* URuntimeJsonWidget::BuildElement(const TSharedPtr<FJsonObject>& Element
 	{
 		Result = MakeText(Tree, Element, TEXT(""));
 	}
+	else if (Type.Equals(TEXT("richtext"), ESearchCase::IgnoreCase))
+	{
+		Result = MakeRichText(Tree, Element, TEXT(""));
+	}
 	else if (Type.Equals(TEXT("image"), ESearchCase::IgnoreCase))
 	{
 		UImage* Image = Tree->ConstructWidget<UImage>(UImage::StaticClass());
@@ -617,6 +903,15 @@ UWidget* URuntimeJsonWidget::BuildElement(const TSharedPtr<FJsonObject>& Element
 	else if (Type.Equals(TEXT("scrollbox"), ESearchCase::IgnoreCase))
 	{
 		UScrollBox* ScrollBox = Tree->ConstructWidget<UScrollBox>(UScrollBox::StaticClass());
+		bool bShowScrollbar = false;
+		if (Element->TryGetBoolField(TEXT("scrollbar"), bShowScrollbar) && bShowScrollbar)
+		{
+			ScrollBox->SetScrollBarVisibility(ESlateVisibility::Visible);
+			double Thickness = 10.0;
+			Element->TryGetNumberField(TEXT("scrollbarThickness"), Thickness);
+			const float Size = static_cast<float>(Thickness);
+			ScrollBox->SetScrollbarThickness(FVector2D(Size, Size));
+		}
 		const TSharedPtr<FJsonObject>* ChildField = nullptr;
 		if (Element->TryGetObjectField(TEXT("child"), ChildField) && ChildField)
 		{

@@ -17,8 +17,8 @@ public sealed class Pal4ObjectAssets(string dataRoot) : IDisposable
     }
 
     public byte[]? ReadTexture(GobPlacement placement, string name) =>
-        name.Length == 0 ? null : Path.HasExtension(name) ? ReadAsset(placement, name)
-            : ReadAsset(placement, name + ".dds") ?? ReadAsset(placement, name + ".png");
+        name.Length == 0 ? null : ReadAsset(placement, name)
+            ?? ReadAsset(placement, name + ".dds") ?? ReadAsset(placement, name + ".png");
 
     private byte[]? ReadAsset(GobPlacement placement, string name)
     {

@@ -14,31 +14,34 @@ namespace Pal4.Core.UI
         string ElementId, double X, double Y, double Width, double Height,
         IReadOnlyList<Pal4MenuImageRef> Frames);
 
+    /// <summary>One fixed slice of the dark bar mask, ordered left to right.</summary>
+    public sealed record Pal4LoadingMaskSlice(string ElementId, double Left, double Right);
+
     /// <summary>
     /// Builds the original PAL4 loading screen (<c>layouts/loading.xml</c>) as
     /// JSON-UMG: the black <c>heitiao</c> plate, the glowing
     /// <c>loadinglight</c> bar, its transparent <c>loadingblank</c> frame and
-    /// the four-frame <c>juaner</c> mascot. A black mask over the light bar is
-    /// exposed as <c>loading_mask</c> so the frontend can reveal the bar by
-    /// translating it with the conversion/scene progress.
+    /// the four-frame <c>juaner</c> mascot. The original <c>ImgMask</c> dark
+    /// strip is emitted as fixed slices inside the bar; the frontend hides the
+    /// ones the progress has passed, so the mask never spills outside the bar.
     /// </summary>
     public sealed class Pal4LoadingLayout
     {
-        private const string BarMaskId = "loading_mask";
+        private const int MaskSliceCount = 64;
 
         private const double LogicalWidth = 800;
         private const double LogicalHeight = 600;
 
         private Pal4LoadingLayout(string json, IReadOnlyList<Pal4MenuImagePlacement> images,
             Pal4LoadingSequencePlacement? sequence, IReadOnlyDictionary<string, string> atlasPaths,
-            string? maskElementId, double fillWidth, double barLeft, string? fairyElementId,
-            double fairyCenterX)
+            IReadOnlyList<Pal4LoadingMaskSlice> maskSlices, double fillWidth, double barLeft,
+            string? fairyElementId, double fairyCenterX)
         {
             Json = json;
             Images = images;
             Sequence = sequence;
             AtlasPaths = atlasPaths;
-            MaskElementId = maskElementId;
+            MaskSlices = maskSlices;
             FillWidth = fillWidth;
             BarLeft = barLeft;
             FairyElementId = fairyElementId;
@@ -52,8 +55,8 @@ namespace Pal4.Core.UI
         /// <summary>Imageset name to CPK entry path of its atlas PNG.</summary>
         public IReadOnlyDictionary<string, string> AtlasPaths { get; }
 
-        /// <summary>Black bar used to reveal the light strip; null if not found.</summary>
-        public string? MaskElementId { get; }
+        /// <summary>Dark mask slices over the light strip, ordered left to right.</summary>
+        public IReadOnlyList<Pal4LoadingMaskSlice> MaskSlices { get; }
 
         /// <summary>Width of the light strip in screen pixels.</summary>
         public double FillWidth { get; }
@@ -101,9 +104,17 @@ namespace Pal4.Core.UI
                 },
             };
 
-            string? maskElementId = null;
+            var maskSlices = new List<Pal4LoadingMaskSlice>();
             double fillWidth = 0;
             double barLeft = 0;
+
+            // The original ImgMask is a 12x12 dark swatch stretched over the
+            // inset (20,5)-(278,17) area of the 298x24 light bar and slid right
+            // by the game, clipped by its parent. UMG has no clipping here, so
+            // emit the strip as fixed slices and hide them as progress passes.
+            Pal4MenuImagePlacement? dark = images.FirstOrDefault(image =>
+                string.Equals(image.Image, "loadingdark", StringComparison.OrdinalIgnoreCase));
+
             foreach (Pal4MenuImagePlacement image in images)
             {
                 double x = originX + image.X * scale;
@@ -132,6 +143,12 @@ namespace Pal4.Core.UI
                     continue;
                 }
 
+                // Replaced by the fixed mask slices emitted with the light bar.
+                if (string.Equals(image.Image, "loadingdark", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 children.Add(new JsonObject
                 {
                     ["type"] = "image",
@@ -140,21 +157,36 @@ namespace Pal4.Core.UI
                     ["size"] = new JsonArray(width, height),
                 });
 
-                // The light strip is drawn before the transparent frame. A
-                // black mask on top reveals it from the left as progress rises.
+                // The light strip is drawn before the transparent frame. The
+                // dark mask slices reveal it from the left as progress rises.
                 if (string.Equals(image.Image, "loadinglight", StringComparison.OrdinalIgnoreCase))
                 {
-                    maskElementId = BarMaskId;
                     fillWidth = width;
                     barLeft = x;
-                    children.Add(new JsonObject
+                    if (dark == null || dark.Width <= 0 || dark.Height <= 0) continue;
+
+                    double maskX = originX + dark.X * scale;
+                    double maskY = originY + dark.Y * scale;
+                    double maskWidth = dark.Width * scale;
+                    double maskHeight = dark.Height * scale;
+                    for (int slice = 0; slice < MaskSliceCount; slice++)
                     {
-                        ["type"] = "border",
-                        ["id"] = BarMaskId,
-                        ["position"] = new JsonArray(x, y),
-                        ["size"] = new JsonArray(width, height),
-                        ["color"] = new JsonArray(0, 0, 0, 1),
-                    });
+                        double sliceX = maskX + maskWidth * slice / MaskSliceCount;
+                        double sliceWidth = maskWidth / MaskSliceCount;
+                        string id = "loading_mask_" + slice.ToString(CultureInfo.InvariantCulture);
+                        children.Add(new JsonObject
+                        {
+                            ["type"] = "border",
+                            ["id"] = id,
+                            ["position"] = new JsonArray(sliceX, maskY),
+                            ["size"] = new JsonArray(sliceWidth, maskHeight),
+                            // A JsonNode can only have one parent, so every
+                            // slice needs its own colour array.
+                            ["color"] = new JsonArray(
+                                SrgbToLinear(6), SrgbToLinear(8), SrgbToLinear(63), 1),
+                        });
+                        maskSlices.Add(new Pal4LoadingMaskSlice(id, sliceX, sliceX + sliceWidth));
+                    }
                 }
             }
 
@@ -168,6 +200,46 @@ namespace Pal4.Core.UI
                         originX + sequence.X * scale,
                         originY + sequence.Y * scale),
                     ["size"] = new JsonArray(sequence.Width * scale, sequence.Height * scale),
+                });
+            }
+
+            // The original title logo (MainWindow.xml: biaoti30/LOGO) above
+            // the bar. Draw it last so the dark heitiao plate cannot cover it.
+            if (imagesets.TryGetValue("biaoti30", out Imageset? logoSet) &&
+                logoSet.Images.TryGetValue("LOGO", out var logoRect))
+            {
+                const double logoX = 317;
+                const double logoY = 35;
+                const double logoWidth = 165;
+                const double logoHeight = 352;
+                images.Add(new Pal4MenuImagePlacement("loading_logo", "biaoti30", "LOGO",
+                    originX + logoX * scale, originY + logoY * scale,
+                    logoWidth * scale, logoHeight * scale,
+                    logoRect.X, logoRect.Y, logoRect.Width, logoRect.Height));
+                children.Add(new JsonObject
+                {
+                    ["type"] = "image",
+                    ["id"] = "loading_logo",
+                    ["position"] = new JsonArray(originX + logoX * scale, originY + logoY * scale),
+                    ["size"] = new JsonArray(logoWidth * scale, logoHeight * scale),
+                });
+            }
+            else
+            {
+                // Fallback when the title logo slice is missing: traditional
+                // Chinese title in the same area, drawn above the bar plate.
+                children.Add(new JsonObject
+                {
+                    ["type"] = "text",
+                    ["id"] = "loading_logo_text",
+                    ["text"] = "仙劍奇俠傳四",
+                    ["align"] = "center",
+                    ["fontSize"] = Math.Max(18, 44 * scale),
+                    ["position"] = new JsonArray(originX + 240 * scale, originY + 120 * scale),
+                    ["size"] = new JsonArray(320 * scale, 220 * scale),
+                    ["color"] = new JsonArray(0.94, 0.85, 0.66, 1),
+                    ["shadowOffset"] = new JsonArray(2, 2),
+                    ["shadowColor"] = new JsonArray(0f, 0f, 0f, 0.8f),
                 });
             }
 
@@ -186,12 +258,19 @@ namespace Pal4.Core.UI
             // Without a light bar/mask there is no leading edge to track; the
             // screen would otherwise translate the mascot off-screen by its
             // authored centre on every tick.
-            string? fairyElementId = maskElementId == null ? null : firstSequence?.ElementId;
+            string? fairyElementId = maskSlices.Count == 0 ? null : firstSequence?.ElementId;
             double fairyCenterX = firstSequence == null
                 ? 0
                 : originX + (firstSequence.X + firstSequence.Width / 2) * scale;
             return new Pal4LoadingLayout(json.ToJsonString(), images, firstSequence, atlasPaths,
-                maskElementId, fillWidth, barLeft, fairyElementId, fairyCenterX);
+                maskSlices, fillWidth, barLeft, fairyElementId, fairyCenterX);
+        }
+
+        /// <summary>sRGB channel to linear, matching the Slate colour space.</summary>
+        private static double SrgbToLinear(byte channel)
+        {
+            double value = channel / 255.0;
+            return value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
         }
 
         private static void Walk(XElement window, double parentX, double parentY, double parentWidth,

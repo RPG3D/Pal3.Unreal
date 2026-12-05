@@ -262,6 +262,12 @@ Check(Pal4BlockCollision.FindCrossedTrigger([helperVolume],
     new Vector3(0, 25, -1000), new Vector3(0, 25, 1000)) == null,
     "EVF helper volume without a script function is not a trigger");
 
+Pal4RegressionChecks.Run(Check);
+Pal4DecisionChecks.Run(Check);
+Pal4GateDirectionChecks.Run(Check);
+Pal4GpuBillboardChecks.Run(Check);
+Pal4PartyAndPropChecks.Run(Check);
+
 Console.WriteLine(failures == 0
     ? $"all {checks} PAL4 checks passed"
     : $"{failures} of {checks} PAL4 checks FAILED");

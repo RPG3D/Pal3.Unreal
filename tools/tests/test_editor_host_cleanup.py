@@ -42,7 +42,7 @@ class CleanupTests(unittest.TestCase):
                'frontend':File('frontend-restored'),'frontend_original':b'frontend','frontend_hashes':hashes,
                'process':Process(),'native':'native','call':call,
                'time':types.SimpleNamespace(sleep=lambda _:None),'wait':wait,'stream':types.SimpleNamespace(close=lambda:events.append('stream-closed')),
-               'subprocess':subprocess,'os':types.SimpleNamespace(killpg=lambda pid,sig:events.append('signal-'+str(sig))),
+               'subprocess':subprocess,'os':types.SimpleNamespace(name='posix',killpg=lambda pid,sig:events.append('signal-'+str(sig))),
                'signal':types.SimpleNamespace(SIGTERM=15,SIGKILL=9),'result':{'passed':True},'result_path':File('result'),
                'json':__import__('json'),'args':types.SimpleNamespace(game='probe'),'peak':1024,'print':lambda *a,**k:events.append('pass-printed')}
         error=None

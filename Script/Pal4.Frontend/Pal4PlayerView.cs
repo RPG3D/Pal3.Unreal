@@ -34,6 +34,7 @@ internal sealed class Pal4PlayerView : IDisposable
         try
         {
             _mesh = owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
+            _mesh.CastShadow = false; // Character diffuse/tint is evaluated by the unlit PAL4 material.
             Pal4ActorModel model = _assets.Model;
             model.Sample(LoadClip(_idleAnimation), 0);
             for (int i = 0; i < model.Sections.Count; i++)

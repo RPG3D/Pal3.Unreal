@@ -215,7 +215,7 @@ namespace Pal4.Core.Game
             }
         }
 
-        internal static IReadOnlyList<BspDrawSection> BuildDffSections(
+        public static IReadOnlyList<BspDrawSection> BuildDffSections(
             IReadOnlyList<DffClump> clumps, bool discardRootTranslation = false)
         {
             var sections = new Dictionary<BspMaterialBinding, SectionBuilder>();

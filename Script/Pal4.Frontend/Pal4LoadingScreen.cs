@@ -26,6 +26,7 @@ internal sealed class Pal4LoadingScreen : IDisposable
     private int _sequenceFrame;
     private float _sequenceTimer;
     private float _elapsed;
+    private int _maskVisibleSlices = -1;
     private float _targetProgress = -1;
     private float _displayedProgress = -1;
     private bool _hasProgress;
@@ -78,7 +79,7 @@ internal sealed class Pal4LoadingScreen : IDisposable
         catch (Exception error)
         {
             UnrealSharp.Log.UnrealLogger.LogWarning(
-                "Pal4", "[pal4] original loading screen unavailable: " + error.Message);
+                "Pal4", "[pal4] original loading screen unavailable: " + error);
             if (widget is { } created && created.IsValid())
             {
                 URuntimeJsonWidgetLibrary.RemoveJsonWidget(created);
@@ -140,9 +141,39 @@ internal sealed class Pal4LoadingScreen : IDisposable
 
     private void SetMask(float fraction)
     {
-        if (_layout.MaskElementId == null) return;
-        Widget.SetElementRenderTranslation(_layout.MaskElementId,
-            new FVector2D((float)(_layout.FillWidth * Math.Clamp(fraction, 0, 1)), 0));
+        IReadOnlyList<Pal4LoadingMaskSlice> slices = _layout.MaskSlices;
+        if (slices.Count == 0) return;
+
+        // The mask covers the unlit right part of the bar. Slices are ordered
+        // left to right, so the visible ones form a suffix.
+        double leading = _layout.BarLeft + _layout.FillWidth * Math.Clamp(fraction, 0, 1);
+        int visible = 0;
+        for (int i = slices.Count - 1; i >= 0 && slices[i].Right > leading; i--)
+        {
+            visible++;
+        }
+
+        if (visible == _maskVisibleSlices) return;
+        int firstVisible = slices.Count - visible;
+        if (_maskVisibleSlices < 0)
+        {
+            for (int i = 0; i < slices.Count; i++)
+            {
+                Widget.SetElementVisible(slices[i].ElementId, i >= firstVisible);
+            }
+        }
+        else
+        {
+            int previousFirst = slices.Count - _maskVisibleSlices;
+            int from = Math.Min(firstVisible, previousFirst);
+            int to = Math.Max(firstVisible, previousFirst);
+            for (int i = from; i < to; i++)
+            {
+                Widget.SetElementVisible(slices[i].ElementId, i >= firstVisible);
+            }
+        }
+
+        _maskVisibleSlices = visible;
     }
 
     /// <summary>Keeps the juaner mascot's centre on the lit bar's leading edge.</summary>
@@ -156,8 +187,10 @@ internal sealed class Pal4LoadingScreen : IDisposable
 
     private void ApplyImage(Pal4MenuImagePlacement image)
     {
-        // The map slot is emitted as a dark border, not an atlas image.
+        // The map slot is emitted as a dark border, not an atlas image; the
+        // dark bar mask is emitted as fixed slices by Pal4LoadingLayout.
         if (string.Equals(image.Image, "heitiao", StringComparison.OrdinalIgnoreCase)) return;
+        if (string.Equals(image.Image, "loadingdark", StringComparison.OrdinalIgnoreCase)) return;
         if (!TryGetAtlas(image.Set, out UTexture2D? texture) || texture == null) return;
         float u0 = image.AtlasX / (float)texture.SizeX;
         float v0 = image.AtlasY / (float)texture.SizeY;

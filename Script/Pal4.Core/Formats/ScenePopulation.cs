@@ -23,6 +23,8 @@ public sealed record GobPlacement(
     GobKind Kind, bool InitiallyVisible, string ExamineFunction, bool InitiallyResearchable, float InteractionDistance,
     IReadOnlyDictionary<string, object?>? Parameters = null)
 {
+    // Effect entries carry editor reference models; their actual geometry is
+    // declared by the EFT (for example a ClumpObject), not this GOB mesh.
     public bool HasMesh => Kind is not (GobKind.Sound or GobKind.Effect or GobKind.Marker) && Model.Length != 0;
 
     /// <summary>

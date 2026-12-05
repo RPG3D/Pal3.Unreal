@@ -1,26 +1,229 @@
 {
-  "keyActions": { "Tab": "pal4_menu_resume" },
+  "keyActions": {
+    "Tab": "pal4_menu_resume"
+  },
   "styles": {
-    "pal4_menu_backdrop": { "type": "border", "color": [0.004, 0.010, 0.012, 0.64] },
-    "pal4_menu_panel": { "type": "border", "cornerRadius": 8, "color": [0.035, 0.061, 0.065, 1] },
+    "pal4_menu_backdrop": {
+      "type": "border",
+      "color": [
+        0.004,
+        0.01,
+        0.012,
+        0.64
+      ]
+    },
+    "pal4_menu_panel": {
+      "type": "border",
+      "cornerRadius": 8,
+      "color": [
+        0.035,
+        0.061,
+        0.065,
+        1
+      ]
+    },
     "pal4_menu_heading": {
-      "textKey": "pal4.menu.heading", "fontSize": 31, "align": "center", "color": [0.94, 0.85, 0.66, 1]
+      "textKey": "pal4.menu.heading",
+      "fontSize": 40,
+      "align": "center",
+      "color": [
+        0.94,
+        0.85,
+        0.66,
+        1
+      ]
     },
     "pal4_menu_auto": {
-      "textKey": "pal4.menu.auto_on", "fontSize": 25, "color": [0.99, 0.93, 0.79, 1],
-      "normalColor": [0.29, 0.18, 0.071, 1], "hoverColor": [0.43, 0.28, 0.12, 1], "pressedColor": [0.21, 0.13, 0.052, 1]
+      "textKey": "pal4.menu.auto_on",
+      "fontSize": 32,
+      "color": [
+        0.86,
+        0.9,
+        0.84,
+        1
+      ],
+      "normalColor": [
+        0.07,
+        0.13,
+        0.14,
+        1
+      ],
+      "hoverColor": [
+        0.12,
+        0.21,
+        0.21,
+        1
+      ],
+      "pressedColor": [
+        0.052,
+        0.095,
+        0.1,
+        1
+      ]
+    },
+    "pal4_menu_diagnostics": {
+      "fontSize": 32,
+      "color": [
+        0.86,
+        0.9,
+        0.84,
+        1
+      ],
+      "normalColor": [
+        0.07,
+        0.13,
+        0.14,
+        1
+      ],
+      "hoverColor": [
+        0.12,
+        0.21,
+        0.21,
+        1
+      ],
+      "pressedColor": [
+        0.052,
+        0.095,
+        0.1,
+        1
+      ]
+    },
+    "pal4_menu_saves": {
+      "textKey": "menu.saves",
+      "fontSize": 32,
+      "color": [
+        0.86,
+        0.9,
+        0.84,
+        1
+      ],
+      "normalColor": [
+        0.07,
+        0.13,
+        0.14,
+        1
+      ],
+      "hoverColor": [
+        0.12,
+        0.21,
+        0.21,
+        1
+      ],
+      "pressedColor": [
+        0.052,
+        0.095,
+        0.1,
+        1
+      ]
     },
     "pal4_menu_story": {
-      "fontSize": 22, "color": [0.86, 0.90, 0.84, 1],
-      "normalColor": [0.07, 0.13, 0.14, 1], "hoverColor": [0.12, 0.21, 0.21, 1], "pressedColor": [0.052, 0.095, 0.1, 1]
+      "fontSize": 32,
+      "color": [
+        0.86,
+        0.9,
+        0.84,
+        1
+      ],
+      "normalColor": [
+        0.07,
+        0.13,
+        0.14,
+        1
+      ],
+      "hoverColor": [
+        0.12,
+        0.21,
+        0.21,
+        1
+      ],
+      "pressedColor": [
+        0.052,
+        0.095,
+        0.1,
+        1
+      ]
     },
     "pal4_menu_maze": {
-      "fontSize": 22, "color": [0.86, 0.90, 0.84, 1],
-      "normalColor": [0.07, 0.13, 0.14, 1], "hoverColor": [0.12, 0.21, 0.21, 1], "pressedColor": [0.052, 0.095, 0.1, 1]
+      "fontSize": 32,
+      "color": [
+        0.86,
+        0.9,
+        0.84,
+        1
+      ],
+      "normalColor": [
+        0.07,
+        0.13,
+        0.14,
+        1
+      ],
+      "hoverColor": [
+        0.12,
+        0.21,
+        0.21,
+        1
+      ],
+      "pressedColor": [
+        0.052,
+        0.095,
+        0.1,
+        1
+      ]
     },
     "pal4_menu_resume": {
-      "textKey": "common.resume", "fontSize": 22, "color": [0.86, 0.90, 0.84, 1],
-      "normalColor": [0.07, 0.13, 0.14, 1], "hoverColor": [0.12, 0.21, 0.21, 1], "pressedColor": [0.052, 0.095, 0.1, 1]
+      "textKey": "common.resume",
+      "fontSize": 32,
+      "color": [
+        0.86,
+        0.9,
+        0.84,
+        1
+      ],
+      "normalColor": [
+        0.07,
+        0.13,
+        0.14,
+        1
+      ],
+      "hoverColor": [
+        0.12,
+        0.21,
+        0.21,
+        1
+      ],
+      "pressedColor": [
+        0.052,
+        0.095,
+        0.1,
+        1
+      ]
+    },
+    "pal4_menu_mainmenu": {
+      "fontSize": 32,
+      "color": [
+        0.86,
+        0.9,
+        0.84,
+        1
+      ],
+      "normalColor": [
+        0.07,
+        0.13,
+        0.14,
+        1
+      ],
+      "hoverColor": [
+        0.12,
+        0.21,
+        0.21,
+        1
+      ],
+      "pressedColor": [
+        0.052,
+        0.095,
+        0.1,
+        1
+      ]
     }
   }
 }

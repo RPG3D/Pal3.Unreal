@@ -15,6 +15,8 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
     private UProceduralMeshComponent? _mesh;
     private UProceduralMeshComponent? _waterMesh;
     private readonly List<AnimatedWater> _water = new();
+    private readonly List<Action> _uploadSteps = new();
+    private int _uploadCursor;
     private float _waterElapsed;
     private float _waterTick;
 
@@ -23,47 +25,108 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
     /// <summary>Linear scene fog from the block's <c>_fog</c> file.</summary>
     public Pal4FogSettings Fog { get; private set; } = Pal4FogSettings.None;
 
+    /// <summary>Total staged upload items (BSP/background/water sections).</summary>
+    public int UploadTotal => _uploadSteps.Count;
+
+    /// <summary>Number of staged upload items already applied.</summary>
+    public int UploadDone => _uploadCursor;
+
+    public bool UploadComplete => _uploadCursor >= _uploadSteps.Count;
+
+    /// <summary>Uploads a whole block synchronously (title/menu backdrops).</summary>
     public void Upload(Pal4WorldAssets assets, bool withWater = true)
     {
+        BeginUpload(assets, withWater);
+        while (!UploadComplete) StepUpload(int.MaxValue);
+        FinishUpload();
+    }
+
+    /// <summary>
+    /// Prepares a block upload as small steps. The driver applies a few steps
+    /// per frame so a large BSP does not stall one frame behind the loading
+    /// screen.
+    /// </summary>
+    public void BeginUpload(Pal4WorldAssets assets, bool withWater = true)
+    {
+        _uploadSteps.Clear();
+        _uploadCursor = 0;
         _mesh ??= owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
+        _mesh.CastShadow = false; // Original lightmaps are composed by an unlit material.
         Fog = withWater ? assets.ReadFog() : Pal4FogSettings.None;
+        HasSky = false;
+
         IReadOnlyList<BspDrawSection> sections = assets.BuildSections();
         for (int i = 0; i < sections.Count; i++)
         {
+            int index = i;
+            BspDrawSection section = sections[i];
             // BSP material names are unreliable (SHUI* is tree bark, CHUAN is
             // a wooden pier), so only the explicit <block>_water.dff below is
             // treated as water. Animating BSP names turned tree trunks and
             // wooden structures translucent.
-            UploadMaterialSection(assets, sections[i], i);
+            _uploadSteps.Add(() => UploadMaterialSection(assets, section, index));
         }
 
-        UnrealSharp.Log.UnrealLogger.Log("Pal4", $"[pal4] BSP '{assets.Path}' uploaded {sections.Count} sections");
-        int index = sections.Count;
+        int backgroundIndex = sections.Count;
         foreach (Pal4Background background in assets.ReadBackgrounds())
         {
+            HasSky |= background.IsSky;
             foreach (BspDrawSection section in background.Sections)
             {
+                int index = backgroundIndex++;
                 // The sky dome is authored for an inside view; the opaque
                 // material culls its backfaces and leaves black holes. The
                 // translucent material is two-sided and the sky textures are
                 // fully opaque, so it renders the dome without sorting issues.
-                UploadMaterialSection(assets, section, index++, translucent: background.IsSky);
+                bool translucent = background.IsSky;
+                _uploadSteps.Add(() => UploadMaterialSection(assets, section, index, translucent));
             }
-
-            HasSky |= background.IsSky;
-            UnrealSharp.Log.UnrealLogger.Log("Pal4",
-                $"[pal4] background '{background.Path}' uploaded {background.Sections.Count} sections");
         }
 
-        if (withWater) UploadWaterOverlay(assets);
+        if (withWater) PrepareWaterSteps(assets);
+        UnrealSharp.Log.UnrealLogger.Log("Pal4",
+            $"[pal4] BSP '{assets.Path}' staged {sections.Count} sections, " +
+            $"{_uploadSteps.Count - sections.Count} background/water steps");
+    }
+
+    /// <summary>Applies at most <paramref name="maxSteps"/> queued upload items.</summary>
+    public int StepUpload(int maxSteps)
+    {
+        int applied = 0;
+        while (_uploadCursor < _uploadSteps.Count && applied < maxSteps)
+        {
+            // A broken DDS/material must not throw out of the driver tick or
+            // strand the cursor on the same step forever: log it, move on.
+            try
+            {
+                _uploadSteps[_uploadCursor]();
+            }
+            catch (Exception error)
+            {
+                UnrealSharp.Log.UnrealLogger.LogError("Pal4",
+                    $"[pal4] world upload step {_uploadCursor} failed: {error}");
+            }
+
+            _uploadCursor++;
+            applied++;
+        }
+
+        return applied;
+    }
+
+    /// <summary>Releases the staged closures once the block is fully uploaded.</summary>
+    public void FinishUpload()
+    {
+        _uploadSteps.Clear();
+        _uploadCursor = 0;
     }
 
     /// <summary>
-    /// Renders the block's <c>&lt;block&gt;_water.dff</c> as a translucent
-    /// surface and animates it: the UVA dictionary scrolls matching material
-    /// names, water textures without a clip scroll gently on their own.
+    /// Stages the block's <c>&lt;block&gt;_water.dff</c> as translucent
+    /// surfaces: the UVA dictionary scrolls matching material names, water
+    /// textures without a clip scroll gently on their own.
     /// </summary>
-    private void UploadWaterOverlay(Pal4WorldAssets assets)
+    private void PrepareWaterSteps(Pal4WorldAssets assets)
     {
         IReadOnlyList<BspDrawSection>? sections = assets.ReadWaterSections();
         if (sections == null || sections.Count == 0) return;
@@ -78,22 +141,11 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         }
 
         _waterMesh ??= owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
+        _waterMesh.CastShadow = false;
         for (int i = 0; i < sections.Count; i++)
         {
+            int index = i;
             BspDrawSection section = sections[i];
-            UploadSection(_waterMesh, section, i, 0, 0, null, out SectionGeometry geometry);
-            // PAL4's water textures are white; apply the cool tint and softer
-            // opacity here (per-section texture instance) so the waterfall
-            // reads as water instead of a flat white curtain.
-            TextureBinding? diffuse = ReadWaterTexture(assets, section.Material.Diffuse);
-            if (diffuse != null)
-            {
-                UMaterialInterface? material = Pal4SurfaceMaterial.Create(
-                    masked: false, diffuse: diffuse.Texture, lightmap: null, lighting: assets.Lighting,
-                    translucent: true);
-                if (material != null) _waterMesh.SetMaterial(i, material);
-            }
-
             animations.TryGetValue(section.Material.Name, out Pal4UvAnimation? animation);
             bool scroll = animation == null && Pal4WorldAssets.IsWaterTexture(section.Material.Diffuse);
             // Give the sheets real depth: waterfalls wave along their normal,
@@ -102,15 +154,31 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
             float displacement = section.Material.Diffuse.StartsWith("PB", StringComparison.OrdinalIgnoreCase)
                 ? 30f
                 : Pal4WorldAssets.IsWaterTexture(section.Material.Diffuse) ? 10f : 0f;
-            _water.Add(new AnimatedWater(_waterMesh, i, geometry, section, animation,
-                scrollU: scroll ? 0.03f : 0f, scrollV: scroll ? 0.20f : 0f,
-                displacement: displacement));
+            _uploadSteps.Add(() =>
+            {
+                UploadSection(_waterMesh!, section, index, 0, 0, null, out SectionGeometry geometry);
+                // PAL4's water textures are white; apply the cool tint and
+                // softer opacity here (per-section texture instance) so the
+                // waterfall reads as water instead of a flat white curtain.
+                TextureBinding? diffuse = ReadWaterTexture(assets, section.Material.Diffuse);
+                if (diffuse != null)
+                {
+                    UMaterialInterface? material = Pal4SurfaceMaterial.Create(
+                        masked: false, diffuse: diffuse.Texture, lightmap: null,
+                        lighting: assets.Lighting, translucent: true);
+                    if (material != null) _waterMesh.SetMaterial(index, material);
+                }
+
+                _water.Add(new AnimatedWater(_waterMesh, index, geometry, section, animation,
+                    scrollU: scroll ? 0.03f : 0f, scrollV: scroll ? 0.20f : 0f,
+                    displacement: displacement));
+            });
         }
 
-        AddWaterMist(assets, sections);
-
+        _uploadSteps.Add(() => AddWaterMist(assets, sections));
         UnrealSharp.Log.UnrealLogger.Log("Pal4",
-            $"[pal4] water '{assets.WaterOverlayPath}' sections={sections.Count} animations={animations.Count}");
+            $"[pal4] water '{assets.WaterOverlayPath}' staged {sections.Count} sections, " +
+            $"animations={animations.Count}");
     }
 
     /// <summary>
@@ -369,6 +437,8 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
     {
         HasSky = false;
         Fog = Pal4FogSettings.None;
+        _uploadSteps.Clear();
+        _uploadCursor = 0;
         _water.Clear();
         _waterElapsed = 0f;
         _waterTick = 0f;

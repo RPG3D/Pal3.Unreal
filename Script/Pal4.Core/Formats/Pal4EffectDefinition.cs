@@ -1,0 +1,452 @@
+namespace Pal4.Core.Formats
+{
+    using System;
+    using System.Collections.Generic;
+    using System.IO;
+    using System.Numerics;
+
+    public enum Pal4EffectObjectKind
+    {
+        Particle,
+        Billboard,
+        Strip,
+        Cylinder,
+        Clump,
+    }
+
+    /// <summary>
+    /// One renderable object inside a PAL4 <c>.eft</c> particle effect. The
+    /// values come from the <c>Attr_*</c> properties of the object's
+    /// <c>OxnList</c> block. Each object keeps its own transform, colour and
+    /// task track; nested EffectObjects retain their parent transform.
+    /// </summary>
+    public sealed class Pal4EffectObject
+    {
+        public Pal4EffectObjectKind Kind { get; init; }
+        public string Texture { get; init; } = string.Empty;
+        public string Model { get; init; } = string.Empty;
+        public bool HasAlphaAnimation => VertexColor.A < 255 || System.Linq.Enumerable.Any(Tasks,
+            t => t.Kind == "ChangeColorTask" && (t.Color.W < 1 || t.StartColor is { W: < 1 }));
+
+        /// <summary>Offset from the effect origin, in PAL4 units.</summary>
+        public Vector3 Offset { get; init; }
+        public Vector3 Rotation { get; internal set; }
+        public float Scale { get; init; } = 1f;
+
+        /// <summary>Task RotateTask target around Y (degrees), e.g. 柳府 gate 200.</summary>
+        public float SpinDegrees { get; init; }
+        public string Label { get; internal set; } = string.Empty;
+        public string InstancePath { get; internal set; } = string.Empty;
+        internal float CycleSeconds { get; set; }
+        public Vector3 ObjectScale { get; internal set; } = Vector3.One;
+        public Matrix4x4 ParentTransform { get; internal set; } = Matrix4x4.Identity;
+        private IReadOnlyList<Pal4EffectTask> _tasks = Array.Empty<Pal4EffectTask>();
+        internal float TaskEnd { get; private set; }
+        internal bool HasHideTasks { get; private set; }
+        internal bool HasShowTasks { get; private set; }
+        internal IReadOnlyList<Pal4EffectTask> Tasks
+        {
+            get => _tasks;
+            set
+            {
+                _tasks = value;
+                TaskEnd = 0; HasHideTasks = false; HasShowTasks = false;
+                for (int i = 0; i < value.Count; i++)
+                {
+                    var task = value[i];
+                    TaskEnd = Math.Max(TaskEnd, task.Start + Math.Max(0, task.Duration));
+                    HasHideTasks |= task.Kind == "HideobjTask";
+                    HasShowTasks |= task.Kind == "ShowobjTask";
+                }
+            }
+        }
+        public Pal4EffectPose Sample(float time, bool loop) => Pal4EffectAnimation.Sample(this, time, loop);
+
+        // ---- particle emitter ------------------------------------------
+        public int MaxParticles { get; init; } = 20;
+        public float EmitGap { get; init; } = 0.1f;
+        public int EmitCount { get; init; } = 1;
+        public int EmitCountBias { get; init; }
+        public float EmitRadius { get; init; }
+        public bool BoxEmitter { get; init; }
+        public Vector3 EmitBox { get; init; }
+        public bool AlphaBlend { get; init; }
+        public bool AutoAlphaFade { get; init; }
+        public bool UprightBillboard { get; init; }
+        public float Life { get; init; } = 1f;
+        public float LifeBias { get; init; }
+        public Vector3 InitDirection { get; init; } = new(0, 1, 0);
+        public Vector3 InitDirectionBias { get; init; }
+        public float InitVelocity { get; init; } = 1f;
+        public float InitVelocityBias { get; init; }
+        public Vector3 Force { get; init; }
+        public float Gravity { get; init; }
+        public Vector3 GravityPosition { get; init; }
+        public float StartSizeX { get; init; } = 1f;
+        public float StartSizeY { get; init; } = 1f;
+        public float StartSizeBiasX { get; init; }
+        public float StartSizeBiasY { get; init; }
+        public float EndSizeX { get; init; } = 1f;
+        public float EndSizeY { get; init; } = 1f;
+        public float EndSizeBiasX { get; init; }
+        public float EndSizeBiasY { get; init; }
+        public bool SizeGradual { get; init; } = true;
+        public Color32 StartColor { get; init; } = new(255, 255, 255, 255);
+        public Color32 StartColorBias { get; init; }
+        public Color32 EndColor { get; init; } = new(255, 255, 255, 0);
+        public Color32 EndColorBias { get; init; }
+        public bool ColorGradual { get; init; } = true;
+        public float StartRotation { get; init; }
+        public float EndRotation { get; init; }
+        public float RotationBias { get; init; }
+
+        // ---- static geometry -------------------------------------------
+        public float Width { get; init; } = 1f;
+        public float Height { get; init; } = 1f;
+        public float TopRadius { get; init; } = 1f;
+        public float BottomRadius { get; init; } = 1f;
+        public float CylinderHeight { get; init; } = 1f;
+        public int BorderCount { get; init; } = 8;
+        public bool FlipUv { get; init; }
+        public Color32 VertexColor { get; init; } = new(255, 255, 255, 255);
+
+        public Vector4 Tint
+        {
+            get
+            {
+                Color32 color = Kind == Pal4EffectObjectKind.Particle ? StartColor : VertexColor;
+                return new Vector4(color.R / 255f, color.G / 255f, color.B / 255f, color.A / 255f);
+            }
+        }
+
+        public Vector4 ParticleColor(float age)
+        {
+            age = Math.Clamp(age, 0, 1);
+            var start = new Vector4(StartColor.R, StartColor.G, StartColor.B, StartColor.A) / 255f;
+            var end = new Vector4(EndColor.R, EndColor.G, EndColor.B, EndColor.A) / 255f;
+            var color = ColorGradual ? Vector4.Lerp(start, end, age) : start;
+            // Alpha_AutoGradual is an extra envelope, in addition to Start/EndCol.
+            // w_fog_L3 reaches alpha 20 at half life, not 40 (D3D9 vertex evidence).
+            if (AutoAlphaFade) color.W *= 1 - age;
+            return color;
+        }
+    }
+
+    /// <summary>A parsed PAL4 effect script (<c>script/*.eft</c>).</summary>
+    public sealed class Pal4EffectDefinition
+    {
+        private Pal4EffectDefinition(string name, IReadOnlyList<Pal4EffectObject> objects)
+        {
+            Name = name;
+            Objects = objects;
+        }
+
+        public string Name { get; }
+        public IReadOnlyList<Pal4EffectObject> Objects { get; }
+
+        /// <summary>The longest-lived particle emitter, used to time one-shots.</summary>
+        public float Lifetime
+        {
+            get
+            {
+                float lifetime = 2f;
+                foreach (Pal4EffectObject effectObject in Objects)
+                {
+                    if (effectObject.Kind == Pal4EffectObjectKind.Particle)
+                    {
+                        lifetime = MathF.Max(lifetime,
+                            effectObject.Life + effectObject.LifeBias + 1f);
+                    }
+                    foreach (var task in effectObject.Tasks)
+                        lifetime = MathF.Max(lifetime, task.Start + MathF.Max(0, task.Duration));
+                }
+
+                return lifetime;
+            }
+        }
+
+        public static Pal4EffectDefinition? Parse(string name, byte[] data)
+        {
+            if (data.Length == 0) return null;
+            var objects = new List<Pal4EffectObject>();
+            foreach (var root in Pal4EffectNode.Read(data)) ReadEffect(root, Matrix4x4.Identity, objects);
+            return objects.Count == 0 ? null : new Pal4EffectDefinition(name, objects);
+        }
+
+        private static void ReadEffect(Pal4EffectNode effect, Matrix4x4 parent,
+            List<Pal4EffectObject> objects, string parentPath = "")
+        {
+            var tracks = Pal4EffectAnimation.Read(effect);
+            var list = effect.Child("OxnList");
+            if (list == null) return;
+            var references = effect.Child("ObjectList");
+            float cycle = 0;
+            bool infinite = false;
+            foreach (var tasks in tracks.Values)
+                foreach (var task in tasks)
+                {
+                    infinite |= task.Duration < 0;
+                    cycle = MathF.Max(cycle, task.Start + MathF.Max(0, task.Duration));
+                }
+            if (infinite) cycle = 0;
+            // OxnList is a definition pool. Render the ordered ObjectList:
+            // ignore unused definitions, preserve repeated references.
+            int count = references?.Children.Count ?? list.Children.Count;
+            for (int index = 0; index < count; index++)
+            {
+                Pal4EffectNode? node = null;
+                if (references == null) node = list.Children[index];
+                else
+                {
+                    string label = references.Children[index].Text("ObjectId");
+                    foreach (var definition in list.Children)
+                        if (definition.Text("Attr_Label") == label) { node = definition; break; }
+                }
+                if (node == null) continue;
+                string instancePath = parentPath + index + ":" + node.Text("Attr_Label");
+                if (node.Name == "EffectObject")
+                {
+                    Vector3 rotation = node.Vector("Attr_EffectObject_Rotate_") * (MathF.PI / 180f);
+                    var transform = Matrix4x4.CreateScale(node.Vector("Attr_EffectObject_Scale_", 1)) *
+                        Matrix4x4.CreateFromYawPitchRoll(rotation.Y, rotation.X, rotation.Z) *
+                        Matrix4x4.CreateTranslation(node.Vector("Attr_EffectObject_Position_")) * parent;
+                    foreach (var nested in node.Children) ReadEffect(nested, transform, objects, instancePath + "/");
+                    continue;
+                }
+                var values = new Dictionary<string, AttributeValue>(StringComparer.Ordinal);
+                foreach (var pair in node.Values)
+                {
+                    string key = pair.Key.StartsWith("Attr_", StringComparison.Ordinal) ? pair.Key[5..] : pair.Key;
+                    values[key] = pair.Value switch
+                    {
+                        string text => new AttributeValue(text, 0, 0),
+                        int value => new AttributeValue(null, value, value),
+                        float value => new AttributeValue(null, 0, value),
+                        _ => default,
+                    };
+                }
+                string Text(string key) => values.TryGetValue(key, out var v) ? v.Text ?? "" : "";
+                Pal4EffectObject? obj = node.Name switch
+                {
+                    "RtkPrtStdAtomicObject" => BuildParticle(Text("Prt_Texture"), values, default, default, 1, 0),
+                    "BillBordObject" => BuildBillboard(Text("BillBord_Texture"), values, default, default, 1, 0),
+                    "CylinderObject" => BuildCylinder(Text("Cylinder_Texture"), values, default, default, 1, 0),
+                    "StripObject" => BuildStrip(Text("Strip_Texture"), values, default, default, 1, 0, 0),
+                    "ClumpObject" => new Pal4EffectObject {
+                        Kind = Pal4EffectObjectKind.Clump, Model = Text("Clump_FileName"),
+                        Offset = node.Vector("Attr_Clump_Position_"),
+                        VertexColor = Color(values, "Clump_Color_", new Color32(255, 255, 255, 255)),
+                    },
+                    _ => null,
+                };
+                if (obj == null || (obj.Texture.Length == 0 && obj.Model.Length == 0)) continue;
+                obj.Label = node.Text("Attr_Label");
+                obj.InstancePath = instancePath;
+                obj.CycleSeconds = cycle;
+                obj.ParentTransform = parent;
+                string prefix = obj.Kind switch
+                {
+                    Pal4EffectObjectKind.Particle => "Attr_Prt_Atomic_",
+                    Pal4EffectObjectKind.Billboard => "Attr_BillBord_",
+                    Pal4EffectObjectKind.Cylinder => "Attr_Cylinder_",
+                    Pal4EffectObjectKind.Clump => "Attr_Clump_",
+                    _ => "Attr_Strip_",
+                };
+                obj.ObjectScale = obj.Kind == Pal4EffectObjectKind.Billboard
+                    ? new Vector3(node.Number(prefix + "Scale_Width", 1), node.Number(prefix + "Scale_Height", 1), 1)
+                    : node.Vector(prefix + "Scale_", 1);
+                obj.Rotation = node.Vector(prefix + "Rotate_");
+                if (tracks.TryGetValue(index, out var objectTasks)) obj.Tasks = objectTasks;
+                // Preserve every authored layer. Simulation particle limits live
+                // in the renderer, not in the asset parser.
+                objects.Add(obj);
+            }
+        }
+
+        private static Pal4EffectObject BuildParticle(string texture,
+            Dictionary<string, AttributeValue> values, Vector3 effectOffset,
+            Vector3 effectRotation, float effectScale, float spin)
+        {
+            Vector3 offset = effectOffset + new Vector3(
+                Number(values, "Prt_Atomic_Position_x"),
+                Number(values, "Prt_Atomic_Position_y"),
+                Number(values, "Prt_Atomic_Position_z"));
+
+            return new Pal4EffectObject
+            {
+                Kind = Pal4EffectObjectKind.Particle,
+                Texture = texture,
+                Offset = offset,
+                Rotation = effectRotation,
+                Scale = effectScale,
+                SpinDegrees = spin,
+                MaxParticles = Math.Clamp(Int(values, "Prt_MaxPrt", 20), 1, 4096),
+                EmitGap = MathF.Max(0, Number(values, "Prt_EmitGap", 0.1f)),
+                EmitCount = Math.Clamp(Int(values, "Prt_PrtEmit", 1), 1, 100),
+                EmitCountBias = Math.Clamp(Int(values, "Prt_PrtEmit_Bias", 0), 0, 50),
+                EmitRadius = MathF.Max(0f, Number(values, "Prt_Size_x", 0f) * 0.5f),
+                BoxEmitter = TextValue(values, "Prt_EmitterType") == "长方体",
+                // Rtk's emitter dimensions are X/Z/Y; the native weather cloud
+                // has Size_x=Size_y=1000, Size_z=0 and a horizontal 1000-square band.
+                EmitBox = new Vector3(Number(values, "Prt_Size_x"), Number(values, "Prt_Size_z"), Number(values, "Prt_Size_y")),
+                AlphaBlend = Int(values, "Prt_AlphaBlend_off", 0) != 0,
+                AutoAlphaFade = Int(values, "Prt_Alpha_AutoGradual", 0) != 0,
+                Life = MathF.Max(0.1f, Number(values, "Prt_PrtLife", 1f)),
+                LifeBias = MathF.Abs(Number(values, "Prt_PrtLife_Bias", 0f)),
+                InitDirection = new Vector3(
+                    Number(values, "Prt_InitDir_x", 0f),
+                    Number(values, "Prt_InitDir_y", 1f),
+                    Number(values, "Prt_InitDir_z", 0f)),
+                InitDirectionBias = new Vector3(
+                    Number(values, "Prt_InitDir_Bias_x", 0f),
+                    Number(values, "Prt_InitDir_Bias_y", 0f),
+                    Number(values, "Prt_InitDir_Bias_z", 0f)),
+                InitVelocity = Number(values, "Prt_InitVel", 1f),
+                InitVelocityBias = MathF.Abs(Number(values, "Prt_initVel_Bias", 0f)),
+                Force = new Vector3(
+                    Number(values, "Prt_Force_x", 0f),
+                    Number(values, "Prt_Force_y", 0f),
+                    Number(values, "Prt_Force_z", 0f)),
+                Gravity = Number(values, "Prt_Gravitate", 0f),
+                GravityPosition = new Vector3(
+                    Number(values, "Prt_Gravitate_Pos_x", 0f),
+                    Number(values, "Prt_Gravitate_Pos_y", 0f),
+                    Number(values, "Prt_Gravitate_Pos_z", 0f)),
+                StartSizeX = Number(values, "Prt_StartSize_x", 1f),
+                StartSizeY = Number(values, "Prt_StartSize_y", 1f),
+                StartSizeBiasX = MathF.Abs(Number(values, "Prt_StartSizeBias_x", 0f)),
+                StartSizeBiasY = MathF.Abs(Number(values, "Prt_StartSizeBias_y", 0f)),
+                EndSizeX = Number(values, "Prt_EndSize_x", 1f),
+                EndSizeY = Number(values, "Prt_EndSize_y", 1f),
+                EndSizeBiasX = MathF.Abs(Number(values, "Prt_EndSizeBias_x", 0f)),
+                EndSizeBiasY = MathF.Abs(Number(values, "Prt_EndSizeBias_y", 0f)),
+                SizeGradual = Int(values, "Prt_SizeGradual", 1) != 0,
+                StartColor = Color(values, "Prt_StartCol_", new Color32(255, 255, 255, 255)),
+                StartColorBias = Color(values, "Prt_StartColBias_", default),
+                EndColor = Color(values, "Prt_EndCol_", new Color32(255, 255, 255, 0)),
+                EndColorBias = Color(values, "Prt_EndColBias_", default),
+                ColorGradual = Int(values, "Prt_ColorGradual", 1) != 0,
+                StartRotation = Number(values, "Prt_Start2DRotate", 0f),
+                EndRotation = Number(values, "Prt_End2DRotate", 0f),
+                RotationBias = MathF.Abs(Number(values, "Prt_Start2DRotateBias", 0f)),
+            };
+        }
+
+        private static Pal4EffectObject BuildBillboard(string texture,
+            Dictionary<string, AttributeValue> values, Vector3 effectOffset,
+            Vector3 effectRotation, float effectScale, float spin)
+        {
+            Vector3 offset = effectOffset + new Vector3(
+                Number(values, "BillBord_Position_x"),
+                Number(values, "BillBord_Position_y"),
+                Number(values, "BillBord_Position_z"));
+            return new Pal4EffectObject
+            {
+                Kind = Pal4EffectObjectKind.Billboard,
+                Texture = texture,
+                Offset = offset,
+                Rotation = effectRotation,
+                Scale = effectScale,
+                SpinDegrees = spin,
+                Width = MathF.Max(1f, Number(values, "BillBord_Width", 1f)),
+                Height = MathF.Max(1f, Number(values, "BillBord_Height", 1f)),
+                UprightBillboard = Int(values, "BillBord_AxisBillbord", 0) != 0,
+                VertexColor = Color(values, "BillBord_Color_", new Color32(255, 255, 255, 255)),
+            };
+        }
+
+        private static Pal4EffectObject BuildCylinder(string texture,
+            Dictionary<string, AttributeValue> values, Vector3 effectOffset,
+            Vector3 effectRotation, float effectScale, float spin)
+        {
+            Vector3 offset = effectOffset + new Vector3(
+                Number(values, "Cylinder_Position_x"),
+                Number(values, "Cylinder_Position_y"),
+                Number(values, "Cylinder_Position_z"));
+            float scale = effectScale;
+
+            return new Pal4EffectObject
+            {
+                Kind = Pal4EffectObjectKind.Cylinder,
+                Texture = texture,
+                Offset = offset,
+                Rotation = effectRotation,
+                Scale = scale,
+                TopRadius = MathF.Max(0.1f, Number(values, "Cylinder_Top_Raidus", 1f)),
+                BottomRadius = MathF.Max(0.1f, Number(values, "Cylinder_Bottom_Raidus", 1f)),
+                CylinderHeight = MathF.Max(0.1f, Number(values, "Cylinder_Height", 1f)),
+                BorderCount = Math.Clamp(Int(values, "Cylinder_BorderNumb", 8), 3, 32),
+                FlipUv = Int(values, "Cylinder_FlipUV", 0) != 0,
+                VertexColor = Color(values, "Cylinder_Vertex_Col_",
+                    new Color32(255, 255, 255, 255)),
+            };
+        }
+
+        private static Pal4EffectObject BuildStrip(string texture,
+            Dictionary<string, AttributeValue> values, Vector3 effectOffset,
+            Vector3 effectRotation, float effectScale, float spin, int index)
+        {
+            Vector3 offset = effectOffset + new Vector3(
+                Number(values, "Strip_Position_x"),
+                Number(values, "Strip_Position_y"),
+                Number(values, "Strip_Position_z"));
+            float width = Number(values, "Strip_Wdith", 1f);
+            float height = Number(values, "Strip_Height", 1f);
+            if (index > 0)
+            {
+                // Additional strip textures in one object are usually
+                // layered beams; nudge them sideways so all stay visible.
+                offset.X += (index & 1) == 0 ? 4f : -4f;
+            }
+
+            return new Pal4EffectObject
+            {
+                Kind = Pal4EffectObjectKind.Strip,
+                Texture = texture,
+                Offset = offset,
+                Rotation = effectRotation,
+                Scale = effectScale,
+                SpinDegrees = spin,
+                Width = MathF.Max(1f, width),
+                Height = MathF.Max(1f, height),
+                VertexColor = Color(values, "Strip_Vertex_Col_",
+                    new Color32(255, 255, 255, 255)),
+            };
+        }
+
+        private static string TextValue(Dictionary<string, AttributeValue> values, string key) =>
+            values.TryGetValue(key, out var value) ? value.Text ?? string.Empty : string.Empty;
+
+        private static float Number(Dictionary<string, AttributeValue> values, string key,
+            float fallback = 0f)
+        {
+            return values.TryGetValue(key, out AttributeValue value) ? value.Number : fallback;
+        }
+
+        private static int Int(Dictionary<string, AttributeValue> values, string key,
+            int fallback = 0)
+        {
+            return values.TryGetValue(key, out AttributeValue value) ? value.Integer : fallback;
+        }
+
+        private static Color32 Color(Dictionary<string, AttributeValue> values, string prefix,
+            Color32 fallback)
+        {
+            int r = Int(values, prefix + "Red", -1);
+            int g = Int(values, prefix + "Green", -1);
+            int b = Int(values, prefix + "Blue", -1);
+            int a = Int(values, prefix + "Alpha", -1);
+            if (r < 0 && g < 0 && b < 0 && a < 0) return fallback;
+            return new Color32(
+                (byte)Math.Clamp(r < 0 ? fallback.R : r, 0, 255),
+                (byte)Math.Clamp(g < 0 ? fallback.G : g, 0, 255),
+                (byte)Math.Clamp(b < 0 ? fallback.B : b, 0, 255),
+                (byte)Math.Clamp(a < 0 ? fallback.A : a, 0, 255));
+        }
+
+        private readonly record struct AttributeValue(string? Text, int Integer, float Number);
+
+    }
+
+    public readonly record struct Color32(byte R, byte G, byte B, byte A);
+}

@@ -1,0 +1,1165 @@
+using System.Numerics;
+using Pal4.Core.Formats;
+using Pal4.Core.Game;
+using UnrealSharp;
+using UnrealSharp.Core;
+using UnrealSharp.CoreUObject;
+using UnrealSharp.Engine;
+using UnrealSharp.ProceduralMeshComponent;
+using UnrealSharp.SharpDemo;
+
+namespace ManagedSharpDemo;
+
+/// <summary>
+/// Plays PAL4 <c>Effect.cpk</c> effects: the GOB-placed ambient effects
+/// (石沉溪洞的漂浮光点, 柳府的花瓣/光点) and the scripted
+/// <c>giEffectPlay*</c> effects (柳府夜晚门口的传送圈).
+///
+/// Typed EFT objects retain independent transforms, task tracks and colours.
+/// Particle simulation and procedural meshes stay in managed code.
+/// </summary>
+internal sealed class Pal4EffectView : IDisposable
+{
+    private const float AmbientRange = 2600f;
+    private const float AmbientRangeSquared = AmbientRange * AmbientRange;
+    private const int MaxAmbientInstances = 64;
+    private const int MaxParticlesPerEmitter = 40;
+    private static readonly int[] QuadTriangles = [0, 1, 2, 0, 2, 3];
+    private static readonly FVector2D[] QuadUv = [new(0, 0), new(1, 0), new(1, 1), new(0, 1)];
+
+
+    private sealed class Placement
+    {
+        public required string Name;
+        public required string GobName;
+        public bool InitiallyVisible;
+        public Vector3 Position;
+        public Vector3 Rotation;
+        public float Scale = 1f;
+        public int Times = 1;
+        public bool Spawned;
+    }
+
+    private sealed class Particle
+    {
+        public Vector3 Position;
+        public Vector3 Velocity;
+        public float Age;
+        public float Life;
+        public float StartX;
+        public float StartY;
+        public float EndX;
+        public float EndY;
+        public float Rotation;
+        public float RotationSpeed;
+    }
+
+    private sealed class Renderable
+    {
+        public required Pal4EffectObject Definition;
+        public int Section;
+        public List<Particle>? Particles;
+        public float EmitTimer;
+        public Pal4EffectPose Pose;
+        public Pal4EffectPose? LastPose;
+        public Matrix4x4 Transform;
+        public float LastYaw = float.NaN;
+        public float LastPitch = float.NaN;
+        public BspDrawSection? Clump;
+        public required DrawBatch Batch;
+        public FVector[]? Vertices;
+        public int[]? Triangles;
+        public FVector2D[]? Uv;
+        public FLinearColor[]? Colors;
+        public int ParticleCapacity;
+        public int LastParticleCount;
+        public FVector[]? ParticleVertices;
+        public FVector2D[]? ParticleUv;
+        public FLinearColor[]? ParticleColors;
+        public int[]? ParticleTriangles;
+        public Pal4GpuBillboard? GpuBillboard;
+        public UMaterialInstanceDynamic? GpuMaterial;
+        public bool GpuUploaded;
+    }
+
+    // Additive layers are order-independent. Only combine within one effect
+    // component, preserving its transform, lifetime, culling and sort boundary.
+    // Standard-alpha particles and clumps keep their own sections.
+    private sealed class DrawBatch
+    {
+        public int Section;
+        public readonly List<Renderable> Members = new();
+        public bool Dirty;
+        public bool? Visible;
+        public int UploadedVertices = -1;
+        public int UploadedIndices = -1;
+        public FVector[]? Vertices;
+        public int[]? Triangles;
+        public FVector2D[]? Uv;
+        public FLinearColor[]? Colors;
+    }
+
+    private sealed class Instance
+    {
+        public required string Name;
+        public string? Anchor;
+        public Placement? Placement;
+        public Vector3 Origin;
+        public Vector3 Rotation;
+        public float Scale = 1f;
+        public bool Loop;
+        public bool Weather;
+        public float Age;
+        public float Duration;
+        public UProceduralMeshComponent? Mesh;
+        public FVector OriginWorld;
+        public readonly List<Renderable> Renderables = new();
+        public readonly List<DrawBatch> Batches = new();
+        public readonly Dictionary<UMaterialInterface, DrawBatch> AdditiveBatches = new();
+        public int GpuBillboards;
+    }
+
+    private readonly AActor _owner;
+    private readonly FVector _ownerLocation;
+    private readonly Pal4EffectLibrary _library;
+    private readonly List<Placement> _placements = new();
+    private readonly List<Instance> _instances = new();
+    private readonly Dictionary<string, UTexture2D?> _textures =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<UTexture2D> _ownedTextures = new();
+    private enum Blend { Additive, Masked, Alpha }
+    private readonly Dictionary<(string Texture, Blend Blend), UMaterialInterface?>
+        _materials = new();
+    private UMaterialInterface? _gpuMaterialParent;
+    private bool _gpuBillboardsEnabled = true;
+    private bool _advancedThisFrame;
+    private bool _clockPaused;
+    private bool _clockHitch;
+    private long _gpuSkippedBuilds;
+    private readonly Random _random = new(20261204);
+    private float _refreshTimer;
+    private long _meshCreates;
+    private long _meshUpdates;
+    private long _visibilityChanges;
+    private long _verticesUploaded;
+    private FVector _cameraRight = new(0, 1, 0);
+    private FVector _cameraUp = new(0, 0, 1);
+    private float _cameraYaw;
+    private float _cameraPitch;
+
+    public Pal4EffectView(string dataRoot, AActor owner)
+    {
+        _owner = owner;
+        _ownerLocation = owner.ActorLocation;
+        _library = new Pal4EffectLibrary(dataRoot);
+    }
+
+    public int ActiveCount => _instances.Count;
+    public int PlacementCount => _placements.Count;
+    public string UploadSummary => $"creates={_meshCreates} updates={_meshUpdates} " +
+        $"visibility={_visibilityChanges} vertices={_verticesUploaded} " +
+        $"sections={_instances.Sum(i => i.Batches.Count)}";
+
+    public string GpuSummary => $"enabled={_gpuBillboardsEnabled} billboards={_instances.Sum(i=>i.GpuBillboards)} " +
+        $"skippedBuilds={_gpuSkippedBuilds} paused={_clockPaused}";
+
+    public void BeginFrame(float deltaTime)
+    {
+        _advancedThisFrame=false;
+        _clockHitch=deltaTime>.05f;
+    }
+
+    public void EndFrame()
+    {
+        if (!_advancedThisFrame && !_clockPaused) SetShaderClocks(paused:true);
+    }
+
+    public void SetGpuBillboards(bool enabled)
+    {
+        if (_gpuBillboardsEnabled==enabled) return;
+        _gpuBillboardsEnabled=enabled;
+        foreach(var instance in _instances)
+        {
+            if (instance.GpuBillboards==0) continue;
+            foreach(var renderable in instance.Renderables)
+                if (renderable.GpuBillboard!=null)
+                {
+                    renderable.GpuMaterial!.SetScalarParameterValue(new FName("GpuMode"),enabled?1:0);
+                    renderable.GpuUploaded=false;
+                    renderable.LastPose=null;
+                    // CPU builders update their arrays in place. They must not
+                    // mutate the cached GPU bounds or neutral vertex colours.
+                    if (!enabled) { renderable.Vertices=null; renderable.Colors=null; }
+                }
+            UpdateInstance(instance,0f);
+        }
+        SetShaderClocks(_clockPaused);
+    }
+
+    private void SetShaderClocks(bool paused)
+    {
+        // Only pause/resume, a capped frame or an explicit diagnostic switch
+        // writes clock data. Regular fixed animation makes no material calls.
+        double now=UGameplayStatics.TimeSeconds;
+        foreach(var instance in _instances)
+            if (instance.GpuBillboards>0)
+                foreach (var renderable in instance.Renderables)
+                    renderable.GpuMaterial?.SetVectorParameterValue(new FName("Clock"),
+                        new FLinearColor((float)(now-instance.Age),instance.Age,paused?1:0,instance.Loop?1:0));
+        _clockPaused=paused;
+    }
+
+    private static void SetShaderOrigin(Instance instance)
+    {
+        var origin = new FLinearColor((float)instance.OriginWorld.X, (float)instance.OriginWorld.Y,
+            (float)instance.OriginWorld.Z, instance.Scale);
+        foreach (var renderable in instance.Renderables)
+            renderable.GpuMaterial?.SetVectorParameterValue(new FName("Origin"), origin);
+    }
+
+    public string Describe(string? name = null)
+    {
+        var text = new System.Text.StringBuilder();
+        foreach (Instance instance in _instances)
+        {
+            if (!string.IsNullOrWhiteSpace(name) && !instance.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) continue;
+            if (text.Length > 0) text.Append("; ");
+            text.Append($"{instance.Name}@({instance.Origin.X:0},{instance.Origin.Y:0}," +
+                        $"{instance.Origin.Z:0}) loop={instance.Loop} scale={instance.Scale:0.##}");
+            foreach (Renderable renderable in instance.Renderables)
+            {
+                int vertices = 0;
+                long fingerprint = 0;
+                if (instance.Mesh is { } mesh)
+                {
+                    fingerprint = UPal3DebugOverlay.FingerprintMeshSection(mesh,
+                        renderable.Section, out vertices);
+                }
+
+                text.Append($" {renderable.Definition.Kind}:{renderable.Definition.Texture}" +
+                            $":p={renderable.Particles?.Count ?? -1}:v={vertices}" +
+                            $":f={fingerprint:x}");
+            }
+        }
+
+        return text.Length > 0 ? text.ToString() : "none";
+    }
+
+    public object Snapshot() => new
+    {
+        active = _instances.Count, placements = _placements.Count,
+        uploads = new { creates = _meshCreates, updates = _meshUpdates,
+            visibilityChanges = _visibilityChanges, vertices = _verticesUploaded },
+        instances = _instances.Select(i => new
+        {
+            name = i.Name, anchor = i.Anchor, age = i.Age, loop = i.Loop, weather = i.Weather,
+            gob = i.Placement?.GobName,
+            rotation = new[] { i.Rotation.X, i.Rotation.Y, i.Rotation.Z },
+            position = new[] { i.Origin.X, i.Origin.Y, i.Origin.Z },
+            objects = i.Renderables.Select(r =>
+            {
+                var pose=_gpuBillboardsEnabled && r.GpuBillboard!=null?r.Definition.Sample(i.Age,i.Loop):r.Pose;
+                var transform=_gpuBillboardsEnabled && r.GpuBillboard!=null
+                    ? Pal4EffectTransforms.Object(r.Definition,pose,i.Rotation,i.Scale):r.Transform;
+                return new {
+                label = r.Definition.Label, instancePath = r.Definition.InstancePath,
+                kind = r.Definition.Kind.ToString(),
+                section = r.Section,
+                model = r.Definition.Model, texture = r.Clump?.Material.Diffuse ?? r.Definition.Texture,
+                gpu = r.GpuBillboard!=null && _gpuBillboardsEnabled,
+                visible = pose.Visible, particles = r.Particles?.Count ?? 0,
+                rotation = new[] { pose.Rotation.X, pose.Rotation.Y, pose.Rotation.Z },
+                normal = Direction(Vector3.TransformNormal(Vector3.UnitZ, transform)),
+                color = new[] { pose.Color.X, pose.Color.Y, pose.Color.Z, pose.Color.W },
+                };
+            }).ToArray(),
+        }).ToArray(),
+    };
+
+    private static float[] Direction(Vector3 direction)
+    {
+        if (direction.LengthSquared() > 1e-10f) direction = Vector3.Normalize(direction);
+        return [direction.X, direction.Y, direction.Z];
+    }
+
+    /// <summary>Rebuilds the ambient placement list for a new block.</summary>
+    public void BeginScene(Pal4GameSession game)
+    {
+        RefreshCameraBasis();
+        Clear();
+        _placements.Clear();
+        if (!_library.Available) return;
+
+        foreach (GobPlacement gob in game.Population.Objects)
+        {
+            if (gob.Kind != GobKind.Effect ||
+                gob.Parameters == null)
+            {
+                continue;
+            }
+
+            if (!gob.Parameters.TryGetValue("PAL4_GameObject-effect-name",
+                    out object? value) || value is not string rawName)
+            {
+                continue;
+            }
+
+            string name = rawName.Trim();
+            if (name.Length == 0) continue;
+            _placements.Add(new Placement
+            {
+                Name = name,
+                GobName = gob.Name,
+                InitiallyVisible = gob.InitiallyVisible,
+                Position = gob.Position,
+                Rotation = gob.Rotation,
+                Scale = gob.Scale > 0 ? gob.Scale : 1f,
+                Times = ParameterInt(gob, "PAL4_GameObject-effect-times", 1),
+            });
+        }
+
+        if (_placements.Count > 0)
+        {
+            UnrealSharp.Log.UnrealLogger.Log("Pal4",
+                $"[pal4] effect placements {game.Scene}/{game.Block}: {_placements.Count}");
+        }
+
+        RefreshAmbient(game);
+    }
+
+    /// <summary>Plays a script-requested effect (door circles, cutscene bursts).</summary>
+    public void Play(Pal4EffectPlay request)
+    {
+        if (!_library.Available) return;
+        if (request.Anchor != null) Stop(request.Anchor);
+        Pal4EffectDefinition? definition = _library.GetDefinition(request.Name);
+        if (definition == null) return;
+        float duration = MathF.Max(0.1f, definition.Lifetime);
+        CreateInstance(request.Name, request.Position, request.Rotation ?? new Vector3(0, request.Yaw, 0), 1f,
+            loop: request.Loop, duration, request.Anchor, placement: null);
+    }
+
+    /// <summary>Stops the instance attached to an anchor (OBJ/NPC/player).</summary>
+    public void Stop(string anchor)
+    {
+        for (int i = _instances.Count - 1; i >= 0; i--)
+        {
+            if (!string.Equals(_instances[i].Anchor, anchor, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            DestroyInstance(_instances[i]);
+            _instances.RemoveAt(i);
+        }
+    }
+
+    public void Tick(Pal4GameSession game, float deltaTime, Pal4TickProfile? profile = null)
+    {
+        _advancedThisFrame=true;
+        UpdateWeather(game);
+        if (_instances.Count == 0 && _placements.Count == 0) return;
+        RefreshCameraBasis();
+        _refreshTimer -= deltaTime;
+        if (_refreshTimer <= 0f)
+        {
+            _refreshTimer = 0.5f;
+            RefreshAmbient(game);
+        }
+
+        for (int i = _instances.Count - 1; i >= 0; i--)
+        {
+            Instance instance = _instances[i];
+            instance.Age += deltaTime;
+            if (!instance.Loop && instance.Age >= instance.Duration)
+            {
+                DestroyInstance(instance);
+                _instances.RemoveAt(i);
+                continue;
+            }
+
+            UpdateAttachment(instance, game);
+            UpdateInstance(instance, deltaTime, profile);
+        }
+        if (_clockPaused || _clockHitch) SetShaderClocks(paused:false);
+    }
+
+    private void UpdateAttachment(Instance instance, Pal4GameSession game)
+    {
+        Vector3 position;
+        float angle;
+        if (instance.Weather)
+        {
+            // The captured band is centred on the leader horizontally, above
+            // the actor's centre. The EFT adds its own 64-unit height offset.
+            position = game.PlayerPosition + new Vector3(0, 70, 0);
+            angle = 0;
+            Vector3 movement = position - instance.Origin;
+            if (movement != Vector3.Zero)
+                foreach (var renderable in instance.Renderables)
+                    if (renderable.Particles is { } particles)
+                        foreach (var particle in particles) particle.Position -= movement;
+        }
+        else if (instance.Anchor == "attach:player")
+        {
+            position = game.PlayerPosition;
+            angle = game.PlayerAngle;
+        }
+        else if (instance.Anchor?.StartsWith("attach:npc:", StringComparison.Ordinal) == true &&
+            game.TryGetNpcPose(instance.Anchor[11..], out Pal4CharacterPose npc))
+        {
+            position = npc.Position;
+            angle = npc.Angle;
+        }
+        else return;
+        bool moved = instance.Origin != position;
+        Vector3 rotation = new(0, angle, 0);
+        if (!moved && instance.Rotation == rotation) return;
+        instance.Origin = position;
+        instance.Rotation = rotation;
+        if (moved)
+        {
+            instance.OriginWorld = Pal4WorldView.ToUnreal(position.X, position.Y, position.Z);
+            instance.Mesh?.SetWorldLocation(instance.OriginWorld, false, out _, true);
+            if (instance.GpuBillboards > 0) SetShaderOrigin(instance);
+        }
+    }
+
+    private void UpdateWeather(Pal4GameSession game)
+    {
+        string? name = Pal4SceneAtmosphere.WeatherEffect(game.Scene, game.IsNight);
+        var current = _instances.Find(i => i.Weather);
+        if (current != null && current.Name == name) return;
+        if (current != null) { DestroyInstance(current); _instances.Remove(current); }
+        if (name != null)
+            CreateInstance(name, game.PlayerPosition + new Vector3(0, 70, 0), Vector3.Zero, 1,
+                loop: true, duration: 0, anchor: null, placement: null, weather: true);
+    }
+
+    private void RefreshAmbient(Pal4GameSession game)
+    {
+        if (_placements.Count == 0 || _library == null) return;
+        Vector3 player = game.PlayerPosition;
+        int ambientCount = 0;
+        foreach (Instance instance in _instances)
+        {
+            if (instance.Placement != null) ambientCount++;
+        }
+
+        foreach (Placement placement in _placements)
+        {
+            bool visible = game.TryGetObjectVisible(placement.GobName, out bool value)
+                ? value : placement.InitiallyVisible;
+            if (!visible)
+            {
+                RemovePlacementInstance(placement);
+                placement.Spawned = false;
+                continue;
+            }
+            float dx = placement.Position.X - player.X;
+            float dz = placement.Position.Z - player.Z;
+            float distanceSquared = dx * dx + dz * dz;
+
+            if (placement.Times >= 0)
+            {
+                // One-shot GOB effects (portals, bursts) play when the player
+                // comes close, matching the original proximity trigger.
+                if (placement.Spawned || distanceSquared > 1200f * 1200f) continue;
+                Pal4EffectDefinition? definition = _library.GetDefinition(placement.Name);
+                if (definition == null) continue;
+                float duration = MathF.Max(4f, definition.Lifetime *
+                    Math.Max(1, placement.Times));
+                if (CreateInstance(placement.Name, placement.Position, placement.Rotation,
+                        placement.Scale, loop: false, duration, anchor: null,
+                        placement: placement) != null)
+                {
+                    placement.Spawned = true;
+                }
+
+                continue;
+            }
+
+            if (FindPlacementInstance(placement) != null)
+            {
+                // Drop an ambient instance once the player is far away.
+                if (distanceSquared > AmbientRangeSquared * 1.7f)
+                {
+                    RemovePlacementInstance(placement);
+                    ambientCount--;
+                }
+                continue;
+            }
+
+            if (distanceSquared > AmbientRangeSquared) continue;
+            if (ambientCount >= MaxAmbientInstances) break;
+            if (CreateInstance(placement.Name, placement.Position, placement.Rotation,
+                    placement.Scale, loop: true, duration: float.MaxValue, anchor: null,
+                    placement) != null)
+            {
+                ambientCount++;
+            }
+        }
+    }
+
+    private Instance? FindPlacementInstance(Placement placement)
+    {
+        foreach (Instance instance in _instances)
+        {
+            if (ReferenceEquals(instance.Placement, placement)) return instance;
+        }
+
+        return null;
+    }
+
+    private void RemovePlacementInstance(Placement placement)
+    {
+        for (int i = _instances.Count - 1; i >= 0; i--)
+        {
+            if (!ReferenceEquals(_instances[i].Placement, placement)) continue;
+            DestroyInstance(_instances[i]);
+            _instances.RemoveAt(i);
+            return;
+        }
+    }
+
+    private Instance? CreateInstance(string name, Vector3 origin, Vector3 rotation, float scale,
+        bool loop, float duration, string? anchor, Placement? placement, bool weather = false)
+    {
+        Pal4EffectDefinition? definition = _library.GetDefinition(name);
+        if (definition == null) return null;
+
+        FVector originWorld = Pal4WorldView.ToUnreal(origin.X, origin.Y, origin.Z);
+        UProceduralMeshComponent mesh = _owner.AddComponentByClass<UProceduralMeshComponent>(
+            false, new FTransform(new FRotator(0, 0, 0), originWorld - _ownerLocation));
+        // These materials are unlit; shadow-map submissions add no lighting to them.
+        mesh.CastShadow = false;
+        var instance = new Instance
+        {
+            Name = name,
+            Anchor = anchor,
+            Placement = placement,
+            Origin = origin,
+            Rotation = rotation,
+            Scale = scale,
+            Loop = loop,
+            Weather = weather,
+            Duration = duration,
+            Mesh = mesh,
+            OriginWorld = originWorld,
+        };
+
+        int section = 0;
+        foreach (Pal4EffectObject effectObject in definition.Objects)
+        {
+            if (effectObject.Kind == Pal4EffectObjectKind.Clump)
+            {
+                if (_library.GetClump(effectObject.Model) is { } parts)
+                    foreach (BspDrawSection part in parts)
+                        AddRenderable(instance, effectObject, part,
+                            Pal4EffectLibrary.ClumpTexture(effectObject.Model, part.Material.Diffuse), ref section);
+            }
+            else AddRenderable(instance, effectObject, null, effectObject.Texture, ref section,
+                allowGpu: loop && placement!=null && definition.Objects.Count(o=>o.Texture==effectObject.Texture)==1);
+        }
+
+        if (instance.Renderables.Count == 0)
+        {
+            mesh.DestroyComponent(_owner);
+            return null;
+        }
+
+        if (loop)
+        {
+            // Fill the loop before the first visible frame; otherwise the
+            // cave would be empty for the first few seconds after entry.
+            for (int step = 0; step < 40; step++)
+            {
+                AdvanceInstance(instance, 0.05f, rebuild: false);
+            }
+        }
+
+        if(instance.GpuBillboards>0)
+        {
+            SetShaderOrigin(instance);
+            foreach (var renderable in instance.Renderables)
+                if (renderable.GpuMaterial is { } material)
+                {
+                    // Include the loop warm-up in the initial shader clock.
+                    material.SetVectorParameterValue(new FName("Clock"),new FLinearColor(
+                        (float)(UGameplayStatics.TimeSeconds-instance.Age),instance.Age,_clockPaused?1:0,loop?1:0));
+                    material.SetScalarParameterValue(new FName("GpuMode"),_gpuBillboardsEnabled?1:0);
+                }
+        }
+        UpdateInstance(instance, 0f);
+        _instances.Add(instance);
+        return instance;
+    }
+
+    private void AddRenderable(Instance instance, Pal4EffectObject effectObject, BspDrawSection? clump,
+        string textureName, ref int section, bool allowGpu = false)
+    {
+        UTexture2D? texture = textureName.Length == 0
+            ? UObject.StaticLoadObject<UTexture2D>("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture")
+            : GetTexture(textureName);
+        if (texture == null) return;
+        Pal4GpuBillboard? gpu=allowGpu && Pal4GpuBillboardTrack.TryCreate(effectObject) is {} track
+            ? Pal4GpuBillboard.Create(track,instance.Rotation,instance.Scale) : null;
+        UMaterialInterface? material = CreateMaterial(effectObject, textureName, texture, gpu);
+        if (material == null) return;
+
+        bool additive = effectObject.Kind != Pal4EffectObjectKind.Clump && !effectObject.AlphaBlend;
+        DrawBatch batch;
+        if (additive && instance.AdditiveBatches.TryGetValue(material, out DrawBatch? existing)) batch = existing;
+        else
+        {
+            batch = new DrawBatch { Section = section++ };
+            instance.Batches.Add(batch);
+            if (additive) instance.AdditiveBatches.Add(material, batch);
+            instance.Mesh!.SetMaterial(batch.Section, material);
+        }
+        var renderable = new Renderable
+        {
+            Definition = effectObject,
+            Section = batch.Section,
+            Batch = batch,
+            Clump = clump,
+            GpuBillboard = gpu,
+            GpuMaterial = gpu != null ? (UMaterialInstanceDynamic)material : null,
+            Pose = effectObject.Sample(0,instance.Loop),
+        };
+        if (effectObject.Kind == Pal4EffectObjectKind.Particle)
+        {
+            renderable.ParticleCapacity = Math.Min(effectObject.MaxParticles,
+                instance.Weather ? 400 : MaxParticlesPerEmitter);
+            renderable.Particles = new List<Particle>(renderable.ParticleCapacity);
+        }
+
+        instance.Renderables.Add(renderable);
+        batch.Members.Add(renderable);
+        if(gpu!=null) instance.GpuBillboards++;
+    }
+
+    private UMaterialInterface? CreateMaterial(Pal4EffectObject effectObject, string textureName, UTexture2D texture, Pal4GpuBillboard? gpu)
+    {
+        // Vertex colours carry each object's/particle's own tint and fade;
+        // changing a shared material parameter would recolour other effects.
+        Blend blend = effectObject.AlphaBlend ? Blend.Alpha
+            : effectObject.Kind != Pal4EffectObjectKind.Clump ? Blend.Additive
+            : effectObject.HasAlphaAnimation ? Blend.Alpha : Blend.Masked;
+        var key = (textureName, blend);
+        if (gpu==null && _materials.TryGetValue(key, out var cached) && cached != null && cached.IsValid()) return cached;
+        string asset = blend == Blend.Additive ? "M_Pal4Effect" : blend == Blend.Alpha ? "M_Pal4Effect_Alpha" : "M_Pal4Effect_Clump";
+        if(gpu!=null) asset="M_Pal4Effect_GpuBillboard";
+        var parent = gpu != null && _gpuMaterialParent is { } gpuParent && gpuParent.IsValid()
+            ? gpuParent : UObject.StaticLoadObject<UMaterialInterface>($"/Game/PAL4/Materials/{asset}.{asset}");
+        if (parent == null) throw new InvalidOperationException($"Missing {asset}; run make_pal4_effect_material.py.");
+        if (gpu!=null) _gpuMaterialParent=parent;
+        var material = MaterialLibrary.CreateDynamicMaterialInstance(parent);
+        if (material == null) return null;
+        material.SetTextureParameterValue(new FName("Diffuse"), texture);
+        gpu?.Configure(material);
+        // Instance clocks/origins belong to their renderer. Ordinary MID
+        // uniforms avoid the Vulkan Mobile batched primitive-data path while
+        // leaving engine culling and command-building optimizations at defaults.
+        // These procedural meshes already own distinct vertex buffers/sections.
+        if (gpu==null) _materials[key] = material;
+        return material;
+    }
+
+    private UTexture2D? GetTexture(string name)
+    {
+        if (name.Length == 0) return null;
+        if (_textures.TryGetValue(name, out UTexture2D? cached)) return cached;
+        UTexture2D? texture = _library.LoadTexture(name);
+        _textures[name] = texture;
+        if (texture != null) _ownedTextures.Add(texture);
+        return texture;
+    }
+
+    private void UpdateInstance(Instance instance, float deltaTime, Pal4TickProfile? profile = null)
+    {
+        AdvanceInstance(instance, deltaTime, rebuild: true, profile);
+    }
+
+    private void AdvanceInstance(Instance instance, float deltaTime, bool rebuild, Pal4TickProfile? profile = null)
+    {
+        long profileStart = profile?.Begin() ?? 0;
+        using (profile is { } buildProfile ? buildProfile.Trace("PAL4.Effects.Build") : default(Pal4TickProfile.TraceRegion))
+        {
+            BuildInstance(instance, deltaTime, rebuild);
+        }
+        profile?.End("fx.build", profileStart);
+        if (rebuild)
+        {
+            profileStart = profile?.Begin() ?? 0;
+            using var trace = profile is { } submitProfile
+                ? submitProfile.Trace("PAL4.Effects.Submit") : default(Pal4TickProfile.TraceRegion);
+            foreach (DrawBatch batch in instance.Batches) FlushBatch(instance, batch);
+            profile?.End("fx.submit", profileStart);
+        }
+    }
+
+    private void BuildInstance(Instance instance, float deltaTime, bool rebuild)
+    {
+        FVector right = _cameraRight, up = _cameraUp;
+        float yaw = _cameraYaw, pitch = _cameraPitch;
+        foreach (Renderable renderable in instance.Renderables)
+        {
+            if(_gpuBillboardsEnabled && renderable.GpuBillboard is {} gpu)
+            {
+                if(rebuild && !renderable.GpuUploaded)
+                {
+                    Upload(instance,renderable,gpu.BoundsVertices,QuadTriangles,QuadUv,gpu.NeutralColors);
+                    renderable.GpuUploaded=true;
+                }
+                _gpuSkippedBuilds++;
+                continue;
+            }
+            renderable.Pose = renderable.Definition.Sample(instance.Age, instance.Loop);
+            Matrix4x4 oldTransform = renderable.Transform;
+            renderable.Transform = ObjectTransform(instance, renderable);
+            bool uploaded = false;
+            if (renderable.Particles != null)
+            {
+                if (deltaTime > 0f) AdvanceParticles(instance, renderable, deltaTime);
+                if (rebuild && (renderable.Pose.Visible || renderable.Vertices == null))
+                {
+                    BuildParticleMesh(instance, renderable, right, up);
+                    uploaded = true;
+                }
+            }
+            else if (rebuild && (renderable.Pose.Visible || renderable.Vertices == null) &&
+                (renderable.Vertices == null || oldTransform != renderable.Transform || renderable.LastPose != renderable.Pose ||
+                 (renderable.Definition.Kind == Pal4EffectObjectKind.Billboard &&
+                 (float.IsNaN(renderable.LastYaw) ||
+                 MathF.Abs(MathF.IEEERemainder(yaw - renderable.LastYaw, 360f)) > 0.5f ||
+                 MathF.Abs(pitch - renderable.LastPitch) > 0.5f))))
+            {
+                if (renderable.Clump != null) BuildClumpMesh(instance, renderable);
+                else if (renderable.Definition.Kind == Pal4EffectObjectKind.Cylinder)
+                    BuildCylinderMesh(instance, renderable);
+                else BuildBillboardMesh(instance, renderable, right, up);
+                uploaded = true;
+            }
+            if (rebuild)
+            {
+                if (renderable.LastPose?.Visible != renderable.Pose.Visible)
+                {
+                    renderable.Batch.Dirty = true;
+                }
+                renderable.LastPose = renderable.Pose;
+                // Compare camera motion with the last uploaded geometry, so
+                // many small camera steps cannot leave billboards stale.
+                if (uploaded)
+                {
+                    renderable.LastYaw = yaw;
+                    renderable.LastPitch = pitch;
+                }
+            }
+        }
+    }
+
+    private void AdvanceParticles(Instance instance, Renderable renderable, float deltaTime)
+    {
+        Pal4EffectObject definition = renderable.Definition;
+        int limit = Math.Min(definition.MaxParticles, instance.Weather ? 400 : MaxParticlesPerEmitter);
+        renderable.EmitTimer -= deltaTime;
+        if (renderable.EmitTimer <= 0f && renderable.Pose.Visible)
+        {
+            renderable.EmitTimer += definition.EmitGap;
+            int count = definition.EmitCount;
+            if (definition.EmitCountBias > 0)
+            {
+                count += _random.Next(-definition.EmitCountBias, definition.EmitCountBias + 1);
+            }
+
+            for (int i = 0; i < count && renderable.Particles!.Count < limit; i++)
+            {
+                renderable.Particles.Add(CreateParticle(definition, Vector3.Zero));
+            }
+        }
+
+        List<Particle> particles = renderable.Particles!;
+        Vector3 acceleration = definition.Force;
+        for (int i = particles.Count - 1; i >= 0; i--)
+        {
+            Particle particle = particles[i];
+            particle.Age += deltaTime;
+            if (particle.Age >= particle.Life)
+            {
+                particles.RemoveAt(i);
+                continue;
+            }
+
+            Vector3 attraction = definition.GravityPosition - particle.Position;
+            Vector3 gravity = attraction.LengthSquared() > 1e-6f
+                ? Vector3.Normalize(attraction) * definition.Gravity : Vector3.Zero;
+            particle.Velocity += (acceleration + gravity) * deltaTime;
+            particle.Position += particle.Velocity * deltaTime;
+        }
+    }
+
+    private Particle CreateParticle(Pal4EffectObject definition, Vector3 origin)
+    {
+        float angle = (float)(_random.NextDouble() * Math.PI * 2.0);
+        float radius = MathF.Max(0f, definition.EmitRadius) *
+                       MathF.Sqrt((float)_random.NextDouble());
+        Vector3 position = origin + new Vector3(
+            MathF.Cos(angle) * radius, 0f, MathF.Sin(angle) * radius);
+        if (definition.BoxEmitter)
+            position = origin + new Vector3(Range(-.5f, .5f) * definition.EmitBox.X,
+                Range(-.5f, .5f) * definition.EmitBox.Y, Range(-.5f, .5f) * definition.EmitBox.Z);
+
+        Vector3 direction = definition.InitDirection + new Vector3(
+            Range(-definition.InitDirectionBias.X, definition.InitDirectionBias.X),
+            Range(-definition.InitDirectionBias.Y, definition.InitDirectionBias.Y),
+            Range(-definition.InitDirectionBias.Z, definition.InitDirectionBias.Z));
+        if (direction.LengthSquared() < 1e-6f) direction = Vector3.UnitY;
+        direction = Vector3.Normalize(direction);
+        float speed = definition.InitVelocity +
+                      Range(-definition.InitVelocityBias, definition.InitVelocityBias);
+        float life = MathF.Max(0.1f, definition.Life +
+            Range(-definition.LifeBias, definition.LifeBias));
+        return new Particle
+        {
+            Position = position,
+            Velocity = direction * speed,
+            Life = life,
+            StartX = MathF.Max(0f, definition.StartSizeX +
+                Range(-definition.StartSizeBiasX, definition.StartSizeBiasX)),
+            StartY = MathF.Max(0f, definition.StartSizeY +
+                Range(-definition.StartSizeBiasY, definition.StartSizeBiasY)),
+            EndX = MathF.Max(0f, definition.EndSizeX +
+                Range(-definition.EndSizeBiasX, definition.EndSizeBiasX)),
+            EndY = MathF.Max(0f, definition.EndSizeY +
+                Range(-definition.EndSizeBiasY, definition.EndSizeBiasY)),
+            Rotation = definition.StartRotation +
+                       Range(-definition.RotationBias, definition.RotationBias),
+            RotationSpeed = (definition.EndRotation - definition.StartRotation) / life,
+        };
+    }
+
+    private static FLinearColor Color(Vector4 color)
+    {
+        static float Linear(float c) => c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
+        return new FLinearColor(Linear(color.X), Linear(color.Y), Linear(color.Z), color.W);
+    }
+
+    private static Matrix4x4 ObjectTransform(Instance instance, Renderable renderable)
+        => Pal4EffectTransforms.Object(renderable.Definition, renderable.Pose, instance.Rotation, instance.Scale);
+
+    private static FVector ObjectPoint(Instance instance, Renderable renderable, Vector3 point)
+    {
+        Vector3 local = Vector3.Transform(point, renderable.Transform);
+        return Pal4WorldView.ToUnreal(local.X, local.Y, local.Z);
+    }
+
+    private void Upload(Instance instance, Renderable renderable, FVector[] vertices,
+        int[] triangles, FVector2D[] uv, FLinearColor[] colors)
+    {
+        renderable.Vertices = vertices;
+        renderable.Triangles = triangles;
+        renderable.Uv = uv;
+        renderable.Colors = colors;
+        renderable.Batch.Dirty = true;
+    }
+
+    private void FlushBatch(Instance instance, DrawBatch batch)
+    {
+        if (!batch.Dirty) return;
+        batch.Dirty = false;
+        bool visible = batch.Members.Any(r => r.Pose.Visible);
+        if (visible)
+        {
+            if (batch.Members.Count == 1)
+            {
+                Renderable item = batch.Members[0];
+                UploadBatch(instance, batch, item.Vertices!, item.Triangles!, item.Uv!, item.Colors!);
+            }
+            else
+            {
+                int vertices = 0, indices = 0;
+                foreach (Renderable item in batch.Members)
+                {
+                    vertices += item.Vertices!.Length;
+                    indices += item.Triangles!.Length;
+                }
+                bool topologyChanged = batch.Vertices?.Length != vertices || batch.Triangles?.Length != indices;
+                if (topologyChanged)
+                {
+                    batch.Vertices = new FVector[vertices];
+                    batch.Triangles = new int[indices];
+                    batch.Uv = new FVector2D[vertices];
+                    batch.Colors = new FLinearColor[vertices];
+                }
+                int vertexOffset = 0, indexOffset = 0;
+                foreach (Renderable item in batch.Members)
+                {
+                    int count = item.Vertices!.Length;
+                    if (item.Pose.Visible)
+                    {
+                        Array.Copy(item.Vertices, 0, batch.Vertices!, vertexOffset, count);
+                        Array.Copy(item.Colors!, 0, batch.Colors!, vertexOffset, count);
+                    }
+                    else
+                    {
+                        Array.Clear(batch.Vertices!, vertexOffset, count);
+                        Array.Clear(batch.Colors!, vertexOffset, count);
+                    }
+                    Array.Copy(item.Uv!, 0, batch.Uv!, vertexOffset, count);
+                    if (topologyChanged)
+                        for (int i = 0; i < item.Triangles!.Length; i++)
+                            batch.Triangles![indexOffset + i] = item.Triangles[i] + vertexOffset;
+                    vertexOffset += count;
+                    indexOffset += item.Triangles!.Length;
+                }
+                UploadBatch(instance, batch, batch.Vertices!, batch.Triangles!, batch.Uv!, batch.Colors!);
+            }
+        }
+        if (batch.UploadedVertices >= 0 && batch.Visible != visible)
+        {
+            instance.Mesh!.SetMeshSectionVisible(batch.Section, visible);
+            _visibilityChanges++;
+        }
+        batch.Visible = visible;
+    }
+
+    private void UploadBatch(Instance instance, DrawBatch batch, FVector[] vertices,
+        int[] triangles, FVector2D[] uv, FLinearColor[] colors)
+    {
+        // A renderable owns one immutable topology. Recreating the section on
+        // every animated frame rebuilds its scene proxy, collision and RHI buffers.
+        if (batch.UploadedVertices == vertices.Length && batch.UploadedIndices == triangles.Length)
+        {
+            // EFT UVs/topology are immutable; preserve them in the native section.
+            instance.Mesh!.UpdateMeshSection(batch.Section, vertices, Array.Empty<FVector>(),
+                Array.Empty<FVector2D>(), Array.Empty<FVector2D>(), Array.Empty<FVector2D>(), Array.Empty<FVector2D>(),
+                colors, Array.Empty<FProcMeshTangent>(), false);
+            _meshUpdates++;
+        }
+        else
+        {
+            var gpu=batch.Members.Count==1?batch.Members[0].GpuBillboard:null;
+            instance.Mesh!.CreateMeshSection(batch.Section, vertices, triangles, Array.Empty<FVector>(),
+                uv, gpu?.Uv1??Array.Empty<FVector2D>(), gpu?.Uv2??Array.Empty<FVector2D>(), gpu?.Uv3??Array.Empty<FVector2D>(),
+                colors, Array.Empty<FProcMeshTangent>(), false, false);
+            batch.UploadedVertices = vertices.Length;
+            batch.UploadedIndices = triangles.Length;
+            _meshCreates++;
+        }
+        _verticesUploaded += vertices.Length;
+    }
+
+    private void BuildParticleMesh(Instance instance, Renderable renderable, FVector right, FVector up)
+    {
+        var particles = renderable.Particles!;
+        var definition = renderable.Definition;
+        int count = particles.Count;
+        int capacity = renderable.ParticleCapacity;
+        if (renderable.ParticleVertices == null)
+        {
+            renderable.ParticleVertices = new FVector[capacity * 4];
+            renderable.ParticleUv = new FVector2D[capacity * 4];
+            renderable.ParticleColors = new FLinearColor[capacity * 4];
+            renderable.ParticleTriangles = new int[capacity * 6];
+            for (int i = 0; i < capacity; i++)
+            {
+                int v = i * 4, t = i * 6;
+                renderable.ParticleUv[v] = new(0, 0); renderable.ParticleUv[v + 1] = new(1, 0);
+                renderable.ParticleUv[v + 2] = new(1, 1); renderable.ParticleUv[v + 3] = new(0, 1);
+                renderable.ParticleTriangles[t] = v; renderable.ParticleTriangles[t + 1] = v + 1;
+                renderable.ParticleTriangles[t + 2] = v + 2; renderable.ParticleTriangles[t + 3] = v;
+                renderable.ParticleTriangles[t + 4] = v + 2; renderable.ParticleTriangles[t + 5] = v + 3;
+            }
+        }
+        var vertices = renderable.ParticleVertices;
+        var uv = renderable.ParticleUv!;
+        var colors = renderable.ParticleColors!;
+        var triangles = renderable.ParticleTriangles!;
+        float parentScale = Vector3.TransformNormal(Vector3.UnitX, definition.ParentTransform).Length();
+        for (int i = 0; i < count; i++)
+        {
+            Particle particle = particles[i];
+            float age = Math.Clamp(particle.Age / particle.Life, 0f, 1f);
+            float x = definition.SizeGradual ? float.Lerp(particle.StartX, particle.EndX, age) : particle.StartX;
+            float y = definition.SizeGradual ? float.Lerp(particle.StartY, particle.EndY, age) : particle.StartY;
+            x *= MathF.Abs(renderable.Pose.Scale.X) * instance.Scale * parentScale * 0.5f;
+            y *= MathF.Abs(renderable.Pose.Scale.Y) * instance.Scale * parentScale * 0.5f;
+            float radians = (particle.Rotation + particle.RotationSpeed * particle.Age) * MathF.PI / 180f;
+            FVector axisX = right * MathF.Cos(radians) + up * MathF.Sin(radians);
+            FVector axisY = up * MathF.Cos(radians) - right * MathF.Sin(radians);
+            FVector center = ObjectPoint(instance, renderable, particle.Position);
+            Vector4 tint = definition.ParticleColor(age);
+            FLinearColor color = Color(tint);
+            int v = i * 4;
+            vertices[v] = center - axisX * x - axisY * y;
+            vertices[v + 1] = center + axisX * x - axisY * y;
+            vertices[v + 2] = center + axisX * x + axisY * y;
+            vertices[v + 3] = center - axisX * x + axisY * y;
+            Array.Fill(colors, color, v, 4);
+        }
+        // Inactive slots remain degenerate and transparent. Live/dead count
+        // changes now update data without reallocating the vertex/index buffers.
+        if (count < renderable.LastParticleCount)
+        {
+            Array.Clear(vertices, count * 4, (renderable.LastParticleCount - count) * 4);
+            Array.Clear(colors, count * 4, (renderable.LastParticleCount - count) * 4);
+        }
+        renderable.LastParticleCount = count;
+        Upload(instance, renderable, vertices, triangles, uv, colors);
+    }
+
+    private void BuildBillboardMesh(Instance instance, Renderable renderable, FVector right, FVector up)
+    {
+        var definition = renderable.Definition;
+        float x = definition.Width * 0.5f, y = definition.Height * 0.5f;
+        FVector[] vertices = renderable.Vertices is { Length: 4 } previous ? previous : new FVector[4];
+        if (definition.Kind == Pal4EffectObjectKind.Billboard)
+        {
+            if (definition.UprightBillboard) up = new FVector(0, 0, 1);
+            FVector center = ObjectPoint(instance, renderable, Vector3.Zero);
+            float parentScale = Vector3.TransformNormal(Vector3.UnitX, definition.ParentTransform).Length();
+            x *= renderable.Pose.Scale.X * instance.Scale * parentScale;
+            y *= renderable.Pose.Scale.Y * instance.Scale * parentScale;
+            float angle = renderable.Pose.Rotation.Z * MathF.PI / 180f;
+            FVector axisX = right * MathF.Cos(angle) + up * MathF.Sin(angle);
+            FVector axisY = up * MathF.Cos(angle) - right * MathF.Sin(angle);
+            vertices[0] = center - axisX * x - axisY * y;
+            vertices[1] = center + axisX * x - axisY * y;
+            vertices[2] = center + axisX * x + axisY * y;
+            vertices[3] = center - axisX * x + axisY * y;
+        }
+        else
+        {
+            // A strip is an authored plane, not always a camera-facing card.
+            // In H_121 its X=90 rotation places the ring on the ground.
+            vertices[0] = ObjectPoint(instance, renderable, new(-x, -y, 0));
+            vertices[1] = ObjectPoint(instance, renderable, new(x, -y, 0));
+            vertices[2] = ObjectPoint(instance, renderable, new(x, y, 0));
+            vertices[3] = ObjectPoint(instance, renderable, new(-x, y, 0));
+        }
+        var colors = renderable.Colors is { Length: 4 } oldColors ? oldColors : new FLinearColor[4];
+        Array.Fill(colors, Color(renderable.Pose.Color));
+        Upload(instance, renderable, vertices, QuadTriangles, QuadUv, colors);
+    }
+
+    private void BuildCylinderMesh(Instance instance, Renderable renderable)
+    {
+        var definition = renderable.Definition;
+        int segments = Math.Clamp(definition.BorderCount, 3, 64);
+        int vertexCount = (segments + 1) * 2;
+        var vertices = renderable.Vertices is { } oldVertices && oldVertices.Length == vertexCount ? oldVertices : new FVector[vertexCount];
+        var uv = renderable.Uv is { } oldUv && oldUv.Length == vertexCount ? oldUv : new FVector2D[vertexCount];
+        var colors = renderable.Colors is { } oldColors && oldColors.Length == vertexCount ? oldColors : new FLinearColor[vertexCount];
+        var triangles = renderable.Triangles is { } oldTriangles && oldTriangles.Length == segments * 6 ? oldTriangles : new int[segments * 6];
+        Array.Fill(colors, Color(renderable.Pose.Color));
+        for (int i = 0; i <= segments; i++)
+        {
+            float angle = i * MathF.Tau / segments;
+            float cos = MathF.Cos(angle), sin = MathF.Sin(angle);
+            int v = i * 2;
+            vertices[v] = ObjectPoint(instance, renderable,
+                new(cos * definition.BottomRadius, 0, sin * definition.BottomRadius));
+            vertices[v + 1] = ObjectPoint(instance, renderable,
+                new(cos * definition.TopRadius, definition.CylinderHeight, sin * definition.TopRadius));
+            uv[v] = new FVector2D((float)i / segments, definition.FlipUv ? 1 : 0);
+            uv[v + 1] = new FVector2D((float)i / segments, definition.FlipUv ? 0 : 1);
+            if (i == segments) continue;
+            int t = i * 6;
+            triangles[t] = v; triangles[t + 1] = v + 1; triangles[t + 2] = v + 3;
+            triangles[t + 3] = v; triangles[t + 4] = v + 3; triangles[t + 5] = v + 2;
+        }
+        Upload(instance, renderable, vertices, triangles, uv, colors);
+    }
+
+    private void BuildClumpMesh(Instance instance, Renderable renderable)
+    {
+        var part = renderable.Clump!;
+        int vertexCount = part.Vertices.Count;
+        var vertices = renderable.Vertices is { } oldVertices && oldVertices.Length == vertexCount ? oldVertices : new FVector[vertexCount];
+        var uv = renderable.Uv is { } oldUv && oldUv.Length == vertexCount ? oldUv : new FVector2D[vertexCount];
+        var colors = renderable.Colors is { } oldColors && oldColors.Length == vertexCount ? oldColors : new FLinearColor[vertexCount];
+        Array.Fill(colors, Color(renderable.Pose.Color));
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            var vertex = part.Vertices[i];
+            vertices[i] = ObjectPoint(instance, renderable, new Vector3(vertex.Position.X, vertex.Position.Y, vertex.Position.Z));
+            uv[i] = new FVector2D(vertex.Uv0.X, vertex.Uv0.Y);
+        }
+        Upload(instance, renderable, vertices, renderable.Triangles ?? part.Indices.ToArray(), uv, colors);
+    }
+
+    private void RefreshCameraBasis()
+    {
+        APlayerCameraManager? camera = UGameplayStatics.GetPlayerCameraManager(0);
+        double yaw = camera?.CameraRotation.Yaw ?? 0.0;
+        _cameraYaw = (float)yaw;
+        _cameraPitch = (float)(camera?.CameraRotation.Pitch ?? 0.0);
+        double radians = yaw * Math.PI / 180.0;
+        double pitch = _cameraPitch * Math.PI / 180.0;
+        _cameraRight = new FVector(-Math.Sin(radians), Math.Cos(radians), 0);
+        _cameraUp = new FVector(-Math.Sin(pitch) * Math.Cos(radians),
+            -Math.Sin(pitch) * Math.Sin(radians), Math.Cos(pitch));
+    }
+
+    private float Range(float minimum, float maximum) =>
+        minimum + (float)_random.NextDouble() * (maximum - minimum);
+
+    private static int ParameterInt(GobPlacement gob, string key, int fallback)
+    {
+        if (gob.Parameters != null &&
+            gob.Parameters.TryGetValue(key, out object? value))
+        {
+            return value switch
+            {
+                int number => number,
+                float number => (int)number,
+                _ => fallback,
+            };
+        }
+
+        return fallback;
+    }
+
+    private void Clear()
+    {
+        foreach (Instance instance in _instances)
+        {
+            DestroyInstance(instance);
+        }
+
+        _instances.Clear();
+    }
+
+    private void DestroyInstance(Instance instance)
+    {
+        if (instance.Mesh is { } mesh && mesh.IsValid())
+        {
+            mesh.DestroyComponent(_owner);
+        }
+
+        instance.Mesh = null;
+        // GPU MIDs are owned by the component/renderable and leave with this
+        // instance. CPU materials remain shared through the view-level cache.
+        instance.Renderables.Clear();
+        foreach (DrawBatch batch in instance.Batches) batch.Members.Clear();
+        instance.Batches.Clear();
+        instance.AdditiveBatches.Clear();
+    }
+
+    public void Dispose()
+    {
+        Clear();
+        _placements.Clear();
+        foreach (UTexture2D texture in _ownedTextures)
+        {
+            if (texture.IsValid()) UPal3AssetHelper.ReleaseTransientAsset(texture);
+        }
+
+        _ownedTextures.Clear();
+        _textures.Clear();
+        _materials.Clear();
+        _gpuMaterialParent = null;
+        _library.Dispose();
+    }
+}

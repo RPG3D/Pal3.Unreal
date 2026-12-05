@@ -19,6 +19,7 @@ public partial class AGameHostDriver : AActor
     private string? _runningGame;
     private URuntimeJsonWidget? _launcher;
     private string? _error;
+    private bool _awaitingStoragePermission;
 
     public override void BeginPlay()
     {
@@ -37,6 +38,7 @@ public partial class AGameHostDriver : AActor
             }
             // Selection starts a game session; ordinary UnrealSharp startup has
             // already loaded both code variants without opening either data set.
+            if (!EnsureSharedStorageAccess()) return;
             StartSelected();
         }
         catch (Exception error)
@@ -158,6 +160,7 @@ public partial class AGameHostDriver : AActor
     {
         if (_catalog == null) throw new InvalidOperationException("Game catalog is unavailable.");
         _catalog.Select(id);
+        _awaitingStoragePermission = false;
         _error = null;
         if (_launcher != null) ShowLauncher();
     }
@@ -172,6 +175,7 @@ public partial class AGameHostDriver : AActor
             return;
         }
 
+        if (_awaitingStoragePermission) PollStoragePermission();
         if (_launcher == null || _catalog == null) return;
         if (!_launcher.ConsumeClickedButton(out var id)) return;
         try
@@ -194,16 +198,65 @@ public partial class AGameHostDriver : AActor
         }
         else if (action == "host_start")
         {
+            if (!EnsureSharedStorageAccess()) return;
             CloseLauncher();
             StartSelected();
         }
         else throw new ArgumentException("Unknown game-list action: " + action);
     }
 
+    /// <summary>
+    /// Android 11+ hides Download behind "All files access". Ask for it from the
+    /// launcher before a game module starts; the request opens the system
+    /// settings page and the launch resumes automatically once the grant lands.
+    /// </summary>
+    private bool EnsureSharedStorageAccess()
+    {
+        if (UGameplayStatics.PlatformName != "Android" ||
+            UProjectStorageLibrary.HasSharedStorageAccess())
+        {
+            _awaitingStoragePermission = false;
+            return true;
+        }
+
+        _awaitingStoragePermission = true;
+        bool requested = UProjectStorageLibrary.RequestSharedStorageAccess();
+        _error = requested
+            ? Localized("host.storage_permission",
+                "读取 Download 游戏数据需要“所有文件访问”权限，授权后会自动开始游戏。")
+            : Localized("host.storage_unavailable",
+                "无法打开文件访问设置，请在系统设置中授予“所有文件访问”权限。");
+        ShowLauncher();
+        return false;
+    }
+
+    private void PollStoragePermission()
+    {
+        if (UGameplayStatics.PlatformName == "Android" &&
+            !UProjectStorageLibrary.HasSharedStorageAccess())
+        {
+            return;
+        }
+
+        _awaitingStoragePermission = false;
+        _error = null;
+        try
+        {
+            CloseLauncher();
+            StartSelected();
+        }
+        catch (Exception error)
+        {
+            _error = error.Message;
+            UnrealSharp.Log.UnrealLogger.LogError("GameHost", error.ToString());
+            ShowLauncher();
+        }
+    }
+
     [UFunction(FunctionFlags.BlueprintCallable)]
     public string ExecuteGameCommand(string command, string argument)
     {
-        if (command == "host-status") return JsonSerializer.Serialize(new { selectedGame = _catalog?.SelectedGame, runningGame = _runningGame, running = _session != null, error = _error });
+        if (command == "host-status") return JsonSerializer.Serialize(new { selectedGame = _catalog?.SelectedGame, runningGame = _runningGame, running = _session != null, awaitingStorage = _awaitingStoragePermission, error = _error });
         if (command.StartsWith("host-", StringComparison.Ordinal))
         {
             try
@@ -236,6 +289,8 @@ public partial class AGameHostDriver : AActor
                                 selected = game.Id == _catalog.SelectedGame, bounds = Bounds(GameLauncherLayout.GameButtonPrefix + game.Id) }),
                             nextButton = Bounds("host_next") } });
                     case "host-start":
+                        if (!EnsureSharedStorageAccess())
+                            return JsonSerializer.Serialize(new { ok = false, waiting = "storage" });
                         CloseLauncher();
                         StartSelected();
                         break;

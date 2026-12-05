@@ -14,6 +14,14 @@ namespace Pal4.Core.Game
     /// <summary>A script-requested block load waiting for the loading screen.</summary>
     public sealed record Pal4PendingArenaLoad(string Scene, string Block, string DataBlock, bool ShowLoading);
 
+    /// <summary>
+    /// A script-requested PAL4 effect (<c>giEffectPlay*</c>). The frontend
+    /// resolves the name through Effect.cpk and spawns the particle/model.
+    /// </summary>
+    public sealed record Pal4EffectPlay(
+        string Name, Vector3 Position, float Yaw, int Flags, bool Loop, string? Anchor,
+        Vector3? Rotation = null);
+
     /// <summary>An EVF event of the current block that transfers to another scene.</summary>
     public sealed record Pal4MazeExit(string TriggerName, string Scene, string Block);
 
@@ -25,7 +33,7 @@ namespace Pal4.Core.Game
     }
 
     /// <summary>PAL4 script host and session state shared by the CLI and UE driver.</summary>
-    public sealed class Pal4GameSession
+    public sealed partial class Pal4GameSession
     {
         private readonly Pal4ScriptLibrary _library;
         private readonly PlayerState _leader = new PlayerState();
@@ -33,6 +41,8 @@ namespace Pal4.Core.Game
         private readonly AsGlobalContext _context = new AsGlobalContext();
         private readonly AsVm _vm;
         private readonly AsVm _periodicVm;
+        private AsVm? _promptVm;
+        public Pal4ScriptDialogs Prompts { get; } = new();
         private bool _arenaLoadReady;
         private readonly float _dialogSeconds;
         private float _dialogRemaining;
@@ -46,6 +56,9 @@ namespace Pal4.Core.Game
         private readonly Dictionary<string, bool> _objectVisible =
             new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, bool> _objectResearch = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Increments whenever a GOB visibility override changes.</summary>
+        public int VisibilityRevision { get; private set; }
         private readonly Dictionary<int, int> _inventory = new();
         private readonly Dictionary<string, PlayerState> _npcs =
             new Dictionary<string, PlayerState>(StringComparer.OrdinalIgnoreCase);
@@ -73,6 +86,12 @@ namespace Pal4.Core.Game
         }
 
         public event Action<string>? Log;
+
+        /// <summary>Raised for <c>giEffectPlay*</c>; the frontend plays it.</summary>
+        public event Action<Pal4EffectPlay>? EffectPlayRequested;
+
+        /// <summary>Raised for <c>giEffectStopWithOBJ</c>/detach calls.</summary>
+        public event Action<string>? EffectStopRequested;
 
         public Pal4SceneData? SceneData { get; set; }
 
@@ -109,12 +128,27 @@ namespace Pal4.Core.Game
         /// <summary>giAlwaysJump: the M10 tutorial force-enables jumping.</summary>
         public bool AlwaysJump { get; private set; }
 
+        /// <summary>
+        /// giSetTempGameState: 0 = day, 1 = night. The 柳府 night maze sets 1
+        /// before the first light gate; the frontend updates its night presentation.
+        /// </summary>
+        public int TempGameState { get; private set; }
+
+        public bool IsNight => TempGameState == 1;
+
         private Vector3? _jumpStart;
 
         public bool IsPlayerJumping => _leader.Jump != null;
 
+        private float _playSeconds;
+
+        /// <summary>Accumulated play time of this session.</summary>
+        public int PlaySeconds => (int)_playSeconds;
+
         public bool CanWalk => !IsPlayerLocked && !_vm.IsRunning && !IsPlayerMoving &&
-                               _leader.Jump == null && PendingMovie == null && _cameraMotion == null;
+                               _leader.Jump == null && PendingMovie == null &&
+                               !IsPoetryVisible && _cameraMotion == null &&
+                               Prompts.Current == null && _promptVm == null;
 
         public Pal4CameraPose? ScriptCameraPose { get; private set; }
         public Pal4CameraPose? FollowCameraPose { private get; set; }
@@ -136,6 +170,19 @@ namespace Pal4.Core.Game
         public int MusicRevision { get; private set; }
 
         public string? LastDialogText { get; private set; }
+
+        /// <summary>True while <c>giShowPoetry</c> has a poem window on screen.</summary>
+        public bool IsPoetryVisible { get; private set; }
+
+        public int PoetryId { get; private set; }
+
+        /// <summary>Bumped whenever the poem visibility/id changes.</summary>
+        public int PoetryRevision { get; private set; }
+
+        /// <summary>Minimum on-screen time for a poem, even if the script hides it early.</summary>
+        private const float PoetryMinimumSeconds = 5f;
+        private float _poetryHoldRemaining;
+        private bool _poetryHideRequested;
 
         public string? LastDialogVoice { get; private set; }
 
@@ -175,7 +222,7 @@ namespace Pal4.Core.Game
             return true;
         }
 
-        public bool StartScene(string scene, string block)
+        public bool StartScene(string scene, string block, string? dataBlock = null)
         {
             AsModule? module = _library.GetModule(scene);
             if (module == null)
@@ -184,8 +231,9 @@ namespace Pal4.Core.Game
                 return false;
             }
 
-            int index = FindSceneEntry(module, scene, block, block);
-            if (!EnterBlock(scene, block, block))
+            dataBlock = string.IsNullOrEmpty(dataBlock) ? block : dataBlock;
+            int index = FindSceneEntry(module, scene, block, dataBlock);
+            if (!EnterBlock(scene, block, dataBlock))
             {
                 return false;
             }
@@ -245,7 +293,7 @@ namespace Pal4.Core.Game
                 return false;
             }
 
-            if (_vm.IsRunning || PendingMovie != null)
+            if (_vm.IsRunning || PendingMovie != null || Prompts.Current != null || _promptVm != null)
             {
                 Log?.Invoke($"[game] cannot fire '{triggerName}': a script is running");
                 return false;
@@ -273,6 +321,13 @@ namespace Pal4.Core.Game
             return true;
         }
 
+        /// <summary>
+        /// Nearby headings tried when the direct walk is blocked. PAL4 slides
+        /// the character around low obstacles instead of stopping dead; the
+        /// probe is limited to ±30° so a perpendicular wall still blocks.
+        /// </summary>
+        private static readonly float[] WalkSlideAngles = [10f, -10f, 20f, -20f, 30f, -30f];
+
         /// <summary>Moves the unlocked leader in PAL4's XZ plane and checks the travelled segment for events.</summary>
         public bool TryWalkPlayer(Vector2 delta)
         {
@@ -285,13 +340,33 @@ namespace Pal4.Core.Game
 
             Vector3 from = PlayerPosition;
             Pal4BlockCollision? collision = data.GetCollision(scene, block);
-            if (collision == null || !collision.TryWalk(from, delta, out Vector3 to))
+            if (collision == null) return false;
+
+            Vector2 move = delta;
+            bool moved = collision.TryWalk(from, move, out Vector3 to);
+            if (!moved)
             {
-                return false;
+                // Original behaviour: when the straight line is blocked, try
+                // the closest nearby heading that still has floor and no wall.
+                foreach (float degrees in WalkSlideAngles)
+                {
+                    float radians = degrees * (MathF.PI / 180f);
+                    float cos = MathF.Cos(radians);
+                    float sin = MathF.Sin(radians);
+                    var candidate = new Vector2(
+                        delta.X * cos - delta.Y * sin,
+                        delta.X * sin + delta.Y * cos);
+                    if (!collision.TryWalk(from, candidate, out to)) continue;
+                    move = candidate;
+                    moved = true;
+                    break;
+                }
             }
 
+            if (!moved) return false;
+
             _leader.Position = to;
-            _leader.Angle = MathF.Atan2(delta.X, delta.Y) * (180f / MathF.PI);
+            _leader.Angle = MathF.Atan2(move.X, move.Y) * (180f / MathF.PI);
             IReadOnlyList<EvfEvent>? triggers = data.GetTriggers(scene, GetTriggerBlock(data, scene, block));
             var probeHeight = Vector3.UnitY * 10f;
             if (triggers != null &&
@@ -382,19 +457,24 @@ namespace Pal4.Core.Game
 
                 float dx = obj.Position.X - _leader.Position.X;
                 float dz = obj.Position.Z - _leader.Position.Z;
+                // Use the horizontal distance: the fence GOB sits one body
+                // height above the floor, and a 3D distance inflated by that
+                // Y offset made the facing dot fail when standing right next
+                // to the trunk after crossing (the return jump looked like a
+                // one-way trigger).
                 float distance = MathF.Sqrt(dx * dx + dz * dz);
-                if (distance < 15f || distance > 160f) continue;
-                if (MathF.Abs(obj.Position.Y - _leader.Position.Y) > 120f) continue;
-                if ((dx * forward.X + dz * forward.Y) / distance < 0.55f) continue;
+                if (distance < 10f || distance > 220f) continue;
+                if (MathF.Abs(obj.Position.Y - _leader.Position.Y) > 200f) continue;
+                if ((dx * forward.X + dz * forward.Y) / distance < 0.5f) continue;
 
                 // Aim the landing line at the fence itself so the arc crosses
                 // the prop instead of landing beside it when the player is
                 // facing slightly off.
                 var wallForward = new Vector2(dx / distance, dz / distance);
-                if (collision.TryFindLanding(_leader.Position, wallForward, distance + 30f, distance + 220f,
+                if (collision.TryFindLanding(_leader.Position, wallForward, distance + 40f, distance + 260f,
                         out landing))
                 {
-                    height = Math.Clamp(140f + charge * 80f, 140f, 220f);
+                    height = Math.Clamp(140f + charge * 80f, 140f, 240f);
                     return true;
                 }
             }
@@ -408,22 +488,26 @@ namespace Pal4.Core.Game
         /// <summary>CLI diagnostic: sets the leader facing angle in degrees.</summary>
         public void DebugSetPlayerAngle(float angleDegrees) => _leader.Angle = angleDegrees;
 
+        /// <summary>Diagnostic hook for the day/night color grade.</summary>
+        public void DebugSetTempGameState(int state) => TempGameState = state;
+
         /// <summary>CLI diagnostic: pins an explicit script-camera pose (PAL4 coordinates).</summary>
         public void DebugSetCameraPose(Vector3 eye, Vector3 target)
         {
-            ScriptCameraPose = new Pal4CameraPose(eye, target, 0f);
-            DebugCameraPinned = true;
+            DebugCameraPose = new Pal4CameraPose(eye, target, 0f);
         }
 
         /// <summary>CLI diagnostic: returns to the follow camera.</summary>
         public void DebugClearCameraPose()
         {
-            ScriptCameraPose = null;
-            DebugCameraPinned = false;
+            DebugCameraPose = null;
         }
 
         /// <summary>Keeps a debug camera pose alive while the player can walk.</summary>
-        public bool DebugCameraPinned { get; private set; }
+        public bool DebugCameraPinned => DebugCameraPose != null;
+        // A diagnostic view must not be overwritten by, or cancel, a running
+        // cutscene's own camera motion and its synchronous script wait.
+        public Pal4CameraPose? DebugCameraPose { get; private set; }
 
         /// <summary>CLI diagnostic: geometric jump probe ignoring CanWalk.</summary>
         public bool ProbeJumpRaw(float angleDegrees, out Vector3 landing, out Pal4JumpProbe probe)
@@ -842,6 +926,7 @@ namespace Pal4.Core.Game
             _inventory[item] = (int)Math.Min(int.MaxValue,
                 (long)_inventory.GetValueOrDefault(item) + count);
             _objectVisible[target.Name] = false;
+            VisibilityRevision++;
             Log?.Invoke($"[game] pickup {target.Name} item {item} x{count}");
             return true;
         }
@@ -900,6 +985,7 @@ namespace Pal4.Core.Game
 
         private bool StartFunction(string scene, string functionName, bool setScene)
         {
+            if (Prompts.Current != null || _promptVm != null) return false;
             AsModule? module = _library.GetModule(scene);
             if (module == null)
             {
@@ -944,8 +1030,162 @@ namespace Pal4.Core.Game
 
         public uint GetSharedGlobal(int slot) => _context.Vars[slot];
 
+        /// <summary>Captures the restorable session state (safe only when CanWalk).</summary>
+        public Pal4SaveSnapshot CaptureSaveSnapshot()
+        {
+            var globals = new uint[AsGlobalContext.SharedGlobalCount];
+            for (int slot = 0; slot < globals.Length; slot++) globals[slot] = GetSharedGlobal(slot);
+
+            var npcs = new List<Pal4NpcSnapshot>(_npcs.Count);
+            foreach ((string name, PlayerState state) in _npcs)
+            {
+                npcs.Add(new Pal4NpcSnapshot(name, state.Position, state.Angle, state.Visible));
+            }
+
+            var players = new Dictionary<int, Pal4PlayerSnapshot>(_otherPlayers.Count);
+            foreach ((int id, PlayerState state) in _otherPlayers)
+                players.Add(id, new Pal4PlayerSnapshot(state.Position, state.Angle, state.Visible));
+
+            return new Pal4SaveSnapshot(
+                Version: 1,
+                SavedAtUtc: DateTime.UtcNow,
+                PlaySeconds: PlaySeconds,
+                TempGameState: TempGameState,
+                Scene: Scene ?? string.Empty,
+                Block: Block ?? string.Empty,
+                Position: _leader.Position,
+                Angle: _leader.Angle,
+                Globals: globals,
+                Inventory: new Dictionary<int, int>(_inventory),
+                Npcs: npcs,
+                ObjectVisible: new Dictionary<string, bool>(_objectVisible),
+                ObjectResearch: new Dictionary<string, bool>(_objectResearch),
+                Players: players,
+                PlayerVisible: _leader.Visible,
+                DataBlock: DataBlock);
+        }
+
+        /// <summary>Starts the saved block; actor overrides follow after init completes.</summary>
+        public bool StartFromSaveSnapshot(Pal4SaveSnapshot snapshot)
+        {
+            if (!StartScene(snapshot.Scene, snapshot.Block, snapshot.DataBlock)) return false;
+            ApplySaveSnapshotBeforeInit(snapshot);
+            _leader.Position = snapshot.Position;
+            _leader.Angle = snapshot.Angle;
+            return true;
+        }
+
+        /// <summary>Applies globals/inventory/play time before the block init runs.</summary>
+        public void ApplySaveSnapshotBeforeInit(Pal4SaveSnapshot snapshot)
+        {
+            int count = Math.Min(snapshot.Globals.Count, AsGlobalContext.SharedGlobalCount);
+            for (int slot = 0; slot < count; slot++) SetSharedGlobal(slot, snapshot.Globals[slot]);
+            _inventory.Clear();
+            foreach ((int itemId, int amount) in snapshot.Inventory) _inventory[itemId] = amount;
+            // Keep the save slot's play time across load instead of restarting
+            // the session clock at zero (the next save would otherwise lose it).
+            _playSeconds = Math.Max(0, snapshot.PlaySeconds);
+            // 柳府 night state is part of the session, not the block data.
+            TempGameState = snapshot.TempGameState;
+        }
+
+        /// <summary>
+        /// Applies the actor/object part after the block init has settled, so
+        /// the init cannot overwrite the saved positions or overrides.
+        /// </summary>
+        public void ApplySaveSnapshotAfterReady(Pal4SaveSnapshot snapshot)
+        {
+            _leader.Position = snapshot.Position;
+            _leader.Angle = snapshot.Angle;
+            _leader.Visible = snapshot.PlayerVisible;
+            _leader.Move = null;
+            _leader.Action = null;
+            _leader.Jump = null;
+            _leader.HideRemaining = null;
+
+            if (snapshot.Players != null)
+            {
+                _otherPlayers.Clear();
+                foreach ((int id, Pal4PlayerSnapshot player) in snapshot.Players)
+                {
+                    if (id is 0 or -1) continue;
+                    _otherPlayers.Add(id, new PlayerState
+                    {
+                        Position = player.Position, Angle = player.Angle, Visible = player.Visible,
+                    });
+                }
+            }
+
+            foreach (Pal4NpcSnapshot npc in snapshot.Npcs)
+            {
+                if (!_npcs.TryGetValue(npc.Name, out PlayerState? state)) continue;
+                state.Position = npc.Position;
+                state.Angle = npc.Angle;
+                state.Visible = npc.Visible;
+                state.Move = null;
+                state.Action = null;
+                state.Jump = null;
+                state.HideRemaining = null;
+            }
+
+            _objectVisible.Clear();
+            foreach ((string name, bool visible) in snapshot.ObjectVisible) _objectVisible[name] = visible;
+            _objectResearch.Clear();
+            foreach ((string name, bool research) in snapshot.ObjectResearch) _objectResearch[name] = research;
+            VisibilityRevision++;
+        }
+
+        /// <summary>Shows/hides a poetry window (script <c>giShowPoetry</c>).</summary>
+        public void SetPoetryVisible(int poetryId, bool visible)
+        {
+            if (visible)
+            {
+                // Re-showing the same poem only refreshes the hold timer; the
+                // frontend rebuilds its widget on a revision bump, so doing
+                // that per script tick would reparse ui.cpk every frame.
+                bool samePoem = IsPoetryVisible && PoetryId == poetryId;
+                IsPoetryVisible = true;
+                PoetryId = poetryId;
+                _poetryHoldRemaining = PoetryMinimumSeconds;
+                _poetryHideRequested = false;
+                if (!samePoem) PoetryRevision++;
+            }
+            else if (IsPoetryVisible)
+            {
+                // The script often hides the poem after a very short wait;
+                // defer the hide so the poem stays readable for five seconds.
+                if (_poetryHoldRemaining > 0f)
+                {
+                    _poetryHideRequested = true;
+                }
+                else
+                {
+                    IsPoetryVisible = false;
+                    PoetryRevision++;
+                }
+            }
+
+            Log?.Invoke($"[poetry] id={poetryId} visible={visible}");
+        }
+
         public void AdvanceDialog()
         {
+            if (Prompts.Current is { } prompt)
+            {
+                if (prompt.Kind == Pal4PromptKind.Message) Prompts.Choose(prompt.Id, 0);
+                return;
+            }
+            if (IsPoetryVisible)
+            {
+                // Space/click also dismisses a poem (the script hides it again
+                // later; keeping this idempotent avoids getting stuck).
+                IsPoetryVisible = false;
+                _poetryHoldRemaining = 0f;
+                _poetryHideRequested = false;
+                PoetryRevision++;
+                return;
+            }
+
             _dialogRemaining = 0;
             IsDialogVoicePlaying = false;
             IsDialogVisible = false;
@@ -956,6 +1196,18 @@ namespace Pal4.Core.Game
         public void Tick(float deltaSeconds)
         {
             Ticks++;
+            _playSeconds += Math.Max(0f, deltaSeconds);
+
+            if (IsPoetryVisible && _poetryHoldRemaining > 0f)
+            {
+                _poetryHoldRemaining = Math.Max(0f, _poetryHoldRemaining - deltaSeconds);
+                if (_poetryHoldRemaining <= 0f && _poetryHideRequested)
+                {
+                    IsPoetryVisible = false;
+                    _poetryHideRequested = false;
+                    PoetryRevision++;
+                }
+            }
             TickCamera(deltaSeconds);
             if (IsDialogVisible)
             {
@@ -984,6 +1236,15 @@ namespace Pal4.Core.Game
                         npc.Visible = false;
                     }
                 }
+            }
+            if (Prompts.Current != null && _promptVm == null) return; // layout diagnostic
+            if (_promptVm is { } promptVm)
+            {
+                // A periodic VM may also own a modal dialog. Resume only its
+                // continuation; do not advance another script behind the decision.
+                promptVm.Execute(deltaSeconds);
+                if (Prompts.Current == null) _promptVm = null;
+                return;
             }
             _vm.Execute(deltaSeconds);
             if (_vm.IsRunning)
@@ -1058,12 +1319,23 @@ namespace Pal4.Core.Game
                     ["giWait"] = Wait,
                     ["giTalk"] = Talk,
                     ["giTalkWait"] = (vm, name) => WaitForDialog(),
+                    ["giSelectDialogAddItem"] = SelectDialogAddItem,
+                    ["giSelectDialogSetDefaultSelect"] = (vm, name) =>
+                    { Prompts.SetDefaultIndex(vm.PopI32()); return AsHostResult.Completed; },
+                    ["giSelectDialogGetLastSelect"] = (vm, name) =>
+                    { vm.SetReturnI32(Prompts.TakeSelectionResult()); return AsHostResult.Completed; },
+                    ["giCommonDialogGetLastSelect"] = (vm, name) =>
+                    { vm.SetReturnI32(Prompts.TakeCommonResult()); return AsHostResult.Completed; },
+                    ["giShowSelectDialog"] = ShowSelectDialog,
+                    ["giShowCommonDialog"] = ShowCommonDialog,
+                    ["giShowCommonDialogInSelectMode"] = ShowCommonDialog,
                     ["giIMMBegin"] = NoOp,
                     ["giIMMEnd"] = NoOp,
                     ["giPlayerLock"] = PlayerLock,
                     ["giPlayerUnLock"] = PlayerUnlock,
                     ["giPlayerSetPos"] = PlayerSetPos,
                     ["giPlayerCurrentSetPos"] = PlayerCurrentSetPos,
+                    ["giPlayerCurrentGetPosY"] = PlayerCurrentGetPosY,
                     ["giPlayerSetDir"] = PlayerSetDir,
                     ["giPlayerSetAng"] = PlayerSetAng,
                     ["giPlayerCurrentSetAng"] = PlayerCurrentSetAng,
@@ -1087,12 +1359,26 @@ namespace Pal4.Core.Game
                     ["giNpcEndAction"] = NpcEndAction,
                     ["giNpcBlendOut"] = NpcBlendOut,
                     ["giSetObjectVisible"] = SetObjectVisible,
+                    ["giGetVisibleObject"] = GetVisibleObject,
+                    ["giOBJBlendOut"] = ObjectBlend,
+                    ["giOBJBlendIn"] = ObjectBlend,
                     ["giGameObjectSetResearch"] = SetObjectResearch,
                     ["giAddProperty"] = AddProperty,
                     ["giUnknown"] = UnidentifiedHostCall,
                     ["giSetNpcVisible"] = SetNpcVisible,
                     ["giScriptMusicPlay"] = ScriptMusicPlay,
                     ["giPlayMovie"] = PlayMovie,
+                    ["giShowPoetry"] = ShowPoetry,
+                    ["giEffectPlay"] = EffectPlay,
+                    ["giEffectPlayWithPlayer"] = EffectPlayWithPlayer,
+                    ["giEffectPlayWithCurrentPlayer"] = EffectPlayWithCurrentPlayer,
+                    ["giEffectPlayWithNPC"] = EffectPlayWithNpc,
+                    ["giEffectPlayWithOBJ"] = EffectPlayWithObj,
+                    ["giEffectStopWithOBJ"] = EffectStopWithObj,
+                    ["giEffectAttachToCurrentPlayer"] = EffectAttachToCurrentPlayer,
+                    ["giEffectDetachFromCurrentPlayer"] = EffectDetachFromCurrentPlayer,
+                    ["giEffectAttachToNpc"] = EffectAttachToNpc,
+                    ["giEffectDetachFromNpc"] = EffectDetachFromNpc,
                     ["giScriptMusicStop"] = ScriptMusicStop,
                     ["giArenaMusicStop"] = ScriptMusicStop,
                     ["giBGMConfigIsInArea"] = MusicIsInArea,
@@ -1110,6 +1396,7 @@ namespace Pal4.Core.Game
                     ["giCameraAutoSeek"] = CameraAutoSeek,
                     ["giCameraSetMode"] = CameraSetMode,
                     ["giSetTempGameState"] = SetTempGameState,
+                    ["giIsNightTime"] = IsNightTime,
                     ["giCheckMagicMastered"] = SkipMagicTutorial,
                     ["giTimeScript"] = TimeScript,
                     ["giTimeScriptTerminate"] = TimeScriptTerminate,
@@ -1155,6 +1442,160 @@ namespace Pal4.Core.Game
             }
 
             return vm.GetObject(index.Value) ?? string.Empty;
+        }
+
+        private AsHostResult ShowPoetry(AsVm vm, string name)
+        {
+            int poetryId = vm.PopI32();
+            bool show = vm.PopBool();
+            SetPoetryVisible(poetryId, show);
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult EffectPlay(AsVm vm, string name)
+        {
+            // Host arguments are pushed right-to-left, so the StringHandle
+            // (first declared parameter) is the first word popped.
+            string effect = ResolveString(vm, vm.PopU32());
+            int flags = vm.PopI32();
+            float x = vm.PopF32();
+            float y = vm.PopF32();
+            float z = vm.PopF32();
+            RaiseEffect(effect, new Vector3(x, y, z), 0f, flags, null);
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult EffectPlayWithPlayer(AsVm vm, string name)
+        {
+            string effect = ResolveString(vm, vm.PopU32());
+            int flags = vm.PopI32();
+            int playerId = vm.PopI32();
+            PlayerState player = GetPlayer(playerId);
+            RaiseEffect(effect, player.Position, player.Angle, flags, playerId == 0 ? null : $"player:{playerId}");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult EffectPlayWithCurrentPlayer(AsVm vm, string name)
+        {
+            string effect = ResolveString(vm, vm.PopU32());
+            int flags = vm.PopI32();
+            RaiseEffect(effect, _leader.Position, _leader.Angle, flags, null);
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult EffectPlayWithNpc(AsVm vm, string name)
+        {
+            string effect = ResolveString(vm, vm.PopU32());
+            int flags = vm.PopI32();
+            string npc = ResolveString(vm, vm.PopU32());
+            if (_npcs.TryGetValue(npc, out PlayerState? state))
+            {
+                RaiseEffect(effect, state.Position, state.Angle, flags, $"npc:{npc}");
+            }
+            else
+            {
+                Log?.Invoke($"[effect] '{effect}' has no NPC '{npc}'");
+            }
+
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult EffectPlayWithObj(AsVm vm, string name)
+        {
+            string effect = ResolveString(vm, vm.PopU32());
+            int flags = vm.PopI32();
+            string obj = ResolveString(vm, vm.PopU32());
+            Vector3 position = default;
+            Vector3 rotation = default;
+            float yaw = 0f;
+            bool found = false;
+            if (Population != null)
+            {
+                foreach (GobPlacement placement in Population.Objects)
+                {
+                    if (!placement.Name.Equals(obj, StringComparison.OrdinalIgnoreCase)) continue;
+                    position = placement.Position;
+                    rotation = placement.Rotation;
+                    yaw = placement.Rotation.Y;
+                    found = true;
+                    break;
+                }
+            }
+
+            if (found)
+            {
+                RaiseEffect(effect, position, yaw, flags, $"obj:{obj}", rotation);
+            }
+            else
+            {
+                Log?.Invoke($"[effect] '{effect}' has no object '{obj}'");
+            }
+
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult EffectStopWithObj(AsVm vm, string name)
+        {
+            string obj = ResolveString(vm, vm.PopU32());
+            EffectStopRequested?.Invoke($"obj:{obj}");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult EffectAttachToCurrentPlayer(AsVm vm, string name)
+        {
+            string effect = ResolveString(vm, vm.PopU32());
+            bool attach = vm.PopBool();
+            if (attach)
+            {
+                RaiseEffect(effect, _leader.Position, _leader.Angle, -1, "attach:player");
+            }
+            else
+            {
+                EffectStopRequested?.Invoke("attach:player");
+            }
+
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult EffectDetachFromCurrentPlayer(AsVm vm, string name)
+        {
+            EffectStopRequested?.Invoke("attach:player");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult EffectAttachToNpc(AsVm vm, string name)
+        {
+            string npc = ResolveString(vm, vm.PopU32());
+            string effect = ResolveString(vm, vm.PopU32());
+            bool attach = vm.PopBool();
+            if (attach && _npcs.TryGetValue(npc, out PlayerState? state))
+            {
+                RaiseEffect(effect, state.Position, state.Angle, -1, $"attach:npc:{npc}");
+            }
+            else
+            {
+                EffectStopRequested?.Invoke($"attach:npc:{npc}");
+            }
+
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult EffectDetachFromNpc(AsVm vm, string name)
+        {
+            string npc = ResolveString(vm, vm.PopU32());
+            EffectStopRequested?.Invoke($"attach:npc:{npc}");
+            return AsHostResult.Completed;
+        }
+
+        private void RaiseEffect(string effect, Vector3 position, float yaw, int flags, string? anchor,
+            Vector3? rotation = null)
+        {
+            if (string.IsNullOrWhiteSpace(effect)) return;
+            Log?.Invoke(
+                $"[effect] play '{effect}' at ({position.X:0.#},{position.Y:0.#},{position.Z:0.#}) " +
+                $"flags={flags} anchor={anchor ?? "-"}");
+            EffectPlayRequested?.Invoke(new Pal4EffectPlay(
+                effect, position, yaw, flags, Loop: flags < 0, Anchor: anchor, Rotation: rotation));
         }
 
         private AsHostResult PlayMovie(AsVm vm, string name)
@@ -1283,6 +1724,8 @@ namespace Pal4.Core.Game
             _scriptMusicActive = false;
             _selectSceneMusic = true;
             Population = population;
+            Prompts.Reset();
+            _promptVm = null;
             _leader.Move = null;
             _leader.Action = null;
             _leader.Jump = null;
@@ -1295,11 +1738,17 @@ namespace Pal4.Core.Game
             {
                 player.Move = null;
                 player.Action = null;
+                player.Jump = null;
+                player.HideRemaining = null;
+                // Native blocks create all party actors hidden; their init
+                // script or the saved snapshot explicitly shows the right slots.
+                player.Visible = false;
             }
             ClearPeriodicScript();
             AdvanceDialog();
             _objectVisible.Clear();
             _objectResearch.Clear();
+            VisibilityRevision++;
             _nextDialogPortrait = null;
             LastDialogPortrait = null;
             _cameraShots = null;
@@ -1307,6 +1756,7 @@ namespace Pal4.Core.Game
             FollowCameraPose = null;
             CameraMode = 0;
             ClearActiveCamera();
+            DebugClearCameraPose();
             _npcs.Clear();
             foreach (NpcPlacement placement in population.Npcs)
             {
@@ -1349,6 +1799,22 @@ namespace Pal4.Core.Game
             return WaitForDialog();
         }
 
+        /// <summary>
+        /// Shows a dialog payload without a running script. Used by the
+        /// diagnostics command to exercise text rendering (markup, wrapping).
+        /// </summary>
+        public void ShowDebugDialog(string text)
+        {
+            LastDialogText = text;
+            LastDialogVoice = string.Empty;
+            LastDialogPortrait = null;
+            _nextDialogPortrait = null;
+            DialogCount++;
+            _dialogRemaining = _dialogSeconds;
+            IsDialogVisible = true;
+            Log?.Invoke($"[dialog:preview] {text}");
+        }
+
         private AsHostResult WaitForDialog() => IsDialogVisible
             ? AsHostResult.Yield((v, delta) => IsDialogVisible ? AsContinuationState.Loop : AsContinuationState.Completed)
             : AsHostResult.Completed;
@@ -1388,6 +1854,17 @@ namespace Pal4.Core.Game
             _leader.Position = new Vector3(x, y, z);
             _leader.Move = null;
             Log?.Invoke($"[game] player set pos ({x}, {y}, {z})");
+            return AsHostResult.Completed;
+        }
+
+        /// <summary>
+        /// giPlayerCurrentGetPosY: PAL4's rope scripts compare the player's
+        /// height to decide whether the next interaction goes up or down.
+        /// Returning 0 (the old stub) made both ends teleport down.
+        /// </summary>
+        private AsHostResult PlayerCurrentGetPosY(AsVm vm, string name)
+        {
+            vm.SetReturnF32(_leader.Position.Y);
             return AsHostResult.Completed;
         }
 
@@ -1679,6 +2156,7 @@ namespace Pal4.Core.Game
             if (objectName.Length != 0)
             {
                 _objectVisible[objectName] = visible;
+                VisibilityRevision++;
                 Log?.Invoke($"[game] object '{objectName}' visible={visible}");
             }
             return AsHostResult.Completed;
@@ -1708,16 +2186,23 @@ namespace Pal4.Core.Game
 
         private AsHostResult UnidentifiedHostCall(AsVm vm, string name)
         {
-            // Two sites call host slot 90 without arguments or a return value:
-            // the room pickup (Q01.func2002) and the tomb epilogue
-            // (M01.func2005, between giCameraSeekToPlayer and giPlayerUnLock).
-            // Their effect is still unknown; keep every other site guarded so
-            // an argument-bearing call cannot silently corrupt the VM stack.
+            // The Qingluan rope lift (Q01.func1012/func1013) calls slot 90
+            // without arguments between giPlayerCurrentSetAng and the
+            // flash-in/unlock. Their effect is still unknown; keep every
+            // other site guarded so an argument-bearing call cannot silently
+            // corrupt the VM stack.
             bool knownNoArgSite =
                 (vm.CurrentFunctionName == "func2002" &&
                  ReferenceEquals(vm.Module, _library.GetModule("Q01"))) ||
+                ((vm.CurrentFunctionName == "func1012" || vm.CurrentFunctionName == "func1013") &&
+                 ReferenceEquals(vm.Module, _library.GetModule("Q01"))) ||
                 (vm.CurrentFunctionName == "func2005" &&
-                 ReferenceEquals(vm.Module, _library.GetModule("M01")));
+                 ReferenceEquals(vm.Module, _library.GetModule("M01"))) ||
+                // 柳府夜晚的十个光门（func7001..func7010）：传送/相机设置后
+                // 用无参槽位 90 做角色淡入，abort 会永久锁住玩家。
+                (ReferenceEquals(vm.Module, _library.GetModule("M04")) &&
+                 vm.CurrentFunctionName.Length == 8 &&
+                 vm.CurrentFunctionName.StartsWith("func70", StringComparison.Ordinal));
             if (knownNoArgSite)
             {
                 vm.LogHostStub(name);
@@ -1890,7 +2375,15 @@ namespace Pal4.Core.Game
         private AsHostResult SetTempGameState(AsVm vm, string name)
         {
             int state = vm.PopI32();
-            Log?.Invoke($"[game] temp game state {state}");
+            TempGameState = state;
+            Log?.Invoke($"[game] temp game state {state} (night={IsNight})");
+            return AsHostResult.Completed;
+        }
+
+        /// <summary>giIsNightTime: scripts branch on the current day/night state.</summary>
+        private AsHostResult IsNightTime(AsVm vm, string name)
+        {
+            vm.SetReturnI32(IsNight ? 1 : 0);
             return AsHostResult.Completed;
         }
 

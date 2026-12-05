@@ -112,6 +112,8 @@ $env:PAL3_MENU_LAYOUT = 'D:/UEProject/SharpDemo/Script/Pal3.Frontend/Layouts/Pal
 
 ## 7. PAL3 剧情与场景自动化
 
+本节维护 PAL3/PAL3A 的命令细节。跨游戏的推荐入口、进程与存档保护、平台限制和脚本改进方向统一见[自动化流程](AUTOMATION_WORKFLOW.md)，不要把本节命令直接套用于 PAL4。
+
 启动编辑器或独立游戏前，给进程设置 `PAL3_AUTOMATION_DIR`。建议每个进程用独立目录。未指定自动化目录时，运行时不会轮询本地文件。开始 PIE 后，驱动发布会话 ID，客户端向该会话写入带截止时间的请求，游戏线程执行并返回 JSON。客户端超时时会保留最后一次读到的状态，若无响应可继续查托管看门狗日志。
 
 默认先显示通用游戏列表，选择并开始后才创建 PAL3 Driver。桌面 RC 可先调用 `AGameHostDriver.ExecuteGameCommand` 的 `host-select`、`host-start`，再使用下文的 PAL3 命令。自动化启动参数 `-GameHostAutostart` 可直接加载已选游戏。
@@ -198,7 +200,7 @@ $driver = '/Game/PAL3/Maps/LV_Pal3.LV_Pal3:PersistentLevel.Pal3Driver_C_0'
 .\tools\pal3-check-save-roundtrip.ps1 -ObjectPath $driver
 ```
 
-`save` 需要可操作状态，显式指定槽位可覆盖。回归脚本要求空槽，从渝州出生点移到相邻地块后保存，切到另一张 PAL3 地图再恢复，核对场景、地块、世界坐标、主线变量、队伍和控制权。`load` 返回表示读档已提交，`status` 中的 `loadingSave` 和 `saveLoadError` 用于查看完成情况。失败恢复见[当前已知问题](../README.md#当前已知问题与后续项)。
+`save` 需要可操作状态，显式指定槽位可覆盖。回归脚本要求空槽，从渝州出生点移到相邻地块后保存，切到另一张 PAL3 地图再恢复，核对场景、地块、世界坐标、主线变量、队伍和控制权。`load` 返回表示读档已提交，`status` 中的 `loadingSave` 和 `saveLoadError` 用于查看完成情况。现场保护与失败清理要求见[自动化流程](AUTOMATION_WORKFLOW.md#4-运行前后必须保护的现场)。
 
 ## 8. 内存排查
 

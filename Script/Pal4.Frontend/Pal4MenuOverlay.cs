@@ -47,6 +47,7 @@ internal sealed class Pal4MenuOverlay : IDisposable
         }
 
         UProceduralMeshComponent mesh = owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
+        mesh.CastShadow = false;
         var overlay = new Pal4MenuOverlay(owner, mesh);
         try
         {

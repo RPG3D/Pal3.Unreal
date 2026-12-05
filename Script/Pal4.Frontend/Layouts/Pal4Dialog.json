@@ -1,22 +1,149 @@
 {
-  "root": { "type": "canvas", "children": [
-    { "type": "border", "anchor": "bottom_center", "position": [0, -24], "size": [1180, 220],
-      "color": [0.02, 0.03, 0.06, 0.92],
-      "child": { "type": "canvas", "children": [
-        { "type": "scrollbox", "id": "scroll", "position": [30, 28], "size": [1120, 156],
-          "child": { "type": "text", "id": "text", "fontSize": 23, "align": "left", "wrap": true,
-                     "color": [0.98, 0.93, 0.81, 1] } },
-        { "type": "scrollbox", "id": "scroll_left", "position": [288, 28], "size": [862, 156],
-          "child": { "type": "text", "id": "text_left", "fontSize": 23, "align": "left", "wrap": true,
-                     "color": [0.98, 0.93, 0.81, 1] } },
-        { "type": "scrollbox", "id": "scroll_right", "position": [30, 28], "size": [862, 156],
-          "child": { "type": "text", "id": "text_right", "fontSize": 23, "align": "left", "wrap": true,
-                     "color": [0.98, 0.93, 0.81, 1] } },
-        { "type": "text", "id": "hint", "text": "空格 / 自动继续", "textKey": "pal4.dialog.auto_hint", "fontSize": 14, "align": "right",
-          "color": [0.6, 0.62, 0.7, 1], "position": [960, 194], "size": [190, 22] },
-        { "type": "text", "id": "hint_right", "text": "空格 / 自动继续", "textKey": "pal4.dialog.auto_hint", "fontSize": 14, "align": "right",
-          "color": [0.6, 0.62, 0.7, 1], "position": [702, 194], "size": [190, 22] }
-      ]}
-    }
-  ]}
+  "root": {
+    "type": "canvas",
+    "children": [
+      {
+        "type": "border",
+        "anchor": "bottom_center",
+        "position": [
+          0,
+          -24
+        ],
+        "size": [
+          1280,
+          252
+        ],
+        "color": [
+          0.02,
+          0.03,
+          0.06,
+          0.92
+        ],
+        "child": {
+          "type": "canvas",
+          "children": [
+            {
+              "type": "scrollbox",
+              "id": "scroll",
+              "position": [
+                30,
+                30
+              ],
+              "size": [
+                1220,
+                182
+              ],
+              "child": {
+                "type": "richtext",
+                "id": "text",
+                "fontSize": 26,
+                "align": "left",
+                "wrap": true,
+                "color": [
+                  0.98,
+                  0.93,
+                  0.81,
+                  1
+                ]
+              }
+            },
+            {
+              "type": "scrollbox",
+              "id": "scroll_left",
+              "position": [
+                324,
+                30
+              ],
+              "size": [
+                920,
+                182
+              ],
+              "child": {
+                "type": "richtext",
+                "id": "text_left",
+                "fontSize": 26,
+                "align": "left",
+                "wrap": true,
+                "color": [
+                  0.98,
+                  0.93,
+                  0.81,
+                  1
+                ]
+              }
+            },
+            {
+              "type": "scrollbox",
+              "id": "scroll_right",
+              "position": [
+                30,
+                30
+              ],
+              "size": [
+                920,
+                182
+              ],
+              "child": {
+                "type": "richtext",
+                "id": "text_right",
+                "fontSize": 26,
+                "align": "left",
+                "wrap": true,
+                "color": [
+                  0.98,
+                  0.93,
+                  0.81,
+                  1
+                ]
+              }
+            },
+            {
+              "type": "text",
+              "id": "hint",
+              "text": "空格 / 自动继续",
+              "textKey": "pal4.dialog.auto_hint",
+              "fontSize": 16,
+              "align": "right",
+              "color": [
+                0.6,
+                0.62,
+                0.7,
+                1
+              ],
+              "position": [
+                1020,
+                222
+              ],
+              "size": [
+                230,
+                26
+              ]
+            },
+            {
+              "type": "text",
+              "id": "hint_right",
+              "text": "空格 / 自动继续",
+              "textKey": "pal4.dialog.auto_hint",
+              "fontSize": 16,
+              "align": "right",
+              "color": [
+                0.6,
+                0.62,
+                0.7,
+                1
+              ],
+              "position": [
+                720,
+                222
+              ],
+              "size": [
+                230,
+                26
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
 }

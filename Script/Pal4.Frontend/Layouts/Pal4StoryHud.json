@@ -1,0 +1,9 @@
+{
+  "root": { "type": "canvas", "children": [
+    { "type": "text", "id": "story_progress", "anchor": "top_right",
+      "position": [-30, 18], "size": [620, 44],
+      "fontSize": 26, "align": "right",
+      "color": [0.94, 0.85, 0.66, 1],
+      "shadowOffset": [2, 2], "shadowColor": [0, 0, 0, 0.85] }
+  ] }
+}

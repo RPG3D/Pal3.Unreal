@@ -7,6 +7,7 @@ namespace Pal4.Cli
     using System.IO;
     using System.Linq;
     using System.Numerics;
+    using System.Text.RegularExpressions;
     using Pal4.Core.Archive;
     using Pal4.Core.AngelScript;
     using Pal4.Core.Formats;
@@ -38,6 +39,16 @@ namespace Pal4.Cli
                         return RunScene(args);
                     case "strings":
                         return DumpStrings(args);
+                    case "markup":
+                        return Markup(args);
+                    case "strrefs":
+                        return StringRefs(args);
+                    case "disasm":
+                        return Disassemble(args);
+                    case "effect":
+                        return DumpEffect(args);
+                    case "hostrefs":
+                        return HostRefs(args);
                     case "smoke":
                         return Smoke(args);
                     case "evf":
@@ -114,6 +125,10 @@ namespace Pal4.Cli
             Console.WriteLine("  verify <script.cpk>             parse every .csb and print stats");
             Console.WriteLine("  run <script.cpk> <scene> <block> [frames] [--trace]");
             Console.WriteLine("  strings <script.cpk> <module> [count]");
+            Console.WriteLine("  markup <script.cpk> [module]    convert PAL4 dialog markup to URichTextBlock markup");
+            Console.WriteLine("  strrefs <script.cpk> <module> <text>  list functions that push a string");
+            Console.WriteLine("  disasm <script.cpk> <module> <fn> [count]  dump instructions");
+            Console.WriteLine("  effect <Effect.cpk> <name>      dump a parsed .eft effect");
             Console.WriteLine("  smoke <script.cpk> [frames] [--set-global slot=value]");
             Console.WriteLine("  evf <scenedata.cpk> <scene> <block>");
             Console.WriteLine("  play <script.cpk> <scenedata.cpk> [maxFramesPerStep] [--walk]");
@@ -269,6 +284,262 @@ namespace Pal4.Cli
             for (int i = 0; i < module.Strings.Count && i < count; i++)
             {
                 Console.WriteLine($"[{i}] {module.Strings[i]}");
+            }
+
+            return 0;
+        }
+
+        private static int StringRefs(string[] args)
+        {
+            if (args.Length < 4)
+            {
+                Console.Error.WriteLine("usage: strrefs <script.cpk> <module> <text>");
+                return 1;
+            }
+
+            using Pal4ScriptLibrary library = new Pal4ScriptLibrary(args[1]);
+            AsModule? module = library.GetModule(args[2]);
+            if (module == null)
+            {
+                Console.Error.WriteLine($"module '{args[2]}' not found");
+                return 1;
+            }
+
+            var indexes = new List<int>();
+            for (int i = 0; i < module.Strings.Count; i++)
+            {
+                if (module.Strings[i].Contains(args[3], StringComparison.OrdinalIgnoreCase))
+                {
+                    indexes.Add(i);
+                    Console.WriteLine($"#{i}: {module.Strings[i]}");
+                }
+            }
+
+            if (indexes.Count == 0)
+            {
+                Console.WriteLine("# no matching strings");
+                return 0;
+            }
+
+            foreach (AsFunction function in module.Functions)
+            {
+                foreach (AsInstruction instruction in function.Instructions)
+                {
+                    if ((AsOpcode)instruction.Opcode != AsOpcode.Str ||
+                        instruction.Operands.Length < 2)
+                    {
+                        continue;
+                    }
+
+                    int index = instruction.Operands[0] | (instruction.Operands[1] << 8);
+                    if (!indexes.Contains(index)) continue;
+                    Console.WriteLine($"fn={function.Name} off=0x{instruction.Offset:x} str={index}");
+                }
+            }
+
+            return 0;
+        }
+
+        private static int Disassemble(string[] args)
+        {
+            if (args.Length < 4)
+            {
+                Console.Error.WriteLine("usage: disasm <script.cpk> <module> <function> [count]");
+                return 1;
+            }
+
+            using Pal4ScriptLibrary library = new Pal4ScriptLibrary(args[1]);
+            AsModule? module = library.GetModule(args[2]);
+            if (module == null)
+            {
+                Console.Error.WriteLine($"module '{args[2]}' not found");
+                return 1;
+            }
+
+            AsFunction? function = module.Functions.Find(f =>
+                f.Name.Equals(args[3], StringComparison.OrdinalIgnoreCase));
+            if (function == null)
+            {
+                Console.Error.WriteLine($"function '{args[3]}' not found");
+                return 1;
+            }
+
+            int count = args.Length >= 5 && int.TryParse(args[4], out int parsed) ? parsed : 200;
+            foreach (AsInstruction instruction in function.Instructions)
+            {
+                var operands = new List<string>();
+                for (int i = 0; i + 3 < instruction.Operands.Length; i += 4)
+                {
+                    operands.Add(BitConverter.ToUInt32(instruction.Operands, i).ToString());
+                }
+                Console.WriteLine(
+                    $"{instruction.Offset:x4} {(AsOpcode)instruction.Opcode,-12} " +
+                    $"raw=[{string.Join(",", instruction.Operands.Select(b => b.ToString("x2")))}] " +
+                    $"u32=[{string.Join(",", operands)}]");
+                if (--count <= 0) break;
+            }
+
+            return 0;
+        }
+
+        private static int DumpEffect(string[] args)
+        {
+            if (args.Length < 3)
+            {
+                Console.Error.WriteLine("usage: effect <Effect.cpk> <name>");
+                return 1;
+            }
+
+            using Pal4.Core.Archive.Pal4CpkArchive archive =
+                Pal4.Core.Archive.Pal4CpkArchive.Open(args[1]);
+            Pal4.Core.Archive.Pal4CpkEntry? entry =
+                archive.FindByPath($"script/{args[2]}.eft") ?? archive.Find($"{args[2]}.eft");
+            if (entry == null)
+            {
+                Console.Error.WriteLine($"effect '{args[2]}' not found");
+                return 1;
+            }
+
+            Pal4EffectDefinition? definition =
+                Pal4EffectDefinition.Parse(args[2], archive.ReadAllBytes(entry));
+            if (definition == null)
+            {
+                Console.Error.WriteLine("parse failed");
+                return 1;
+            }
+
+            Console.WriteLine($"# {definition.Name}: objects={definition.Objects.Count} " +
+                              $"lifetime={definition.Lifetime:0.0}");
+            foreach (Pal4EffectObject effectObject in definition.Objects)
+            {
+                Console.WriteLine(
+                    $"{effectObject.Kind,-9} texture={effectObject.Texture} " +
+                    $"offset=({effectObject.Offset.X:0.#},{effectObject.Offset.Y:0.#},{effectObject.Offset.Z:0.#}) " +
+                    $"scale={effectObject.Scale:0.###} size=({effectObject.Width:0.#}x{effectObject.Height:0.#}) " +
+                    $"radius=({effectObject.TopRadius:0.#}/{effectObject.BottomRadius:0.#}h{effectObject.CylinderHeight:0.#}) " +
+                    $"particles={effectObject.MaxParticles} emit={effectObject.EmitCount}±{effectObject.EmitCountBias} " +
+                    $"gap={effectObject.EmitGap:0.##} life={effectObject.Life:0.#}±{effectObject.LifeBias:0.#} " +
+                    $"vel={effectObject.InitVelocity:0.#}±{effectObject.InitVelocityBias:0.#} " +
+                    $"start=({effectObject.StartSizeX:0.#}x{effectObject.StartSizeY:0.#}) " +
+                    $"end=({effectObject.EndSizeX:0.#}x{effectObject.EndSizeY:0.#}) " +
+                    $"color={effectObject.StartColor.R},{effectObject.StartColor.G}," +
+                    $"{effectObject.StartColor.B},{effectObject.StartColor.A}->" +
+                    $"{effectObject.EndColor.R},{effectObject.EndColor.G}," +
+                    $"{effectObject.EndColor.B},{effectObject.EndColor.A}");
+            }
+
+            return 0;
+        }
+
+        private static int HostRefs(string[] args)
+        {
+            if (args.Length < 3 || !int.TryParse(args[2], out int target))
+            {
+                Console.Error.WriteLine("usage: hostrefs <script.cpk> <hostIndex>");
+                return 1;
+            }
+
+            var context = new AsGlobalContext();
+            string hostName = target >= 0 && target < context.Functions.Count
+                ? context.Functions[target].Name
+                : "?";
+            Console.WriteLine($"# host #{target} {hostName}");
+            using Pal4ScriptLibrary library = new Pal4ScriptLibrary(args[1]);
+            int hits = 0;
+            foreach (Pal4CpkEntry entry in library.Entries)
+            {
+                if (!entry.FullPath.EndsWith(".csb", StringComparison.OrdinalIgnoreCase)) continue;
+                string moduleName = Path.GetFileNameWithoutExtension(entry.FullPath);
+                AsModule? module = library.GetModule(moduleName);
+                if (module == null) continue;
+                foreach (AsFunction function in module.Functions)
+                {
+                    foreach (AsInstruction instruction in function.Instructions)
+                    {
+                        if ((AsOpcode)instruction.Opcode != AsOpcode.CallSys ||
+                            instruction.Operands.Length < 4)
+                        {
+                            continue;
+                        }
+
+                        int operand = BitConverter.ToInt32(instruction.Operands, 0);
+                        if (-operand - 1 != target) continue;
+                        Console.WriteLine($"fn={moduleName}.{function.Name} off=0x{instruction.Offset:x}");
+                        hits++;
+                    }
+                }
+            }
+
+            Console.WriteLine($"# hits={hits}");
+            return 0;
+        }
+
+        private static int Markup(string[] args)
+        {
+            if (args.Length < 2)
+            {
+                Console.Error.WriteLine("usage: markup <script.cpk> [module]");
+                return 1;
+            }
+
+            string? onlyModule = args.Length >= 3 ? args[2] : null;
+            using Pal4ScriptLibrary library = new Pal4ScriptLibrary(args[1]);
+            int scanned = 0;
+            int tagged = 0;
+            var tagCounts = new SortedDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (Pal4CpkEntry entry in library.Entries)
+            {
+                if (!entry.FullPath.EndsWith(".csb", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string moduleName = Path.GetFileNameWithoutExtension(entry.FullPath);
+                if (onlyModule != null &&
+                    !moduleName.Equals(onlyModule, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                AsModule? module = library.GetModule(moduleName);
+                if (module == null)
+                {
+                    continue;
+                }
+
+                foreach (string text in module.Strings)
+                {
+                    scanned++;
+                    if (!text.Contains('<'))
+                    {
+                        continue;
+                    }
+
+                    bool recognized = false;
+                    foreach (Match match in Regex.Matches(text, "<(/?)(colour|color|dc[0-3]|br)\\b",
+                                 RegexOptions.IgnoreCase))
+                    {
+                        string tag = match.Groups[2].Value.ToLowerInvariant();
+                        tagCounts[tag] = tagCounts.TryGetValue(tag, out int count) ? count + 1 : 1;
+                        recognized = true;
+                    }
+
+                    if (!recognized)
+                    {
+                        continue;
+                    }
+
+                    tagged++;
+                    Console.WriteLine($"[{moduleName}] {text}");
+                    Console.WriteLine($"  -> {Pal4DialogMarkup.ToUnrealMarkup(text)}");
+                }
+            }
+
+            Console.WriteLine($"# scanned={scanned} tagged={tagged}");
+            foreach (KeyValuePair<string, int> pair in tagCounts)
+            {
+                Console.WriteLine($"# {pair.Key}={pair.Value}");
             }
 
             return 0;
@@ -1073,6 +1344,7 @@ namespace Pal4.Cli
                         pair => pair.Key + "=" + (pair.Value?.ToString() ?? "null")));
                 Console.WriteLine(
                     $"{obj.Name}	{obj.Model}	{obj.Kind}	({obj.Position.X:0.#},{obj.Position.Y:0.#},{obj.Position.Z:0.#})" +
+                    $"	examine={obj.ExamineFunction}	visible={obj.InitiallyVisible}	dist={obj.InteractionDistance:0.#}" +
                     (parameters.Length > 0 ? "	" + parameters : string.Empty));
             }
 
@@ -1899,6 +2171,7 @@ namespace Pal4.Cli
             bool trace = false;
             bool traceInstructions = false;
             string? functionName = null;
+            System.Numerics.Vector3? startPosition = null;
             List<(int Slot, uint Value)> globals = new List<(int, uint)>();
             for (int i = 4; i < args.Length; i++)
             {
@@ -1913,6 +2186,17 @@ namespace Pal4.Cli
                         uint.TryParse(parts[1], out uint value))
                     {
                         globals.Add((slot, value));
+                    }
+                }
+                else if (string.Equals(args[i], "--pos", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    string[] parts = args[++i].Split(',');
+                    if (parts.Length == 3 &&
+                        float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float px) &&
+                        float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float py) &&
+                        float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float pz))
+                    {
+                        startPosition = new System.Numerics.Vector3(px, py, pz);
                     }
                 }
                 else if (string.Equals(args[i], "--trace", StringComparison.OrdinalIgnoreCase))
@@ -1947,6 +2231,11 @@ namespace Pal4.Cli
             bool started = functionName == null
                 ? game.StartScene(scene, block)
                 : game.StartFunction(scene, functionName);
+            if (startPosition is { } initial)
+            {
+                game.DebugSetPlayerPosition(initial);
+                Console.WriteLine($"# start pos=({initial.X:0.#},{initial.Y:0.#},{initial.Z:0.#})");
+            }
             if (!started)
             {
                 return 3;

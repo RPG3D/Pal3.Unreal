@@ -36,6 +36,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout")
 	bool SetElementProgress(const FString& ElementId, float Percent);
 
+	/** Scrolls a JSON scrollbox back to the top (e.g. a rebuilt save list). */
+	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout")
+	bool ResetScrollBox(const FString& ElementId);
+
+	/** Scrolls a JSON scrollbox by DeltaSlateUnits (positive = down). */
+	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout")
+	bool ScrollScrollBoxBy(const FString& ElementId, float DeltaSlateUnits);
+
 	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout")
 	bool SetElementVisible(const FString& ElementId, bool bVisible);
 
@@ -70,9 +78,35 @@ public:
 
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 	virtual FReply NativeOnPreviewKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) override;
+	virtual FReply NativeOnMouseButtonDown(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
+	virtual FReply NativeOnMouseButtonUp(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
+	virtual FReply NativeOnMouseMove(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
+	virtual FReply NativeOnMouseWheel(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
+	virtual void NativeOnMouseCaptureLost(const FCaptureLostEvent& CaptureLostEvent) override;
+	virtual FReply NativeOnTouchStarted(const FGeometry& InGeometry, const FPointerEvent& InGestureEvent) override;
+	virtual FReply NativeOnTouchMoved(const FGeometry& InGeometry, const FPointerEvent& InGestureEvent) override;
+	virtual FReply NativeOnTouchEnded(const FGeometry& InGeometry, const FPointerEvent& InGestureEvent) override;
 
 private:
 	UWidget* BuildElement(const TSharedPtr<FJsonObject>& Element, UWidgetTree* Tree);
+
+	/** Configures drag-to-scroll on a JSON scrollbox (see "touchScroll"). */
+	bool IsInTouchScrollArea(const FVector2D& ScreenPosition) const;
+	void BeginTouchScroll(const FVector2D& ScreenPosition);
+	void UpdateTouchScroll(const FVector2D& ScreenPosition);
+	void EndTouchScroll(const FVector2D& ScreenPosition, bool bTap);
+
+	TWeakObjectPtr<class UScrollBox> TouchScrollBox;
+	FString TouchScrollRowPrefix;
+	float TouchScrollRowSpacing = 64.0f;
+	int32 TouchScrollRowCount = 0;
+	FVector2D TouchDragStart = FVector2D::ZeroVector;
+	FVector2D TouchDragStartLocal = FVector2D::ZeroVector;
+	float TouchDragStartOffset = 0.0f;
+	bool bTouchDragging = false;
+	bool bTouchMoved = false;
+	int32 TouchPointerIndex = INDEX_NONE;
+	bool bMouseDragging = false;
 
 	UPROPERTY()
 	TMap<FString, TObjectPtr<UWidget>> ElementsById;

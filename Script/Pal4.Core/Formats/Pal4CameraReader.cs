@@ -5,7 +5,16 @@ using System.Numerics;
 
 namespace Pal4.Core.Formats;
 
-public readonly record struct Pal4CameraPose(Vector3 Eye, Vector3 Target, float Roll);
+public readonly record struct Pal4CameraPose(Vector3 Eye, Vector3 Target, float Roll)
+{
+    /// <summary>The collision distance is a hard bound; only extension is eased.</summary>
+    public static float SmoothFollowDistance(float previous, float safeDistance, float deltaSeconds)
+    {
+        if (previous < 0) return safeDistance;
+        float alpha = 1f - MathF.Exp(-6f * Math.Clamp(deltaSeconds, 0f, 0.1f));
+        return MathF.Min(safeDistance, previous + (safeDistance - previous) * alpha);
+    }
+}
 
 internal readonly record struct Pal4CameraShot(Pal4CameraPose Pose, float Seconds, bool Cut);
 

@@ -2,6 +2,7 @@
 using Pal4.Core.AngelScript;
 using Pal4.Core.Formats;
 using Pal4.Core.Game;
+using Pal4.Core.UI;
 using System.Numerics;
 using UnrealSharp;
 using UnrealSharp.Attributes;
@@ -51,6 +52,12 @@ public partial class APal4Driver : AActor
     private AActor? _camera;
     private UCameraComponent? _cameraLens;
     private URuntimeJsonWidget? _dialogWidget;
+    private Pal4PromptScreen? _promptScreen;
+    private URuntimeJsonWidget? _storyHud;
+    private string? _shownStoryTitle;
+    private Pal4PoetryScreen? _poetryScreen;
+    private int _poetryRevision = -1;
+    private float _poetryAlpha;
     private URuntimeJsonWidget? _gameMenu;
     private URuntimeJsonWidget? _interactionHint;
     private string _interactionPrompt = string.Empty;
@@ -59,8 +66,11 @@ public partial class APal4Driver : AActor
     private Pal4PlayerView? _playerView;
     private Pal4SceneEntitiesView? _sceneEntities;
     private (string Scene, string Block)? _shownWorld;
+    private Pal4ScenePopulation? _shownPopulation;
     private (string? Scene, string? Block) _cameraBlock;
     private float? _freeCameraYaw;
+    private float _cameraDistance = -1f;
+    private bool _nightMode;
     private int _shownDialogCount;
     private string? _voiceDirectory;
     private int _dialogVoiceHandle;
@@ -74,9 +84,34 @@ public partial class APal4Driver : AActor
     private readonly List<(string Label, Pal4StoryPoint? Point, Pal4MazeExit? Exit)> _storyEntries = new();
     private Pal4LoadMenu? _loadMenu;
     private Pal4LoadingScreen? _sceneLoading;
+    private URuntimeJsonWidget? _diagnostics;
+    private bool _diagnosticsVisible;
+    private float _diagnosticsTimer;
+    private string _lastScriptName = "-";
+    private readonly Queue<string> _diagnosticLog = new();
+    private int _diagnosticLogVersion = -1;
+    private int _shownDiagnosticLogVersion = -1;
+    private Pal4SaveStore? _saveStore;
+    private URuntimeJsonWidget? _saveMenu;
+    private int _saveSelectedSlot;
+    private int _saveOverwriteSlot = -1;
+    private bool _saveReturnToGameMenu;
+    private readonly List<Pal4SaveSlotInfo> _saveEntries = new();
+    private Pal4SaveSnapshot? _pendingSaveSnapshot;
+    private int? _pendingNativeLoadSlot;
+    private float _pendingSaveApplyTime;
+    private bool _autoSaveWaitForWalk;
+    private float _autoSaveCooldown;
     private Pal4PendingArenaLoad? _trackedArenaLoad;
     private float _sceneLoadingWait;
     private float _sceneLoadingDismiss;
+    private Pal4WorldAssets? _worldAssets;
+    private bool _worldLoadActive;
+    private bool _loadingPinned;
+    private float _loadingPinTime;
+    private readonly System.Diagnostics.Stopwatch _worldLoadClock = new();
+    private Pal4EffectView? _effects;
+    private readonly List<(Pal4ScenePopulation Population, Pal4EffectPlay Effect)> _pendingEffects = new();
     private Pal4StoryPoint? _pendingStoryPoint;
     private readonly Pal4TouchStick _touchStick = new();
     private readonly Pal4TouchButtons _touchButtons = new();
@@ -256,7 +291,18 @@ public partial class APal4Driver : AActor
         base.EndPlay(endPlayReason);
     }
 
+    private readonly Pal4TickProfile _tickProfile = new();
+
     public override void Tick(float deltaTime)
+    {
+        using var trace = _tickProfile.Trace("PAL4.Tick");
+        _effects?.BeginFrame(deltaTime);
+        long start = _tickProfile.Begin();
+        try { TickFrame(deltaTime); }
+        finally { _effects?.EndFrame(); _tickProfile.End("total", start); }
+    }
+
+    private void TickFrame(float deltaTime)
     {
         base.Tick(deltaTime);
         if (_titleMenu != null)
@@ -278,6 +324,12 @@ public partial class APal4Driver : AActor
                 if (_titleMenu != null && !ReturnToLauncherRequested) _music?.Tick("p01-1", 0, muted: false);
                 return;
             }
+            if (_saveMenu != null)
+            {
+                TickNativeSaveMenu(null);
+                if (_titleMenu != null && !ReturnToLauncherRequested) _music?.Tick("p01-1", 0, muted: false);
+                return;
+            }
             if (title.ConsumeClickedButton(out var action))
             {
                 HandleStartMenuAction(action.ToString());
@@ -292,7 +344,76 @@ public partial class APal4Driver : AActor
             // delta; without a cap the scripted moves jump to their targets
             // in one tick and the characters appear to teleport.
             float simulationDelta = Math.Min(deltaTime, 0.05f);
+            UpdateDiagnostics(game, deltaTime);
+            // Keep the HUD in sync before the menu/save/loading early returns
+            // below; menus collapse it instead of dimming it under a backdrop.
+            UpdateStoryProgress(game);
+            UpdateNightMode(game);
+            _autoSaveCooldown = Math.Max(0f, _autoSaveCooldown - deltaTime);
+            if (_saveMenu != null)
+            {
+                TickNativeSaveMenu(game);
+                _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false,
+                    movie: false, jumpAvailable: false, interactionAvailable: false);
+                if (UGameplayStatics.GetPlayerController(0) is { } savePc) _touchStick.Tick(savePc, false, false);
+                HideInteractionHint();
+                _music?.Tick(game.CurrentMusic, game.MusicRevision, muted: false);
+                return;
+            }
             TickSceneLoading(game, deltaTime);
+            UpdateWorld(game);
+            if (_worldLoadActive)
+            {
+                // Build the block in small per-frame slices while the loading
+                // screen is up; scripts and input stay paused until the world
+                // (and its entities) are ready.
+                StepWorldLoading();
+                _sceneLoading?.Tick(deltaTime);
+                if (UGameplayStatics.GetPlayerController(0) is { } loadPc) _touchStick.Tick(loadPc, false, false);
+                _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false,
+                    movie: false, jumpAvailable: false, interactionAvailable: false);
+                HideInteractionHint();
+                _music?.Tick(game.CurrentMusic, game.MusicRevision, muted: false);
+                return;
+            }
+
+            // A loaded save restores NPCs/object overrides after the block
+            // init has settled (i.e. the player can act again).
+            if (_pendingSaveSnapshot is { } pending)
+            {
+                // The block init runs on the first normal game tick after the
+                // staged load; wait for it before applying actor/object state.
+                if (game.Ticks > 0 && game.CanWalk && !game.IsPlayerMoving)
+                {
+                    game.ApplySaveSnapshotAfterReady(pending);
+                    _pendingSaveSnapshot = null;
+                    _pendingSaveApplyTime = 0f;
+                    AddDiagnosticLog("[save] restored actor/object state");
+                }
+                else
+                {
+                    _pendingSaveApplyTime -= deltaTime;
+                    if (_pendingSaveApplyTime <= 0f)
+                    {
+                        UnrealSharp.Log.UnrealLogger.LogWarning("Pal4",
+                            "[pal4] save restore timed out before the player became controllable");
+                        // Do not continue with partial state or overwrite auto
+                        // slot 0 after silently abandoning the actor restore.
+                        ReturnToPal4Title();
+                        SetTitleError("读档未能完成场景初始化，请重试或选择其他存档。");
+                        return;
+                    }
+                }
+            }
+
+            // Auto-save once a freshly loaded block becomes controllable.
+            if (_autoSaveWaitForWalk && _pendingSaveSnapshot == null &&
+                game.Ticks > 0 && game.CanWalk && !game.IsPlayerMoving && _gameMenu == null)
+            {
+                _autoSaveWaitForWalk = false;
+                if (_autoSaveCooldown <= 0f) SaveAutoSlot(game);
+            }
+
             if (_storyMenu != null)
             {
                 // In-game checkpoint list: pause the world while it is open.
@@ -303,6 +424,20 @@ public partial class APal4Driver : AActor
                 if (_storyMenu != null) _music?.Tick(game.CurrentMusic, game.MusicRevision, muted: false);
                 return;
             }
+            if (_promptScreen?.Tick(game) == true)
+            {
+                if (!(_promptScreen?.Visible ?? false)) RestoreGameplayInput();
+                _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false,
+                    movie: false, jumpAvailable: false, interactionAvailable: false);
+                if (UGameplayStatics.GetPlayerController(0) is { } promptPc) _touchStick.Tick(promptPc, false, false);
+                StopDialogVoice();
+                TickSimulation(game, simulationDelta);
+                if (!UpdateWorld(game)) UpdateSceneViews(game, simulationDelta, walked: false);
+                HideInteractionHint();
+                _music?.Tick(game.CurrentMusic, game.MusicRevision, muted: false);
+                return;
+            }
+
             bool moviePending = game.PendingMovie != null;
             _touchButtons.Tick(inputBlocked: _gameMenu != null,
                 canWalk: game.CanWalk && !moviePending,
@@ -349,7 +484,18 @@ public partial class APal4Driver : AActor
                 ? _touchStick.Tick(controller, enabled: game.CanWalk, cameraEnabled: game.CanWalk)
                 : default;
             bool walked = ReadMovement(game, simulationDelta, touch);
-            game.Tick(simulationDelta);
+            TickSimulation(game, simulationDelta);
+            // giArenaLoad switches Population during this tick. Enter the
+            // loading phase before ticking views against the new block; no
+            // view may synchronously build models as a fallback.
+            if (UpdateWorld(game))
+            {
+                _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false,
+                    movie: false, jumpAvailable: false, interactionAvailable: false);
+                if (controller != null) _touchStick.Tick(controller, false, false);
+                HideInteractionHint();
+                return;
+            }
             bool playingMovie = TickMovie(game, deltaTime, readSkipInput: false);
             _music?.Tick(game.CurrentMusic, game.MusicRevision, muted: playingMovie);
             if (playingMovie)
@@ -357,21 +503,54 @@ public partial class APal4Driver : AActor
                 HideInteractionHint();
                 return;
             }
-            UpdateWorld(game);
-            _worldView?.Tick(simulationDelta);
+            UpdateSceneViews(game, simulationDelta, walked);
+        }
+    }
+
+    private void UpdateSceneViews(Pal4GameSession game, float simulationDelta, bool walked)
+    {
+        long start = _tickProfile.Begin();
+        _worldView?.Tick(simulationDelta);
+        _tickProfile.Step("water", ref start);
+        using (_tickProfile.Trace("PAL4.Entities.Update"))
+        {
             _sceneEntities?.Tick(game, simulationDelta);
-            // Manual movement uses the run clip; scripts still pick walk or run
-            // from the speed they set.
-            bool moving = walked || game.IsPlayerMoving;
-            // A scripted gesture (J14/J15...) must not override the walk/run
-            // animation while the character is translating, otherwise the
-            // actor slides to the target in an idle/gesture pose.
+        }
+        _tickProfile.Step("entities", ref start);
+        long allocation = _tickProfile.BeginAllocation();
+        using (_tickProfile.Trace("PAL4.Effects.Update"))
+        {
+            _effects?.Tick(game, simulationDelta,
+                _tickProfile.Enabled || _tickProfile.TraceEnabled ? _tickProfile : null);
+        }
+        _tickProfile.EndAllocation("effects", allocation);
+        _tickProfile.Step("effects", ref start);
+        // Manual movement uses the run clip; scripts still pick walk or run
+        // from the speed they set.
+        bool moving = walked || game.IsPlayerMoving;
+        // A scripted gesture (J14/J15...) must not override the walk/run
+        // animation while the character is translating, otherwise the
+        // actor slides to the target in an idle/gesture pose.
+        using (_tickProfile.Trace("PAL4.Leader.Update"))
+        {
             _playerView?.Tick(simulationDelta, moving,
                 walked || game.IsPlayerRunning, moving ? null : game.PlayerAction);
-            UpdatePlayerAndCamera(game);
-            UpdateDialog(game);
-            UpdateInteractionHint(game);
         }
+        _tickProfile.Step("leader", ref start);
+        UpdatePlayerAndCamera(game, simulationDelta);
+        _tickProfile.Step("camera", ref start);
+        UpdateDialog(game);
+        UpdatePoetry(game, simulationDelta);
+        _promptScreen?.Synchronize(game);
+        UpdateInteractionHint(game);
+        _tickProfile.Step("presentation", ref start);
+    }
+
+    private void TickSimulation(Pal4GameSession game, float deltaTime)
+    {
+        long start = _tickProfile.Begin();
+        game.Tick(deltaTime);
+        _tickProfile.End("simulation", start);
     }
 
     public string ExecutePal4Command(string command, string argument)
@@ -379,6 +558,32 @@ public partial class APal4Driver : AActor
         if (command == "title-action" && _titleMenu != null)
         {
             return HandleStartMenuAction(argument);
+        }
+
+        if (command == "save-menu-close" && _saveMenu != null)
+        {
+            CloseNativeSaveMenu();
+            _saveReturnToGameMenu = false;
+            RestoreInputAfterSaveMenu();
+            return "ok";
+        }
+
+        if (command == "save-menu-load" && _saveMenu != null)
+        {
+            if (!int.TryParse(argument, out int slot) ||
+                slot < 0 || slot > Pal4SaveStore.ManualSlots) return "bad-slot";
+            _saveStore ??= new Pal4SaveStore();
+            if (_saveStore.Read(slot) == null) return "not-found";
+            LoadNativeSlot(slot);
+            return "ok";
+        }
+
+        if (command == "start-story")
+        {
+            Pal4StoryPoint? point = Pal4StoryPoints.Find(argument);
+            if (point == null) return "not-found";
+            TryStartStoryPoint(point);
+            return "ok";
         }
 
         if (command == "load-page" && _loadMenu != null)
@@ -416,6 +621,70 @@ public partial class APal4Driver : AActor
 
         switch (command.ToLowerInvariant())
         {
+            case "prompt-state":
+            {
+                var prompt = game.Prompts.Current;
+                return System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    active = prompt != null, id = prompt?.Id, kind = prompt?.Kind.ToString(),
+                    text = prompt?.Text, choices = prompt?.Choices, defaultIndex = prompt?.DefaultIndex,
+                    visible = _promptScreen?.Visible == true, canWalk = game.CanWalk,
+                    function = game.Vm.CurrentFunctionName,
+                });
+            }
+            case "prompt-preview":
+            {
+                if (_gameMenu != null || _saveMenu != null || _storyMenu != null) return "menu-open";
+                try
+                {
+                    using var document = System.Text.Json.JsonDocument.Parse(argument);
+                    var root = document.RootElement;
+                    if (!root.TryGetProperty("kind", out var kindValue) ||
+                        kindValue.ValueKind != System.Text.Json.JsonValueKind.String ||
+                        !Enum.TryParse<Pal4PromptKind>(kindValue.GetString(), true, out var kind) ||
+                        !root.TryGetProperty("text", out var textValue) ||
+                        textValue.ValueKind != System.Text.Json.JsonValueKind.String) return "bad-preview";
+                    var choices = new List<string>();
+                    if (root.TryGetProperty("choices", out var items))
+                    {
+                        if (items.ValueKind != System.Text.Json.JsonValueKind.Array) return "bad-preview";
+                        foreach (var choiceElement in items.EnumerateArray())
+                        {
+                            if (choiceElement.ValueKind != System.Text.Json.JsonValueKind.String) return "bad-preview";
+                            choices.Add(choiceElement.GetString()!);
+                        }
+                    }
+                    int selected = 0;
+                    if (root.TryGetProperty("defaultIndex", out var defaultValue) &&
+                        !defaultValue.TryGetInt32(out selected)) return "bad-preview";
+                    return game.PreviewPrompt(kind, textValue.GetString()!, choices, selected) ? "ok" : "busy";
+                }
+                catch (System.Text.Json.JsonException) { return "bad-preview"; }
+                catch (InvalidOperationException) { return "bad-preview"; }
+            }
+            case "dialog-choose":
+            {
+                string[] parts = argument.Split(',', 2);
+                if (parts.Length != 2 || !long.TryParse(parts[0], out long id) ||
+                    !int.TryParse(parts[1], out int index)) return "bad-choice";
+                _promptScreen ??= new Pal4PromptScreen();
+                if (!_promptScreen.Choose(game, id, index)) return "stale-or-invalid-choice";
+                RestoreGameplayInput();
+                return "ok";
+            }
+            case "prompt-action":
+            {
+                string[] parts = argument.Split(',', 2);
+                if (parts.Length != 2 || !long.TryParse(parts[0], out long id)) return "bad-action";
+                if (game.Prompts.Current?.Id != id) return "stale-or-invalid-choice";
+                _promptScreen ??= new Pal4PromptScreen();
+                _promptScreen.Synchronize(game);
+                string result = _promptScreen.HandleAction(game, parts[1]);
+                if (game.Prompts.Current == null) RestoreGameplayInput();
+                return result;
+            }
+            case "object-visible":
+                return game.IsObjectVisible(argument) ? "true" : "false";
             case "status":
                 return $"scene={game.Scene}/{game.Block} data={game.DataBlock} fn={game.Vm.CurrentFunctionName} " +
                        $"running={game.Vm.IsRunning} dialogs={game.DialogCount} global0={game.GetSharedGlobal(0)} " +
@@ -429,6 +698,8 @@ public partial class APal4Driver : AActor
                        $"interaction={game.GetInteractionTarget()?.Name ?? "-"}";
             case "item-count":
                 return int.TryParse(argument, out int item) ? game.GetItemCount(item).ToString() : "bad-item";
+            case "party-state":
+                return System.Text.Json.JsonSerializer.Serialize(_sceneEntities?.PartySnapshot(game));
             case "menu-action":
                 return HandleGameMenuAction(game, argument);
             case "skip-movie":
@@ -439,6 +710,94 @@ public partial class APal4Driver : AActor
             case "advance":
                 AdvanceDialog(game);
                 return "ok";
+            case "dialog-preview":
+                game.ShowDebugDialog(argument);
+                return "ok";
+            case "poetry":
+            {
+                string[] parts = argument.Split(',');
+                if (parts.Length != 2 ||
+                    !int.TryParse(parts[0], out int poetryId) ||
+                    !int.TryParse(parts[1], out int show))
+                {
+                    return "bad-args";
+                }
+
+                game.SetPoetryVisible(poetryId, show != 0);
+                return "ok";
+            }
+            case "effect":
+            {
+                if (_effects == null || _game is not { } effectGame) return "no-session";
+                _effects.Play(new Pal4EffectPlay(argument.Trim(), effectGame.PlayerPosition,
+                    effectGame.PlayerAngle, 1, Loop: false, Anchor: "debug"));
+                return $"ok active={_effects.ActiveCount}";
+            }
+            case "effect-pos":
+            {
+                if (_effects == null) return "no-session";
+                string[] parts = argument.Split(',');
+                if (parts.Length != 4 ||
+                    !float.TryParse(parts[1], System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float fx) ||
+                    !float.TryParse(parts[2], System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float fy) ||
+                    !float.TryParse(parts[3], System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float fz))
+                {
+                    return "bad-args";
+                }
+
+                _effects.Play(new Pal4EffectPlay(parts[0].Trim(), new Vector3(fx, fy, fz),
+                    0f, 1, Loop: false, Anchor: "debug"));
+                return $"ok active={_effects.ActiveCount}";
+            }
+            case "night":
+                game.DebugSetTempGameState(
+                    string.Equals(argument, "on", StringComparison.OrdinalIgnoreCase) ? 1 : 0);
+                return game.IsNight ? "night" : "day";
+            case "effects":
+                return _effects == null
+                    ? "no-session"
+                    : $"active={_effects.ActiveCount} placements={_effects.PlacementCount}";
+            case "effects-detail":
+                return _effects?.Describe(argument) ?? "no-session";
+            case "effects-upload-stats":
+            {
+                string value = _effects?.UploadSummary ?? "no-session";
+                UnrealSharp.Log.UnrealLogger.Log("Pal4", "[pal4] effect uploads " + value);
+                return value;
+            }
+            case "effects-gpu":
+            {
+                if(argument=="on") _effects?.SetGpuBillboards(true);
+                else if(argument=="off") _effects?.SetGpuBillboards(false);
+                else if(argument!="" && argument!="stats") return "bad-effects-gpu-action";
+                string value=_effects?.GpuSummary??"no-session";
+                UnrealSharp.Log.UnrealLogger.Log("Pal4","[pal4] gpu billboards "+value);
+                return value;
+            }
+            case "tick-profile":
+            {
+                string value = _tickProfile.Control(argument);
+                // Android's per-line log limit otherwise truncates detailed JSON.
+                int parts = (value.Length + 599) / 600;
+                for (int i = 0; i < parts; i++)
+                    UnrealSharp.Log.UnrealLogger.Log("Pal4", $"[pal4] tick profile {i + 1}/{parts} " +
+                        value.Substring(i * 600, Math.Min(600, value.Length - i * 600)));
+                return value;
+            }
+            case "effects-state":
+                return System.Text.Json.JsonSerializer.Serialize(_effects?.Snapshot());
+            case "effect-placements":
+                return System.Text.Json.JsonSerializer.Serialize(game.Population.Objects
+                    .Where(o => o.Kind == GobKind.Effect && o.Parameters != null &&
+                        o.Parameters.ContainsKey("PAL4_GameObject-effect-name"))
+                    .Select(o => new {
+                        gob = o.Name, effect = o.Parameters!["PAL4_GameObject-effect-name"],
+                        position = new[] { o.Position.X, o.Position.Y, o.Position.Z },
+                        rotation = new[] { o.Rotation.X, o.Rotation.Y, o.Rotation.Z }, scale = o.Scale,
+                    }));
             case "fire":
                 return game.FireTrigger(argument) ? "ok" : "not-found";
             case "scene":
@@ -508,6 +867,87 @@ public partial class APal4Driver : AActor
                     new Vector3(values[3], values[4], values[5]));
                 return "ok";
             }
+            case "interact":
+                return game.TryInteract() ? "ok" : "no-target";
+            case "diagnostics":
+                SetDiagnosticsVisible(argument switch
+                {
+                    "on" => true,
+                    "off" => false,
+                    _ => !_diagnosticsVisible,
+                });
+                return _diagnosticsVisible ? "on" : "off";
+            case "native-save":
+            {
+                if (!int.TryParse(argument, out int slot) ||
+                    slot < 0 || slot > Pal4SaveStore.ManualSlots) return "bad-slot";
+                if (!game.CanWalk) return "not-controllable";
+                _saveStore ??= new Pal4SaveStore();
+                Pal4SaveSnapshot snapshot = game.CaptureSaveSnapshot();
+                if (!_saveStore.Write(slot, snapshot)) return "failed";
+                if (slot == Pal4SaveStore.AutoSlot) _autoSaveCooldown = 120f;
+                return $"ok slot={slot} scene={snapshot.Scene}/{snapshot.Block}";
+            }
+            case "native-load":
+            {
+                if (!int.TryParse(argument, out int slot) ||
+                    slot < 0 || slot > Pal4SaveStore.ManualSlots) return "bad-slot";
+                _saveStore ??= new Pal4SaveStore();
+                if (_saveStore.Read(slot) == null) return "not-found";
+                LoadNativeSlot(slot);
+                return "ok";
+            }
+            case "native-saves":
+            {
+                _saveStore ??= new Pal4SaveStore();
+                var text = new System.Text.StringBuilder();
+                foreach (Pal4SaveSlotInfo entry in _saveStore.List())
+                {
+                    if (text.Length > 0) text.Append("; ");
+                    text.Append($"{entry.Slot}:{entry.Scene}/{entry.Block}@{entry.Progress}");
+                }
+                return text.Length > 0 ? text.ToString() : "none";
+            }
+            case "save-menu-scroll":
+            {
+                if (_saveMenu == null) return "no-menu";
+                if (!float.TryParse(argument, System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float delta))
+                {
+                    return "bad-delta";
+                }
+
+                _saveMenu.ScrollScrollBoxBy("save_slots", delta);
+                return "ok";
+            }
+            case "save-menu-select":
+            {
+                if (_saveMenu == null) return "no-menu";
+                if (!int.TryParse(argument, out int slot) ||
+                    slot < Pal4SaveStore.AutoSlot || slot > Pal4SaveStore.ManualSlots) return "bad-slot";
+                _saveSelectedSlot = slot;
+                _saveOverwriteSlot = -1;
+                RefreshNativeSaveMenu();
+                return "ok";
+            }
+            case "save-menu-save":
+            {
+                if (_saveMenu == null) return "no-menu";
+                if (!int.TryParse(argument, out int slot) ||
+                    slot <= Pal4SaveStore.AutoSlot || slot > Pal4SaveStore.ManualSlots) return "bad-slot";
+                if (!game.CanWalk) return "not-controllable";
+                SaveNativeSlot(game, slot);
+                return "ok";
+            }
+            case "load-state":
+                return $"canWalk={game.CanWalk} locked={game.IsPlayerLocked} vm={game.Vm.IsRunning} " +
+                       $"moving={game.IsPlayerMoving} pending={game.PendingArenaLoad != null} " +
+                       $"worldLoad={_worldLoadActive} pinned={_loadingPinned} screen={_sceneLoading != null} " +
+                       $"stick={_touchStick.Visible} night={game.IsNight}";
+            case "script-fn":
+                return game.Scene is { } scriptScene && game.StartFunction(scriptScene, argument)
+                    ? "ok"
+                    : "failed";
             case "jump-info":
             {
                 Vector3 landing = default;
@@ -596,6 +1036,8 @@ public partial class APal4Driver : AActor
                 {
                     _gameMenu = CreateInteractiveLayout("Pal4GameMenu.xml", "Pal4GameMenuTheme.json");
                     RefreshAutoDialogueLabel(game);
+                    // Keep the menu button in sync with RC diagnostics commands.
+                    RefreshDiagnosticsLabel();
                     return "ok";
                 }
                 catch (Exception error)
@@ -616,6 +1058,15 @@ public partial class APal4Driver : AActor
                     _dialogWidget?.SetElementTextValue("hint_right", hint);
                 }
                 return "ok";
+            case "pal4_menu_diagnostics" when _gameMenu != null:
+                SetDiagnosticsVisible(!_diagnosticsVisible);
+                return "ok";
+            case "pal4_menu_saves" when _gameMenu != null:
+            case "pal4_menu_save" when _gameMenu != null:
+            case "pal4_menu_load" when _gameMenu != null:
+                if (!OpenNativeSaveMenu(returnToGameMenu: true)) return "unavailable";
+                RemoveGameMenu();
+                return "ok";
             case "pal4_menu_story" when _gameMenu != null:
                 // Reuse the title-screen checkpoint list; the world is paused
                 // while it is open and a selection restarts the session.
@@ -632,9 +1083,27 @@ public partial class APal4Driver : AActor
                 RemoveGameMenu();
                 RestoreGameplayInput();
                 return "ok";
+            case "pal4_menu_mainmenu" when _gameMenu != null:
+                RemoveGameMenu();
+                ReturnToPal4Title();
+                return "ok";
             default:
                 return "unavailable";
         }
+    }
+
+    /// <summary>
+    /// Returns to the PAL4 title (not the GameHost launcher): closes overlays,
+    /// disposes the session (world meshes, entities, player, camera, CPKs) and
+    /// rebuilds the title menu plus its ZJM backdrop.
+    /// </summary>
+    private void ReturnToPal4Title()
+    {
+        CloseStoryMenu();
+        CloseLoadMenu(restoreTitle: false);
+        CloseNativeSaveMenu();
+        ReleaseSession();
+        ShowTitleMenu();
     }
 
     private void RefreshAutoDialogueLabel(Pal4GameSession game)
@@ -654,9 +1123,9 @@ public partial class APal4Driver : AActor
 
     /// <summary>
     /// Shows the original loading screen while a script-requested block load
-    /// is pending. The block is entered one frame after the screen has had a
-    /// chance to render, and the screen is held briefly afterwards so the
-    /// world upload happens underneath it.
+    /// is pending, and keeps it up while the staged world upload runs. The
+    /// block is entered one frame after the screen has had a chance to
+    /// render; the screen is dismissed 0.5s after the world is ready.
     /// </summary>
     private void TickSceneLoading(Pal4GameSession game, float deltaTime)
     {
@@ -677,7 +1146,7 @@ public partial class APal4Driver : AActor
                 }
 
                 _sceneLoadingWait = 0.25f;
-                _sceneLoading ??= Pal4LoadingScreen.TryCreate(ResolveDataRoot());
+                EnsureLoadingScreen();
                 if (_sceneLoading == null)
                 {
                     // No ui.cpk or loading.xml: do not hold the VM hostage.
@@ -702,12 +1171,493 @@ public partial class APal4Driver : AActor
         _trackedArenaLoad = null;
         if (_sceneLoading == null) return;
         _sceneLoading.Tick(deltaTime);
+        if (_worldLoadActive)
+        {
+            _sceneLoadingDismiss = 0f;
+            return;
+        }
+
+        if (_loadingPinned)
+        {
+            // A session that never produces a block must not pin a black
+            // screen forever (e.g. a script that faults during startup).
+            _loadingPinTime += deltaTime;
+            if (_loadingPinTime < 5f)
+            {
+                _sceneLoadingDismiss = 0f;
+                return;
+            }
+
+            _loadingPinned = false;
+        }
+
         _sceneLoadingDismiss += deltaTime;
         if (_sceneLoadingDismiss >= 0.5f)
         {
             _sceneLoading.Dispose();
             _sceneLoading = null;
         }
+    }
+
+    private void EnsureLoadingScreen()
+    {
+        _sceneLoading ??= Pal4LoadingScreen.TryCreate(ResolveDataRoot());
+    }
+
+    private void CloseSceneLoading()
+    {
+        _loadingPinned = false;
+        _loadingPinTime = 0f;
+        _worldLoadActive = false;
+        _sceneLoading?.Dispose();
+        _sceneLoading = null;
+    }
+
+    private void StepWorldLoading()
+    {
+        // Keep the frame under ~8ms; each item may decode a DDS and create a
+        // procedural mesh section, so check the clock between items.
+        _worldLoadClock.Restart();
+        while (_worldLoadClock.ElapsedMilliseconds < 8)
+        {
+            bool worldDone = _worldView?.UploadComplete != false;
+            bool entitiesDone = _sceneEntities is not { } entities || !entities.BuildActive;
+            if (worldDone && entitiesDone)
+            {
+                CompleteWorldLoading();
+                return;
+            }
+
+            if (!worldDone)
+            {
+                _worldView!.StepUpload(1);
+            }
+            else if (_sceneEntities is { } pendingEntities)
+            {
+                pendingEntities.StepScene(1);
+            }
+        }
+
+        UpdateWorldProgress();
+    }
+
+    private void CompleteWorldLoading()
+    {
+        _worldLoadActive = false;
+        _loadingPinned = false;
+        _loadingPinTime = 0f;
+        ApplySceneFog(_worldView?.Fog ?? Pal4FogSettings.None);
+        _sceneLoading?.SetProgress(1f);
+        _sceneLoadingDismiss = 0f;
+        _worldView?.FinishUpload();
+        _worldAssets?.Dispose();
+        _worldAssets = null;
+        _worldLoadClock.Reset();
+        _autoSaveWaitForWalk = true;
+    }
+
+    private void UpdateWorldProgress()
+    {
+        if (_sceneLoading == null) return;
+        int worldTotal = _worldView?.UploadTotal ?? 0;
+        int worldDone = _worldView?.UploadDone ?? 0;
+        int entityTotal = _sceneEntities?.BuildTotal ?? 0;
+        int entityDone = _sceneEntities?.BuildDone ?? 0;
+        int total = worldTotal + entityTotal;
+        if (total <= 0) return;
+        _sceneLoading.SetProgress((float)(worldDone + entityDone) / total);
+    }
+
+    private void PlayEffect(Pal4EffectPlay request)
+    {
+        if (_game is { } game && !ReferenceEquals(_shownPopulation, game.Population))
+            _pendingEffects.Add((game.Population, request));
+        else _effects?.Play(request);
+    }
+
+    private void StopEffect(string anchor) => _effects?.Stop(anchor);
+
+    private void AddDiagnosticLog(string message)
+    {
+        if (string.IsNullOrEmpty(message)) return;
+        string text = message.Replace('\n', ' ').Replace('\r', ' ');
+        if (text.Length > 140) text = text[..140] + "…";
+        if (_diagnosticLog.Count >= 64) _diagnosticLog.Dequeue();
+        _diagnosticLog.Enqueue(text);
+        _diagnosticLogVersion++;
+    }
+
+    private void SetDiagnosticsVisible(bool visible)
+    {
+        _diagnosticsVisible = visible;
+        if (!visible)
+        {
+            if (_diagnostics != null)
+            {
+                URuntimeJsonWidgetLibrary.RemoveJsonWidget(_diagnostics);
+                _diagnostics = null;
+            }
+        }
+        else if (_game != null)
+        {
+            _diagnostics ??= URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
+                LayoutFolder + "Pal4Diagnostics.json", 120, false);
+            if (_diagnostics == null)
+            {
+                _diagnosticsVisible = false;
+            }
+            else
+            {
+                _diagnosticsTimer = 0f;
+                _shownDiagnosticLogVersion = -1;
+            }
+        }
+
+        RefreshDiagnosticsLabel();
+    }
+
+    private void RefreshDiagnosticsLabel()
+    {
+        _gameMenu?.SetElementText("pal4_menu_diagnostics",
+            _diagnosticsVisible ? "诊断面板 · 开" : "诊断面板 · 关");
+    }
+
+    private void UpdateDiagnostics(Pal4GameSession game, float deltaTime)
+    {
+        if (!_diagnosticsVisible || _diagnostics == null) return;
+        _diagnosticsTimer -= deltaTime;
+        if (_diagnosticsTimer > 0f) return;
+        _diagnosticsTimer = 0.2f;
+
+        string function = game.Vm.CurrentFunctionName;
+        if (!string.IsNullOrEmpty(function) && function != "<none>")
+        {
+            _lastScriptName = $"{game.Scene}.{function}";
+        }
+
+        Vector3 position = game.PlayerPosition;
+        string status =
+            $"script={_lastScriptName}\n" +
+            $"scene={game.Scene}/{game.Block} data={game.DataBlock} global0={game.GetSharedGlobal(0)}\n" +
+            $"vm={game.Vm.IsRunning} dialogs={game.DialogCount} faults={game.FaultCount} " +
+            $"aborts={game.AbortCount} canWalk={game.CanWalk} locked={game.IsPlayerLocked}\n" +
+            $"pendingLoad={game.PendingArenaLoad != null} worldLoad={_worldLoadActive} " +
+            $"loading={_sceneLoading != null}\n" +
+            $"pos=({position.X:0.#},{position.Y:0.#},{position.Z:0.#}) angle={game.PlayerAngle:0.#}";
+        _diagnostics.SetElementText("diag_status", status);
+
+        if (_diagnosticLogVersion != _shownDiagnosticLogVersion)
+        {
+            var lines = new System.Text.StringBuilder();
+            int skip = Math.Max(0, _diagnosticLog.Count - 10);
+            int index = 0;
+            foreach (string line in _diagnosticLog)
+            {
+                if (index++ < skip) continue;
+                lines.AppendLine(line);
+            }
+
+            _diagnostics.SetElementText("diag_lines", lines.ToString());
+            _shownDiagnosticLogVersion = _diagnosticLogVersion;
+        }
+    }
+
+    private bool OpenNativeSaveMenu(bool returnToGameMenu)
+    {
+        if (_saveMenu != null) return false;
+        _saveStore ??= new Pal4SaveStore();
+        _saveEntries.Clear();
+        _saveEntries.AddRange(_saveStore.List());
+        try
+        {
+            FVector2D viewport = UWidgetLayoutLibrary.ViewportSize;
+            double dpi = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
+            _saveMenu = URuntimeJsonWidgetLibrary.CreateJsonWidget(
+                Pal4SaveMenuLayout.Build(viewport.X / dpi, viewport.Y / dpi), 120);
+        }
+        catch (Exception error)
+        {
+            UnrealSharp.Log.UnrealLogger.LogError("Pal4", "[pal4] cannot open save menu: " + error);
+            return false;
+        }
+
+        if (_saveMenu == null) return false;
+        _saveReturnToGameMenu = returnToGameMenu && _game != null;
+        _saveSelectedSlot = Pal4SaveStore.AutoSlot;
+        _saveOverwriteSlot = -1;
+        RefreshNativeSaveMenu();
+        _saveMenu.ResetScrollBox("save_slots");
+        // Keep the title/menu visible behind the panel; only the interactive
+        // save screen takes input.
+        return true;
+    }
+
+    private void CloseNativeSaveMenu()
+    {
+        if (_saveMenu == null) return;
+        URuntimeJsonWidgetLibrary.RemoveJsonWidget(_saveMenu);
+        _saveMenu = null;
+    }
+
+    private void RefreshNativeSaveMenu()
+    {
+        if (_saveMenu is not { } menu) return;
+        for (int slot = Pal4SaveStore.AutoSlot; slot <= Pal4SaveStore.ManualSlots; slot++)
+        {
+            Pal4SaveSlotInfo? entry = FindSaveEntry(slot);
+            string selection = slot == _saveSelectedSlot ? "> " : string.Empty;
+            string text;
+            if (entry != null)
+            {
+                string story = Pal4StoryProgress.Describe(entry.Progress, null, null);
+                string map = Pal4AreaNames.Resolve(entry.Scene, entry.Block, entry.Progress);
+                if (map.Length == 0) map = entry.Scene + "/" + entry.Block;
+                string date = entry.SavedAtUtc.ToLocalTime().ToString("yyyy.MM.dd HH:mm");
+                string label = slot == Pal4SaveStore.AutoSlot ? "自动存档" : $"存档 {slot:00}";
+                // Keep the metadata together; let the available row width wrap
+                // naturally instead of forcing a separate map/date line.
+                text = $"{selection}{label} · {story} · {map} · {date}";
+            }
+            else
+            {
+                string label = slot == Pal4SaveStore.AutoSlot ? "自动存档" : $"槽位 {slot}";
+                text = $"{selection}{label} · 空";
+            }
+
+            menu.SetElementText($"slot_{slot}", text);
+        }
+
+        RefreshSaveSelection();
+        menu.SetElementText("menu_status", string.Empty);
+    }
+
+    private void RefreshSaveSelection()
+    {
+        if (_saveMenu is not { } menu) return;
+        int slot = _saveSelectedSlot;
+        Pal4SaveSlotInfo? entry = FindSaveEntry(slot);
+        menu.SetElementText("selected_slot_title",
+            slot == Pal4SaveStore.AutoSlot ? "自动存档" : $"存档 {slot}");
+
+        if (entry != null)
+        {
+            string story = Pal4StoryProgress.Describe(entry.Progress, null, null);
+            string map = Pal4AreaNames.Resolve(entry.Scene, entry.Block, entry.Progress);
+            menu.SetElementText("selected_slot_status",
+                (story.Length > 0 ? story + "\n" : string.Empty) +
+                (map.Length > 0 ? map + "\n" : string.Empty) +
+                $"{entry.Scene}/{entry.Block} · {entry.Progress}\n" +
+                $"游玩 {FormatSavePlayTime(entry.PlaySeconds)}\n" +
+                $"{entry.SavedAtUtc.ToLocalTime():yyyy.MM.dd HH:mm}");
+        }
+        else
+        {
+            menu.SetElementText("selected_slot_status", "空存档");
+        }
+
+        bool canSave = slot > Pal4SaveStore.AutoSlot && _game is { CanWalk: true };
+        menu.SetElementVisible("load_selected", entry != null);
+        menu.SetElementVisible("save_selected", canSave);
+        menu.SetElementVisible("save_hint", !canSave);
+        menu.SetElementVisible("saves_original", _game == null);
+        menu.SetElementText("save_hint",
+            slot == Pal4SaveStore.AutoSlot ? "由系统自动写入"
+            : _game == null ? "进入游戏后可存档"
+            : "角色可操作时可存档");
+        menu.SetElementText("save_selected",
+            _saveOverwriteSlot == slot ? "确认覆盖存档" : "写入存档");
+    }
+
+    private void TickNativeSaveMenu(Pal4GameSession? game)
+    {
+        if (_saveMenu is not { } menu) return;
+        if (!menu.ConsumeClickedButton(out var clicked)) return;
+
+        string action = clicked.ToString();
+        if (string.Equals(action, "save_close", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(action, "saves_back", StringComparison.OrdinalIgnoreCase))
+        {
+            CloseNativeSaveMenu();
+            if (_saveReturnToGameMenu && game != null)
+            {
+                _saveReturnToGameMenu = false;
+                HandleGameMenuAction(game, "open");
+            }
+            else
+            {
+                RestoreInputAfterSaveMenu();
+            }
+            return;
+        }
+
+        if (string.Equals(action, "saves_original", StringComparison.OrdinalIgnoreCase))
+        {
+            // Title-only escape hatch for the original 83 Steam saves.
+            CloseNativeSaveMenu();
+            OpenSaveMenu();
+            return;
+        }
+
+        if (string.Equals(action, "save_scroll_up", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(action, "save_scroll_down", StringComparison.OrdinalIgnoreCase))
+        {
+            // Touch drags often start on a slot button, which captures the
+            // gesture; explicit paging keeps the list usable on Android.
+            float delta = action.EndsWith("up", StringComparison.OrdinalIgnoreCase) ? -448f : 448f;
+            menu.ScrollScrollBoxBy("save_slots", delta);
+            return;
+        }
+
+        if (action.StartsWith("slot_", StringComparison.OrdinalIgnoreCase) &&
+            int.TryParse(action.AsSpan(5), out int clickedSlot) &&
+            clickedSlot >= Pal4SaveStore.AutoSlot && clickedSlot <= Pal4SaveStore.ManualSlots)
+        {
+            if (clickedSlot == _saveSelectedSlot) return;
+            _saveSelectedSlot = clickedSlot;
+            _saveOverwriteSlot = -1;
+            RefreshNativeSaveMenu();
+            return;
+        }
+
+        if (string.Equals(action, "load_selected", StringComparison.OrdinalIgnoreCase))
+        {
+            if (FindSaveEntry(_saveSelectedSlot) == null)
+            {
+                menu.SetElementText("menu_status", "该槽位没有存档。");
+                return;
+            }
+
+            LoadNativeSlot(_saveSelectedSlot);
+            return;
+        }
+
+        if (string.Equals(action, "save_selected", StringComparison.OrdinalIgnoreCase))
+        {
+            if (game is not { CanWalk: true } || _saveSelectedSlot <= Pal4SaveStore.AutoSlot)
+            {
+                menu.SetElementText("menu_status", "当前状态不能存档。");
+                return;
+            }
+
+            if (_saveOverwriteSlot != _saveSelectedSlot && FindSaveEntry(_saveSelectedSlot) != null)
+            {
+                _saveOverwriteSlot = _saveSelectedSlot;
+                RefreshSaveSelection();
+                menu.SetElementText("menu_status",
+                    $"再次点击“确认覆盖存档”覆盖槽位 {_saveSelectedSlot}。");
+                return;
+            }
+
+            SaveNativeSlot(game, _saveSelectedSlot);
+        }
+    }
+
+    private void RestoreInputAfterSaveMenu()
+    {
+        if (_game != null)
+        {
+            RestoreGameplayInput();
+            return;
+        }
+
+        if (UGameplayStatics.GetPlayerController(0) is { } titlePc)
+        {
+            // Back at the title: keep UMG input alive for the title buttons.
+            WidgetLibrary.SetInputModeGameAndUI(titlePc, null, EMouseLockMode.DoNotLock,
+                hideCursorDuringCapture: false, flushInput: true);
+            titlePc.ShowMouseCursor = true;
+        }
+    }
+
+    private void SaveNativeSlot(Pal4GameSession game, int slot)
+    {
+        _saveStore ??= new Pal4SaveStore();
+        Pal4SaveSnapshot snapshot = game.CaptureSaveSnapshot();
+        if (!_saveStore.Write(slot, snapshot))
+        {
+            _saveMenu?.SetElementText("menu_status", "写入存档失败，请查看日志。");
+            return;
+        }
+
+        AddDiagnosticLog($"[save] slot {slot} {snapshot.Scene}/{snapshot.Block} progress={snapshot.Globals[0]}");
+        _saveEntries.Clear();
+        _saveEntries.AddRange(_saveStore.List());
+        _saveOverwriteSlot = -1;
+        RefreshNativeSaveMenu();
+        _saveMenu?.SetElementText("menu_status", $"已保存到槽位 {slot}。");
+    }
+
+    private void SaveAutoSlot(Pal4GameSession game)
+    {
+        if (!game.CanWalk) return;
+        _saveStore ??= new Pal4SaveStore();
+        Pal4SaveSnapshot snapshot = game.CaptureSaveSnapshot();
+        if (!_saveStore.Write(Pal4SaveStore.AutoSlot, snapshot)) return;
+        _autoSaveCooldown = 120f;
+        AddDiagnosticLog(
+            $"[save] auto slot 0 {snapshot.Scene}/{snapshot.Block} " +
+            $"progress={(snapshot.Globals.Count > 0 ? snapshot.Globals[0] : 0)}");
+    }
+
+    private void LoadNativeSlot(int slot)
+    {
+        _pendingNativeLoadSlot = null;
+        _saveStore ??= new Pal4SaveStore();
+        Pal4SaveSnapshot? snapshot = _saveStore.Read(slot);
+        if (snapshot == null)
+        {
+            if (_saveMenu != null) _saveMenu.SetElementText("menu_status", "读取存档失败。");
+            else SetTitleError("读取存档失败，请重新选择存档。");
+            return;
+        }
+
+        _saveReturnToGameMenu = false;
+        CloseNativeSaveMenu();
+        bool inGame = _game != null;
+        if (inGame) ReleaseSession();
+        try
+        {
+            if (!StartSessionCore(null, snapshot))
+            {
+                // The selected slot must survive the folder/permission UI;
+                // retrying a null story point would otherwise start NewGame.
+                _pendingNativeLoadSlot = slot;
+                CloseSceneLoading();
+                if (inGame) ShowTitleMenu();
+                _titleMenu?.SetElementText("title_error", "等待游戏数据目录授权，完成后继续读取所选存档。");
+                return;
+            }
+        }
+        catch (Exception error)
+        {
+            ReleaseSession();
+            if (inGame) ShowTitleMenu();
+            _titleMenu?.SetElementText("title_error", "读档失败：" + error.Message);
+            UnrealSharp.Log.UnrealLogger.LogError("Pal4", $"[pal4] load save {slot} failed: {error}");
+            return;
+        }
+
+        _pendingStoryPoint = null;
+        CloseStoryMenu();
+        CloseLoadMenu(restoreTitle: false);
+        _music?.Stop();
+        RemoveTitleMenu();
+        RestoreGameplayInput();
+    }
+
+    private Pal4SaveSlotInfo? FindSaveEntry(int slot)
+    {
+        foreach (Pal4SaveSlotInfo entry in _saveEntries)
+        {
+            if (entry.Slot == slot) return entry;
+        }
+
+        return null;
+    }
+
+    private static string FormatSavePlayTime(int seconds)
+    {
+        return $"{seconds / 3600}:{seconds / 60 % 60:00}:{seconds % 60:00}";
     }
 
     private bool TickMovie(Pal4GameSession game, float deltaTime, bool readSkipInput,
@@ -744,9 +1694,16 @@ public partial class APal4Driver : AActor
             return "unknown-action";
         }
 
+        _pendingNativeLoadSlot = null;
         try
         {
-            if (!StartSession()) return "waiting";
+            if (!StartSession())
+            {
+                // Waiting for the mobile data permission: the session did not
+                // start, so drop the pinned loading screen again.
+                CloseSceneLoading();
+                return "waiting";
+            }
         }
         catch (Exception error)
         {
@@ -776,7 +1733,7 @@ public partial class APal4Driver : AActor
             case "BtnExit":
                 return HandleTitleAction("title_return");
             case "BtnLoadGame":
-                return OpenSaveMenu();
+                return OpenNativeSaveMenu(returnToGameMenu: false) ? "ok" : "unavailable";
             case "BtnMovie":
             case "BtnInfomation":
             case "BtnAboutPal":
@@ -796,6 +1753,20 @@ public partial class APal4Driver : AActor
     /// </summary>
     private string OpenSaveMenu()
     {
+        try
+        {
+            return OpenSaveMenuCore();
+        }
+        catch (Exception error)
+        {
+            UnrealSharp.Log.UnrealLogger.LogError("Pal4", "[pal4] open save menu failed: " + error);
+            _titleMenu?.SetElementText("title_error", "打开存档界面失败：" + error.Message);
+            return "error";
+        }
+    }
+
+    private string OpenSaveMenuCore()
+    {
         if (_loadMenu != null) return "open";
         string? dataRoot = ResolveDataRoot();
         if (string.IsNullOrWhiteSpace(dataRoot))
@@ -804,11 +1775,19 @@ public partial class APal4Driver : AActor
             return "no-data";
         }
 
-        if (Pal4SaveFile.Enumerate(dataRoot).Count == 0)
+        string saveDirectory = Pal4SaveFile.FindSaveDirectory(dataRoot);
+        IReadOnlyList<Pal4SaveSlot> slots = Pal4SaveFile.Enumerate(dataRoot);
+        if (slots.Count == 0)
         {
-            _titleMenu?.SetElementText("title_error", "没有找到存档（save 目录为空）。");
+            UnrealSharp.Log.UnrealLogger.LogWarning(
+                "Pal4", $"[pal4] no saves under '{saveDirectory}' (data root '{dataRoot}')");
+            _titleMenu?.SetElementText("title_error",
+                $"没有找到存档：{saveDirectory}；请把原版 save/*.dat 和 *.png 放到这里。");
             return "no-saves";
         }
+
+        UnrealSharp.Log.UnrealLogger.Log("Pal4",
+            $"[pal4] load menu: {slots.Count} saves from '{saveDirectory}'");
 
         FVector2D viewport = UWidgetLayoutLibrary.ViewportSize;
         double viewportScale = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
@@ -931,7 +1910,7 @@ public partial class APal4Driver : AActor
             _storyMenu = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
                 LayoutFolder + "Pal4StoryMenu.json", 110, true);
         }
-        catch (Exception error) when (error is IOException or InvalidDataException)
+        catch (Exception error)
         {
             UnrealSharp.Log.UnrealLogger.LogError("Pal4", "[pal4] cannot open story menu: " + error.Message);
             _titleMenu?.SetElementText("title_error", "无法打开剧情点列表：" + error.Message);
@@ -1001,7 +1980,7 @@ public partial class APal4Driver : AActor
             int.TryParse(action.AsSpan(6), out int slot) && slot < StoryRowsPerPage)
         {
             int index = _storyPage * StoryRowsPerPage + slot;
-            if (index >= _storyEntries.Count) return;
+            if (slot < 0 || index < 0 || index >= _storyEntries.Count) return;
             (string label, Pal4StoryPoint? point, Pal4MazeExit? exit) = _storyEntries[index];
             if (exit != null)
             {
@@ -1033,6 +2012,7 @@ public partial class APal4Driver : AActor
 
     private void TryStartStoryPoint(Pal4StoryPoint point)
     {
+        _pendingNativeLoadSlot = null;
         // Called from the title screen (no session yet) or the in-game menu.
         // In-game the current session must go first; otherwise its player,
         // camera, world view and scene entities survive behind the checkpoint
@@ -1047,6 +2027,7 @@ public partial class APal4Driver : AActor
                 // Waiting for the mobile data folder/permission. That flow is
                 // serviced by the title-screen tick, so in-game we must return
                 // to the title instead of leaving a dead list over no session.
+                CloseSceneLoading();
                 if (inGame)
                 {
                     CloseStoryMenu();
@@ -1091,7 +2072,7 @@ public partial class APal4Driver : AActor
 
     private bool StartSession() => StartSessionCore(null);
 
-    private bool StartSessionCore(Pal4StoryPoint? point)
+    private bool StartSessionCore(Pal4StoryPoint? point, Pal4SaveSnapshot? restore = null)
     {
         string? resolved = ResolveDataRoot() ?? PromptForDataRoot();
         if (!HasGameData(resolved))
@@ -1105,6 +2086,15 @@ public partial class APal4Driver : AActor
         }
 
         string dataRoot = resolved!;
+
+        // Show the original loading screen before opening the CPKs and
+        // starting the script; it stays pinned until the first staged world
+        // upload begins, so story-point starts are not a blank frame.
+        _sceneLoading?.Dispose();
+        _sceneLoading = Pal4LoadingScreen.TryCreate(dataRoot);
+        _loadingPinned = _sceneLoading != null;
+        _loadingPinTime = 0f;
+        _sceneLoading?.SetProgress(-1f);
 
         // The title menu is created before a data folder may have been chosen
         // (desktop folder picker / iOS grant), so its player can have no root.
@@ -1127,13 +2117,33 @@ public partial class APal4Driver : AActor
             WaitForMoviePlayback = true,
             WaitForArenaLoading = true,
         };
-        game.Log += message => UnrealSharp.Log.UnrealLogger.Log("Pal4", message);
-        bool started = point != null ? game.StartAtStoryPoint(point) : game.StartNewGame();
+        game.Log += message =>
+        {
+            UnrealSharp.Log.UnrealLogger.Log("Pal4", message);
+            AddDiagnosticLog(message);
+        };
+        _diagnosticLog.Clear();
+        _diagnosticLogVersion++;
+        AddDiagnosticLog(point == null
+            ? "[session] new-game"
+            : $"[session] {point.Id} -> {point.Scene}/{point.Block}");
+        bool started;
+        if (restore != null)
+        {
+            started = game.StartFromSaveSnapshot(restore);
+        }
+        else
+        {
+            started = point != null ? game.StartAtStoryPoint(point) : game.StartNewGame();
+        }
+
         if (!started)
         {
-            throw new InvalidOperationException(point != null
-                ? $"Cannot start story point '{point.Id}'."
-                : "Cannot start the PAL4 NewGame script.");
+            throw new InvalidOperationException(restore != null
+                ? $"Cannot load save '{restore.Scene}/{restore.Block}'."
+                : point != null
+                    ? $"Cannot start story point '{point.Id}'."
+                    : "Cannot start the PAL4 NewGame script.");
         }
 
         string cachePath = Path.GetFullPath(Path.Combine(UProjectFileLibrary.SavedDirectory, "Movies", "PAL4"));
@@ -1150,10 +2160,19 @@ public partial class APal4Driver : AActor
         }
         SpawnPlayer(dataRoot);
         _sceneEntities = new Pal4SceneEntitiesView(dataRoot);
+        _effects = new Pal4EffectView(dataRoot, this);
+        game.EffectPlayRequested += PlayEffect;
+        game.EffectStopRequested += StopEffect;
         SpawnCamera();
         CreateDialogWidget();
+        _promptScreen = new Pal4PromptScreen();
+        CreateStoryHud();
         _game = game;
         _pendingStoryPoint = null;
+        _pendingSaveSnapshot = restore;
+        _pendingSaveApplyTime = restore != null ? 120f : 0f;
+        _autoSaveWaitForWalk = false;
+        _autoSaveCooldown = restore != null ? 120f : 0f;
         return true;
     }
 
@@ -1161,6 +2180,28 @@ public partial class APal4Driver : AActor
     {
         _sceneLoading?.Dispose();
         _sceneLoading = null;
+        if (_diagnostics != null)
+        {
+            URuntimeJsonWidgetLibrary.RemoveJsonWidget(_diagnostics);
+            _diagnostics = null;
+        }
+        _diagnosticsVisible = false;
+        _diagnosticsTimer = 0f;
+        CloseNativeSaveMenu();
+        _saveReturnToGameMenu = false;
+        _saveOverwriteSlot = -1;
+        _pendingSaveSnapshot = null;
+        _pendingNativeLoadSlot = null;
+        _pendingSaveApplyTime = 0f;
+        _autoSaveWaitForWalk = false;
+        _autoSaveCooldown = 0f;
+        _nightMode = false;
+        _worldAssets?.Dispose();
+        _worldAssets = null;
+        _worldLoadActive = false;
+        _loadingPinned = false;
+        _loadingPinTime = 0f;
+        _worldLoadClock.Reset();
         _jumpHint?.Dispose();
         _jumpHint = null;
         _jumpSpot = false;
@@ -1170,6 +2211,8 @@ public partial class APal4Driver : AActor
         if (_interactionHint != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_interactionHint);
         _interactionHint = null;
         StopDialogVoice();
+        _promptScreen?.Dispose();
+        _promptScreen = null;
         _voiceDirectory = null;
         _game = null;
         _movies?.Dispose();
@@ -1178,6 +2221,9 @@ public partial class APal4Driver : AActor
         _portraits = null;
         _sceneEntities?.Dispose();
         _sceneEntities = null;
+        _effects?.Dispose();
+        _effects = null;
+        _pendingEffects.Clear();
         _sceneData?.Dispose();
         _sceneData = null;
         _library?.Dispose();
@@ -1188,6 +2234,17 @@ public partial class APal4Driver : AActor
             URuntimeJsonWidgetLibrary.RemoveJsonWidget(_dialogWidget);
             _dialogWidget = null;
         }
+
+        if (_storyHud != null)
+        {
+            URuntimeJsonWidgetLibrary.RemoveJsonWidget(_storyHud);
+            _storyHud = null;
+        }
+        _shownStoryTitle = null;
+        _poetryScreen?.Dispose();
+        _poetryScreen = null;
+        _poetryRevision = -1;
+        _poetryAlpha = 0f;
 
         if (_camera is { } camera && camera.IsValid())
         {
@@ -1207,6 +2264,7 @@ public partial class APal4Driver : AActor
         _worldView?.Dispose();
         _worldView = null;
         _shownWorld = null;
+        _shownPopulation = null;
         _cameraBlock = default;
         _freeCameraYaw = null;
         _shownDialogCount = 0;
@@ -1392,6 +2450,11 @@ public partial class APal4Driver : AActor
 
     private void RetryPendingStart()
     {
+        if (_pendingNativeLoadSlot is { } slot)
+        {
+            LoadNativeSlot(slot);
+            return;
+        }
         Pal4StoryPoint? point = _pendingStoryPoint;
         _pendingStoryPoint = null;
         if (point != null)
@@ -1461,6 +2524,7 @@ public partial class APal4Driver : AActor
         _cameraLens.AspectRatioAxisConstraint = EAspectRatioAxisConstraint.AspectRatio_MaintainXFOV;
         _cameraLens.FieldOfView = GetCameraFieldOfView();
         ConfigureCameraLens(_cameraLens);
+        ApplyNightMode(_nightMode);
         UGameplayStatics.GetPlayerController(0)?.SetViewTargetWithBlend(_camera, 0f);
     }
 
@@ -1504,7 +2568,7 @@ public partial class APal4Driver : AActor
         _dialogWidget.SetElementVisible("hint_right", false);
     }
 
-    private void UpdatePlayerAndCamera(Pal4GameSession game)
+    private void UpdatePlayerAndCamera(Pal4GameSession game, float deltaTime)
     {
         if (_player == null || _camera == null)
         {
@@ -1522,11 +2586,15 @@ public partial class APal4Driver : AActor
         {
             _cameraBlock = block;
             _freeCameraYaw = null;
+            _cameraDistance = -1f;
         }
 
-        if (game.ScriptCameraPose is { } scripted)
+        if ((game.DebugCameraPose ?? game.ScriptCameraPose) is { } scripted)
         {
             ApplyCamera(scripted);
+            // Returning from a scripted shot re-initializes the follow
+            // distance instead of easing from a completely different pose.
+            _cameraDistance = -1f;
             return;
         }
 
@@ -1540,6 +2608,20 @@ public partial class APal4Driver : AActor
         Vector3 eye = game.Scene is { } scene && game.Block is { } sceneBlock
             ? _sceneData?.ConstrainCamera(scene, sceneBlock, focus, desiredEye) ?? desiredEye
             : desiredEye;
+
+        // The occlusion probe can shorten the boom instantly; ease the boom
+        // length so a wall does not snap the camera into the player. Pulling
+        // in is fast (avoid seeing through the wall), extending is slower.
+        Vector3 desiredOffset = desiredEye - focus;
+        Vector3 constrainedOffset = eye - focus;
+        float targetDistance = constrainedOffset.Length();
+        _cameraDistance = Pal4CameraPose.SmoothFollowDistance(_cameraDistance, targetDistance, deltaTime);
+
+        if (desiredOffset.LengthSquared() > 1e-6f)
+        {
+            eye = focus + Vector3.Normalize(desiredOffset) * _cameraDistance;
+        }
+
         var follow = new Pal4CameraPose(eye, focus, 0);
         game.FollowCameraPose = follow;
         ApplyCamera(follow);
@@ -1643,7 +2725,7 @@ public partial class APal4Driver : AActor
         // and the analog stick keeps the faster rate. PAL4_MOUSE_SENSITIVITY
         // overrides the mouse value for tuning without a rebuild.
         const float keyboardTurnSpeed = 120f;
-        const float touchTurnSpeed = 220f;
+        const float touchTurnSpeed = 200f;
         float mouseTurnDegreesPerPixel = MouseSensitivity;
         // The stick's +X is screen-right. Positive yaw turns the view left in
         // this mapping (the mouse needs -mouseX for the same reason), so the
@@ -1683,9 +2765,10 @@ public partial class APal4Driver : AActor
         // keyboard+touch never exceed full speed.
         float magnitude = direction.Length();
         if (magnitude > 1f) direction /= magnitude;
-        // Manual movement uses the original PAL4 run speed; the player view
-        // therefore plays C03 instead of the much slower C02 walk cycle.
-        const float runSpeed = 150f;
+        // Manual movement uses the original PAL4 run speed (+50% after
+        // play-testing); the player view therefore plays C03 instead of the
+        // much slower C02 walk cycle.
+        const float runSpeed = 225f;
         return magnitude > 1e-4f && game.TryWalkPlayer(direction * (runSpeed * deltaTime));
     }
 
@@ -1754,29 +2837,49 @@ public partial class APal4Driver : AActor
         if (_interactionHint != null) _interactionHint.Visibility = ESlateVisibility.Collapsed;
     }
 
-    private void UpdateWorld(Pal4GameSession game)
+    private bool UpdateWorld(Pal4GameSession game)
     {
-        if (game.Scene is not { } scene || game.Block is not { } block || _shownWorld == (scene, block))
+        if (game.Scene is not { } scene || game.Block is not { } block ||
+            (_shownWorld == (scene, block) && ReferenceEquals(_shownPopulation, game.Population)))
         {
-            return;
+            return false;
         }
 
         _shownWorld = (scene, block);
+        _shownPopulation = game.Population;
         _worldView?.Clear();
+        _worldAssets?.Dispose();
+        _worldAssets = null;
+        EnsureLoadingScreen();
+        _sceneLoading?.SetProgress(0f);
+        _sceneEntities?.BeginScene(game);
+        _effects?.BeginScene(game);
+        foreach (var pending in _pendingEffects)
+            if (ReferenceEquals(pending.Population, game.Population)) _effects?.Play(pending.Effect);
+        _pendingEffects.Clear();
+        _worldLoadActive = true;
+        _loadingPinned = false;
+        _loadingPinTime = 0f;
         try
         {
-            using Pal4WorldAssets? world = _sceneData?.OpenWorld(scene, block);
-            if (world != null)
+            _worldAssets = _sceneData?.OpenWorld(scene, block);
+            if (_worldAssets != null)
             {
                 _worldView ??= new Pal4WorldView(this);
-                _worldView.Upload(world);
-                ApplySceneFog(_worldView.Fog);
+                // BuildSections runs here; the per-section texture decode and
+                // mesh upload are applied a few steps per frame by
+                // StepWorldLoading so a big block never blocks one frame.
+                _worldView.BeginUpload(_worldAssets);
             }
         }
         catch (Exception error) when (error is InvalidDataException or IOException)
         {
+            _worldAssets?.Dispose();
+            _worldAssets = null;
+            _worldView?.Clear();
             UnrealSharp.Log.UnrealLogger.LogError("Pal4", $"Cannot show BSP for {scene}/{block}: {error.Message}");
         }
+        return true;
     }
 
     /// <summary>
@@ -1813,6 +2916,102 @@ public partial class APal4Driver : AActor
             $"start={fog.Start:0} end={fog.End:0} density={fog.Density:0.#####}");
     }
 
+    private void CreateStoryHud()
+    {
+        try
+        {
+            _storyHud = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
+                LayoutFolder + "Pal4StoryHud.json", 85, false);
+        }
+        catch (Exception error)
+        {
+            _storyHud = null;
+            UnrealSharp.Log.UnrealLogger.LogWarning("Pal4",
+                "[pal4] story progress layout failed: " + error.Message);
+        }
+
+        _shownStoryTitle = null;
+    }
+
+    private void UpdateStoryProgress(Pal4GameSession game)
+    {
+        if (_storyHud == null) return;
+
+        // The menu backdrop covers the whole screen and sits above the HUD;
+        // collapse the HUD while a menu/panel is open instead of dimming it.
+        bool menuOpen = _gameMenu != null || _saveMenu != null || _storyMenu != null ||
+                        _loadMenu != null || _diagnosticsVisible;
+        ESlateVisibility visibility = menuOpen
+            ? ESlateVisibility.Collapsed
+            : ESlateVisibility.HitTestInvisible;
+        if (_storyHud.Visibility != visibility) _storyHud.Visibility = visibility;
+
+        uint progress = game.GetSharedGlobal(0);
+        string story = Pal4StoryProgress.Describe(progress, game.Scene, game.Block);
+        if (string.Equals(story, _shownStoryTitle, StringComparison.Ordinal)) return;
+        _shownStoryTitle = story;
+        _storyHud.SetElementText("story_progress", story.Length > 0 ? "剧情 · " + story : string.Empty);
+    }
+
+    private void UpdateNightMode(Pal4GameSession game)
+    {
+        if (game.IsNight == _nightMode) return;
+        _nightMode = game.IsNight;
+        ApplyNightMode(_nightMode);
+        AddDiagnosticLog($"[light] night={_nightMode}");
+    }
+
+    /// <summary>
+    /// Port-side approximation for giSetTempGameState(1). This display grade
+    /// is separate from the original EFT weather restored by Pal4EffectView;
+    /// the original D3D9 capture does not establish these gain coefficients.
+    /// </summary>
+    private void ApplyNightMode(bool night)
+    {
+        if (_cameraLens == null) return;
+        FPostProcessSettings settings = _cameraLens.PostProcessSettings;
+        settings.Override_ColorGain = night;
+        settings.Override_ColorSaturation = night;
+        if (night)
+        {
+            settings.ColorGain = new FVector4(0.40, 0.47, 0.78, 1.0);
+            settings.ColorSaturation = new FVector4(0.82, 0.82, 0.82, 1.0);
+        }
+
+        _cameraLens.PostProcessSettings = settings;
+    }
+
+    private void UpdatePoetry(Pal4GameSession game, float deltaTime)
+    {
+        if (game.PoetryRevision != _poetryRevision)
+        {
+            _poetryRevision = game.PoetryRevision;
+            if (game.IsPoetryVisible)
+            {
+                FVector2D viewport = UWidgetLayoutLibrary.ViewportSize;
+                double viewportScale = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
+                _poetryScreen?.Dispose();
+                _poetryScreen = Pal4PoetryScreen.TryCreate(ResolveDataRoot(), game.PoetryId,
+                    viewport.X / viewportScale, viewport.Y / viewportScale);
+                _poetryAlpha = 0f;
+            }
+        }
+
+        if (_poetryScreen == null) return;
+        float target = game.IsPoetryVisible ? 1f : 0f;
+        float rate = target > _poetryAlpha ? 6f : 4f;
+        float alpha = 1f - MathF.Exp(-rate * Math.Clamp(deltaTime, 0f, 0.1f));
+        _poetryAlpha += (target - _poetryAlpha) * alpha;
+        if (MathF.Abs(target - _poetryAlpha) < 0.01f) _poetryAlpha = target;
+        _poetryScreen.SetOpacity(_poetryAlpha);
+        if (!game.IsPoetryVisible && _poetryAlpha <= 0.01f)
+        {
+            _poetryScreen.Dispose();
+            _poetryScreen = null;
+            _poetryAlpha = 0f;
+        }
+    }
+
     private void UpdateDialog(Pal4GameSession game)
     {
         if (_shownDialogCount != game.DialogCount)
@@ -1827,7 +3026,7 @@ public partial class APal4Driver : AActor
                 dialogue.SetElementVisible("scroll_left", portraitLeft);
                 dialogue.SetElementVisible("scroll_right", portraitRight);
                 dialogue.SetElementText(portraitLeft ? "text_left" : portraitRight ? "text_right" : "text",
-                    game.LastDialogText ?? string.Empty);
+                    Pal4DialogMarkup.ToUnrealMarkup(game.LastDialogText));
                 dialogue.SetElementVisible("hint", !portraitRight);
                 dialogue.SetElementVisible("hint_right", portraitRight);
             }

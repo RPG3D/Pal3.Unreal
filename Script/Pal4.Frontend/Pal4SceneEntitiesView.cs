@@ -17,12 +17,40 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
     private readonly List<CharacterView> _npcs = new();
     private readonly Dictionary<(string Folder, string Name), UMaterialInterface> _propMaterials = new();
     private readonly List<UTexture2D> _propTextures = new();
+    private readonly Queue<GobPlacement> _stagingProps = new();
+    private readonly Queue<NpcPlacement> _stagingNpcs = new();
+    private readonly Queue<Pal4PartyMember> _stagingParty = new();
+    private readonly Dictionary<int, CharacterView> _party = new();
     private Pal4ScenePopulation? _population;
-    private CharacterView? _companion;
+    private bool _building;
+    private int _visibilityRevision = -1;
 
     public int PropCount => _props.Count;
     public int NpcCount => _npcs.Count;
-    public bool CompanionVisible => _companion?.Visible == true;
+    public bool CompanionVisible => _party.Values.Any(view => view.Visible);
+
+    public object PartySnapshot(Pal4GameSession game) => Pal4PartyMembers.All.Where(m => m.Slot != 0)
+        .Select(member =>
+        {
+            bool hasPose = game.TryGetPlayerPose(member.Slot, out Pal4CharacterPose pose);
+            _party.TryGetValue(member.Slot, out CharacterView? view);
+            return new
+            {
+                slot = member.Slot, name = member.Name, model = member.Model,
+                loaded = view != null, hasPose, requestedVisible = hasPose && pose.Visible,
+                renderedVisible = view?.Visible == true,
+                position = new[] { pose.Position.X, pose.Position.Y, pose.Position.Z },
+                actor = view?.Actor.Name.ToString(),
+            };
+        }).ToArray();
+
+    /// <summary>Total GOB/NPC models queued for the current block.</summary>
+    public int BuildTotal { get; private set; }
+
+    /// <summary>Models already loaded by <see cref="StepScene"/>.</summary>
+    public int BuildDone { get; private set; }
+
+    public bool BuildActive => _building;
 
     public bool TryGetPropHintPosition(string name, out FVector position)
     {
@@ -40,68 +68,146 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
 
     public void Tick(Pal4GameSession game, float deltaTime)
     {
-        if (!ReferenceEquals(_population, game.Population))
-        {
-            BuildScene(game);
-        }
+        // Only the driver's loading phase may create models. A script can
+        // change Population during Tick; never turn that into an unbounded
+        // synchronous load (or render the previous block against new poses).
+        if (_building || !ReferenceEquals(_population, game.Population)) return;
 
-        foreach (PropView prop in _props)
+        // Static GOB visibility only changes when a script flips an override;
+        // do not walk every prop every frame (village scenes have dozens).
+        if (_visibilityRevision != game.VisibilityRevision)
         {
-            bool visible = game.TryGetObjectVisible(prop.Definition.Name, out bool overrideVisible)
-                ? overrideVisible
-                : prop.Definition.InitiallyVisible;
-            if (prop.Visible != visible)
+            _visibilityRevision = game.VisibilityRevision;
+            foreach (PropView prop in _props)
             {
-                prop.Visible = visible;
-                prop.Actor.ActorHiddenInGame = !visible;
-                UnrealSharp.Log.UnrealLogger.Log("Pal4", $"[pal4] GOB {prop.Definition.Name} visible={visible}");
+                bool visible = game.TryGetObjectVisible(prop.Definition.Name, out bool overrideVisible)
+                    ? overrideVisible
+                    : prop.Definition.InitiallyVisible;
+                if (prop.Visible != visible)
+                {
+                    prop.Visible = visible;
+                    prop.Actor.ActorHiddenInGame = !visible;
+                    UnrealSharp.Log.UnrealLogger.Log("Pal4", $"[pal4] GOB {prop.Definition.Name} visible={visible}");
+                }
             }
         }
 
+        // Only animate NPCs close enough to matter. Village scenes can carry
+        // dozens of villagers; ticking every skeleton every frame is the hot
+        // spot during entry cutscenes (stat UObjects points at the driver
+        // Tick). Far characters still get their transform/visibility updated.
+        Vector3 player = game.PlayerPosition;
         foreach (CharacterView npc in _npcs)
         {
-            if (game.TryGetNpcPose(npc.Name, out Pal4CharacterPose pose))
-            {
-                UpdateCharacter(npc, pose, deltaTime);
-            }
+            if (!game.TryGetNpcPose(npc.Name, out Pal4CharacterPose pose)) continue;
+            float dx = pose.Position.X - player.X;
+            float dz = pose.Position.Z - player.Z;
+            // Moving characters stay animated even when far away (cutscenes
+            // can focus on a distant actor); idle villagers far from the
+            // player skip skeletal work.
+            bool animate = pose.Moving || dx * dx + dz * dz <= 3000f * 3000f;
+            UpdateCharacter(npc, pose, deltaTime, animate);
         }
 
-        if (game.TryGetPlayerPose(1, out Pal4CharacterPose companion))
+        foreach (var pair in _party)
         {
-            if (_companion == null && companion.Visible)
+            if (game.TryGetPlayerPose(pair.Key, out Pal4CharacterPose pose))
             {
-                _companion = LoadCharacter("player slot 1", "103", "C01");
+                UpdateCharacter(pair.Value, pose, deltaTime, animate: true);
             }
-
-            if (_companion != null)
+            else if (pair.Value.Visible)
             {
-                UpdateCharacter(_companion, companion, deltaTime);
+                // Loading a snapshot can remove an old slot's state entirely.
+                // Cached models must not retain the previous scene's visibility.
+                pair.Value.Visible = false;
+                pair.Value.Actor.ActorHiddenInGame = true;
             }
         }
     }
 
-    private void BuildScene(Pal4GameSession game)
+    /// <summary>Queues every GOB/NPC model of the new block for staged loading.</summary>
+    public void BeginScene(Pal4GameSession game)
     {
         ClearScene();
         _population = game.Population;
         foreach (GobPlacement placement in _population.Objects)
         {
-            if (placement.HasMesh)
-            {
-                LoadProp(placement);
-            }
+            if (placement.HasMesh) _stagingProps.Enqueue(placement);
         }
 
         foreach (NpcPlacement placement in _population.Npcs)
         {
-            if (LoadCharacter(placement.Name, placement.Model, placement.IdleAnimation) is { } view)
-            {
-                _npcs.Add(view);
-            }
+            _stagingNpcs.Enqueue(placement);
         }
 
+        // The three party models are bounded, session-owned resources. Prepare
+        // them through the existing per-frame loading phase, before a cutscene
+        // first shows a slot, instead of loading it synchronously in Tick.
+        foreach (Pal4PartyMember member in Pal4PartyMembers.All)
+            if (member.Slot != 0 && !_party.ContainsKey(member.Slot)) _stagingParty.Enqueue(member);
+
+        BuildTotal = _stagingProps.Count + _stagingNpcs.Count + _stagingParty.Count;
+        BuildDone = 0;
+        _visibilityRevision = -1;
+        _building = BuildTotal > 0;
         UnrealSharp.Log.UnrealLogger.Log("Pal4",
-            $"[pal4] scene entities {game.Scene}/{game.Block}: {_props.Count} GOB meshes, {_npcs.Count} NPC meshes");
+            $"[pal4] scene entities {game.Scene}/{game.Block}: staged {_stagingProps.Count} GOB, {_stagingNpcs.Count} NPC");
+        if (!_building) LogSceneSummary();
+    }
+
+    /// <summary>Loads at most <paramref name="maxModels"/> queued GOB/NPC models.</summary>
+    public int StepScene(int maxModels)
+    {
+        if (!_building) return 0;
+        int loaded = 0;
+        while (_building && loaded < maxModels)
+        {
+            // A broken GOB/NPC asset must not abort the whole staged load or
+            // throw out of the driver tick; log it and keep stepping.
+            try
+            {
+                if (_stagingProps.Count > 0)
+                {
+                    LoadProp(_stagingProps.Dequeue());
+                }
+                else if (_stagingNpcs.Count > 0)
+                {
+                    NpcPlacement placement = _stagingNpcs.Dequeue();
+                    if (LoadCharacter(placement.Name, placement.Model, placement.IdleAnimation) is { } view)
+                    {
+                        _npcs.Add(view);
+                    }
+                }
+                else if (_stagingParty.Count > 0)
+                {
+                    Pal4PartyMember member = _stagingParty.Dequeue();
+                    if (LoadCharacter($"player slot {member.Slot}", member.Model, "C01") is { } view)
+                        _party.Add(member.Slot, view);
+                }
+                else
+                {
+                    _building = false;
+                    break;
+                }
+            }
+            catch (Exception error)
+            {
+                UnrealSharp.Log.UnrealLogger.LogError("Pal4",
+                    $"[pal4] scene entity load failed: {error}");
+            }
+
+            BuildDone++;
+            loaded++;
+        }
+
+        if (!_building) LogSceneSummary();
+        return loaded;
+    }
+
+    private void LogSceneSummary()
+    {
+        UnrealSharp.Log.UnrealLogger.Log("Pal4",
+            $"[pal4] scene entities loaded: {_props.Count} GOB meshes, {_npcs.Count} NPC meshes");
     }
 
     private void LoadProp(GobPlacement definition)
@@ -118,6 +224,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
             actor = SpawnActor();
             actor.ActorHiddenInGame = true;
             UProceduralMeshComponent mesh = actor.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
+            mesh.CastShadow = false; // PAL4 props use the unlit imported-material path.
             float radians = MathF.PI / 180f;
             Vector3 rotation = definition.Rotation * radians;
             Matrix4x4 local = Matrix4x4.CreateScale(definition.Scale)
@@ -203,7 +310,8 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         spawnMethod: ESpawnActorCollisionHandlingMethod.AlwaysSpawn)
         ?? throw new InvalidOperationException("Cannot spawn PAL4 scene actor");
 
-    private static void UpdateCharacter(CharacterView view, Pal4CharacterPose pose, float deltaTime)
+    private static void UpdateCharacter(CharacterView view, Pal4CharacterPose pose, float deltaTime,
+        bool animate)
     {
         if (view.Visible != pose.Visible)
         {
@@ -220,12 +328,20 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         Vector3 position = pose.Position;
         view.Actor.SetActorLocation(Pal4WorldView.ToUnreal(position.X, position.Y, position.Z));
         view.Actor.SetActorRotation(new FRotator(0, Pal4WorldView.ToUnrealYaw(pose.Angle), 0));
-        view.Model.Tick(deltaTime, pose.Moving, pose.Running,
-            pose.Moving ? null : pose.Action);
+        if (animate)
+        {
+            view.Model.Tick(deltaTime, pose.Moving, pose.Running,
+                pose.Moving ? null : pose.Action);
+        }
     }
 
     private void ClearScene()
     {
+        foreach (CharacterView player in _party.Values)
+        {
+            player.Visible = false;
+            if (player.Actor.IsValid()) player.Actor.ActorHiddenInGame = true;
+        }
         foreach (PropView prop in _props)
         {
             if (prop.Actor.IsValid())
@@ -253,12 +369,20 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         _npcs.Clear();
         _propMaterials.Clear();
         _propTextures.Clear();
+        _stagingProps.Clear();
+        _stagingNpcs.Clear();
+        _stagingParty.Clear();
+        _population = null;
+        _building = false;
+        BuildTotal = 0;
+        BuildDone = 0;
     }
 
     public void Dispose()
     {
         ClearScene();
-        _companion?.Dispose();
+        foreach (CharacterView player in _party.Values) player.Dispose();
+        _party.Clear();
         _objects.Dispose();
     }
 
