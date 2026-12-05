@@ -73,6 +73,15 @@ namespace Pal4.Core.AngelScript
 
         public int StubbedHostCalls { get; private set; }
 
+        private readonly Dictionary<string, int> _stubCallCounts = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Cumulative per-name count of host calls that fell through to an
+        /// empty stub. Feeds the <c>stub-stats</c> diagnostic so we can see
+        /// which unimplemented APIs a scene actually exercises.
+        /// </summary>
+        public IReadOnlyDictionary<string, int> StubCallCounts => _stubCallCounts;
+
         public int FaultCount { get; private set; }
 
         public int AbortCount { get; private set; }
@@ -146,6 +155,12 @@ namespace Pal4.Core.AngelScript
         public void LogHostStub(string name)
         {
             StubbedHostCalls++;
+            if (!string.IsNullOrEmpty(name))
+            {
+                _stubCallCounts.TryGetValue(name, out int count);
+                _stubCallCounts[name] = count + 1;
+            }
+
             if (TraceHostCalls)
             {
                 Log?.Invoke($"[as] stub host call: {name} (fn={CurrentFunctionName})");

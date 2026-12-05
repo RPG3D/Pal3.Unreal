@@ -52,7 +52,8 @@ internal sealed class Pal4PlayerView : IDisposable
         }
     }
 
-    public void Tick(float deltaTime, bool walking, bool running, Pal4PlayerAction? action)
+    public bool Tick(float deltaTime, bool walking, bool running, Pal4PlayerAction? action,
+        float sampleInterval = 1f / 30f, bool allowSample = true)
     {
         if (!ReferenceEquals(_action, action))
         {
@@ -97,9 +98,17 @@ internal sealed class Pal4PlayerView : IDisposable
         }
 
         _sinceSample += deltaTime;
-        if (_sampledClip == clipName && _sinceSample < 1f / 30f)
+        if (_sampledClip == clipName && _sinceSample < MathF.Max(0.001f, sampleInterval))
         {
-            return;
+            return false;
+        }
+
+        // The entities view caps how many characters may upload a pose in one
+        // frame. Time keeps advancing here, so the next allowed frame samples
+        // the current phase instead of replaying skipped frames.
+        if (!allowSample)
+        {
+            return false;
         }
 
         if (_sampledClip != clipName && clip != null)
@@ -121,6 +130,8 @@ internal sealed class Pal4PlayerView : IDisposable
                 Array.Empty<FVector2D>(), Array.Empty<FVector2D>(), Array.Empty<FVector2D>(),
                 Array.Empty<FLinearColor>(), Array.Empty<FProcMeshTangent>());
         }
+
+        return true;
     }
 
     private Pal4Animation? LoadClip(string name)

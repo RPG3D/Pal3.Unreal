@@ -259,6 +259,17 @@ Android 设备已得到第一批真实事件，随后增加 `PAL4.Effects.Build/
 
 原版绘制证据、灯笼与四主角回归、天气边界见 [D3D9 对照记录](PAL4_D3D9_REFERENCE_2026-12-05.md)。
 
+GPU 蒙皮的研究、必要性评估、自定义 vertex factory 设计与实施阶段见 [GPU 蒙皮研究（2026-12-05，归档）](PAL4_GPU_SKINNING_RESEARCH_2026-12-05.md)；当前暂缓，优先做 BSP 按材质合并。
+
+原版 `.dat` 存档格式解析与剧情点存档生成工具见 [原版存档生成工具（2026-12-05）](PAL4_ORIGINAL_SAVE_TOOL_2026-12-05.md)。
+
+### 动画 GOB（2026-12-05）
+
+原版 `Animated` 类型 GOB（城门/客栈门口的黄色传送箭头 OT01/OT02、悬挂招牌 OT03 等）由 `<model>.dff` + `<model>.anm` 组成：DFF 的 0x11E 扩展带 HAnim 骨骼表，ANM 是 1.53–2.33 秒的循环关键帧（OT01 的箭片沿局部 Z 前后波动，OT03 招牌沿 Y 上下浮动）。`PAL4_GameObject-action=3`/`default-play=1`/`play-times=-1` 表示进块即循环播放。
+
+移动端默认按引擎设备档渲染 1280×720（`r.MobileContentScaleFactor=1.0`，见 `BaseDeviceProfiles.ini` 的 `Android_Epic`/`Android_High` 等）。只改基础 `[Android DeviceProfile]` 不生效：子档覆盖父档，且本机命中 `Android_Adreno7xx_Vulkan`。项目现在在 `Config/DefaultDeviceProfiles.ini` 覆盖 `Android`/`Android_Epic`/`Android_Adreno7xx`/`Android_Adreno7xx_Vulkan` 为 `+CVars=r.MobileContentScaleFactor=2`，并在 `Config/Android/AndroidEngine.ini` 的 `[SystemSettings]` 同步；真机日志 `Setting Width=2152 and Height=1440 (requested scale = 2.000000)`。运行时 `exec r.MobileContentScaleFactor 2` 或 `r.SetRes` 不会改窗口（前者只响应 SetByConsole 的尺寸重建，后者移动端忽略）。
+
+已实现非蒙皮 GOB 动画：`DffReader.ReadHanimBoneFrames` 解析骨骼→帧映射，`Pal4AnimatedProp` 采样 ANM 并重建帧矩阵，`Pal4SceneEntitiesView.LoadAnimatedProp` 为每个 atomic 建一个 ProceduralMesh 组件、每帧只更新组件变换（不重传顶点）。注意两个组件层级坑：`SpawnActor` 的 actor 在挂第一个组件前没有 RootComponent，`SetActorLocation` 必须放在组件创建之后，否则所有动画 GOB 会停在世界原点；同时第一个加入的组件会成为 root，root 的 relative transform 等同于 actor transform，因此要先加一个空的 `USceneComponent` 作 root，再挂各 atomic 的 ProceduralMesh，避免变换被叠加两次。根帧位移按静态路径约定丢弃（GOB placement 已带位置）；蒙皮/多 clump 等不支持的情况自动回退静态渲染。`tools/Pal4Tests` 的 `entrance1` 用例断言 1.533 s 时长与原子帧位移。
 
 ### 性能研究暂停
 

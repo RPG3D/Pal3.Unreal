@@ -55,6 +55,7 @@ public partial class APal4Driver : AActor
     private Pal4PromptScreen? _promptScreen;
     private URuntimeJsonWidget? _storyHud;
     private string? _shownStoryTitle;
+    private Pal4Compass? _compass;
     private Pal4PoetryScreen? _poetryScreen;
     private int _poetryRevision = -1;
     private float _poetryAlpha;
@@ -350,6 +351,7 @@ public partial class APal4Driver : AActor
             // Keep the HUD in sync before the menu/save/loading early returns
             // below; menus collapse it instead of dimming it under a backdrop.
             UpdateStoryProgress(game);
+            UpdateCompass(game);
             UpdateNightMode(game);
             _autoSaveCooldown = Math.Max(0f, _autoSaveCooldown - deltaTime);
             if (_saveMenu != null)
@@ -434,7 +436,7 @@ public partial class APal4Driver : AActor
                 if (UGameplayStatics.GetPlayerController(0) is { } promptPc) _touchStick.Tick(promptPc, false, false);
                 StopDialogVoice();
                 TickSimulation(game, simulationDelta);
-                if (!UpdateWorld(game)) UpdateSceneViews(game, simulationDelta, walked: false);
+                if (!UpdateWorld(game)) UpdateSceneViews(game, simulationDelta, walked: false, manualMove: 0f);
                 HideInteractionHint();
                 _music?.Tick(game.CurrentMusic, game.MusicRevision, muted: false);
                 return;
@@ -486,8 +488,10 @@ public partial class APal4Driver : AActor
                 ? _touchStick.Tick(controller, enabled: game.CanWalk, cameraEnabled: game.CanWalk)
                 : default;
             bool automated = _automationController?.IsMoving == true;
-            bool walked = _automationController?.TickMovement(simulationDelta) == true;
-            if (!automated) walked |= ReadMovement(game, simulationDelta, touch);
+            bool automatedWalk = _automationController?.TickMovement(simulationDelta) == true;
+            float manualMove = 0f;
+            if (!automated) manualMove = ReadMovement(game, simulationDelta, touch);
+            bool walked = automatedWalk || manualMove > 1e-4f;
             TickSimulation(game, simulationDelta);
             // giArenaLoad switches Population during this tick. Enter the
             // loading phase before ticking views against the new block; no
@@ -507,18 +511,21 @@ public partial class APal4Driver : AActor
                 HideInteractionHint();
                 return;
             }
-            UpdateSceneViews(game, simulationDelta, walked);
+            UpdateSceneViews(game, simulationDelta, walked, manualMove);
         }
     }
 
-    private void UpdateSceneViews(Pal4GameSession game, float simulationDelta, bool walked)
+    private void UpdateSceneViews(Pal4GameSession game, float simulationDelta, bool walked, float manualMove)
     {
         long start = _tickProfile.Begin();
         _worldView?.Tick(simulationDelta);
         _tickProfile.Step("water", ref start);
         using (_tickProfile.Trace("PAL4.Entities.Update"))
         {
-            _sceneEntities?.Tick(game, simulationDelta);
+            _sceneEntities?.Tick(game, simulationDelta,
+                _camera is { } camera
+                    ? (float)camera.ActorRotation.Yaw
+                    : Pal4WorldView.ToUnrealYaw(game.PlayerAngle));
         }
         _tickProfile.Step("entities", ref start);
         long allocation = _tickProfile.BeginAllocation();
@@ -529,16 +536,18 @@ public partial class APal4Driver : AActor
         }
         _tickProfile.EndAllocation("effects", allocation);
         _tickProfile.Step("effects", ref start);
-        // Manual movement uses the run clip; scripts still pick walk or run
-        // from the speed they set.
+        // Manual movement is analog now: half a stick or less plays the walk
+        // clip, more than half plays run. Scripted movement keeps its authored
+        // walk/run speed decision.
+        const float runAnimationThreshold = 0.5f;
         bool moving = walked || game.IsPlayerMoving;
+        bool running = game.IsPlayerRunning || manualMove > runAnimationThreshold;
         // A scripted gesture (J14/J15...) must not override the walk/run
         // animation while the character is translating, otherwise the
         // actor slides to the target in an idle/gesture pose.
         using (_tickProfile.Trace("PAL4.Leader.Update"))
         {
-            _playerView?.Tick(simulationDelta, moving,
-                walked || game.IsPlayerRunning, moving ? null : game.PlayerAction);
+            _playerView?.Tick(simulationDelta, moving, running, moving ? null : game.PlayerAction);
         }
         _tickProfile.Step("leader", ref start);
         UpdatePlayerAndCamera(game, simulationDelta);
@@ -700,7 +709,13 @@ public partial class APal4Driver : AActor
                        $"menuOpen={_gameMenu != null} autoDialogue={game.AutoDialogueEnabled} dialogVisible={game.IsDialogVisible} " +
                        $"bgm={game.CurrentMusic ?? "-"} facingYaw={_player?.ActorRotation.Yaw:F1} cameraYaw={_camera?.ActorRotation.Yaw:F1} " +
                        $"cameraShot={game.ScriptCameraShot ?? "-"} cameraMoving={game.IsCameraMoving} cameraEye={_camera?.ActorLocation} " +
-                       $"interaction={game.GetInteractionTarget()?.Name ?? "-"}";
+                       $"interaction={game.GetNpcInteractionTarget()?.Name ?? game.GetInteractionTarget()?.Name ?? "-"}";
+            case "stub-stats":
+            {
+                string stats = game.HostApiStats();
+                UnrealSharp.Log.UnrealLogger.Log("Pal4", "[pal4] " + stats);
+                return stats;
+            }
             case "item-count":
                 return int.TryParse(argument, out int item) ? game.GetItemCount(item).ToString() : "bad-item";
             case "party-state":
@@ -874,6 +889,11 @@ public partial class APal4Driver : AActor
             }
             case "interact":
                 return game.TryInteract() ? "ok" : "no-target";
+            case "exec":
+                // Console arguments keep spaces through the game command
+                // channel, unlike the Android RUN broadcast's short cmd extra.
+                UPal3DebugOverlay.ExecConsoleCommand(argument);
+                return "ok";
             case "diagnostics":
                 SetDiagnosticsVisible(argument switch
                 {
@@ -948,7 +968,7 @@ public partial class APal4Driver : AActor
                 return $"canWalk={game.CanWalk} locked={game.IsPlayerLocked} vm={game.Vm.IsRunning} " +
                        $"moving={game.IsPlayerMoving} pending={game.PendingArenaLoad != null} " +
                        $"worldLoad={_worldLoadActive} pinned={_loadingPinned} screen={_sceneLoading != null} " +
-                       $"stick={_touchStick.Visible} night={game.IsNight}";
+                       $"stick={_touchStick.Visible} visible={game.PlayerVisible} night={game.IsNight}";
             case "script-fn":
                 return game.Scene is { } scriptScene && game.StartFunction(scriptScene, argument)
                     ? "ok"
@@ -1158,6 +1178,8 @@ public partial class APal4Driver : AActor
                     game.ContinueArenaLoad();
                     return;
                 }
+
+                _sceneLoading.SetTask("正在准备场景", $"{pending.Scene}/{pending.Block}");
             }
 
             _sceneLoading?.SetProgress(-1);
@@ -1252,6 +1274,8 @@ public partial class APal4Driver : AActor
         _loadingPinned = false;
         _loadingPinTime = 0f;
         ApplySceneFog(_worldView?.Fog ?? Pal4FogSettings.None);
+        int effects = _effects?.PlacementCount ?? 0;
+        _sceneLoading?.SetTask("场景就绪", effects > 0 ? $"环境特效 {effects} 处" : "加载完成");
         _sceneLoading?.SetProgress(1f);
         _sceneLoadingDismiss = 0f;
         _worldView?.FinishUpload();
@@ -1270,6 +1294,29 @@ public partial class APal4Driver : AActor
         int entityDone = _sceneEntities?.BuildDone ?? 0;
         int total = worldTotal + entityTotal;
         if (total <= 0) return;
+
+        bool worldComplete = worldDone >= worldTotal;
+        bool entitiesComplete = entityDone >= entityTotal;
+        string phase;
+        string detail;
+        if (!worldComplete)
+        {
+            phase = "正在加载场景网格";
+            detail = _worldView?.CurrentTask ?? string.Empty;
+        }
+        else if (!entitiesComplete)
+        {
+            phase = "角色与物件加载中";
+            detail = _sceneEntities?.CurrentTask ?? string.Empty;
+        }
+        else
+        {
+            phase = "场景就绪";
+            int effects = _effects?.PlacementCount ?? 0;
+            detail = effects > 0 ? $"环境特效 {effects} 处" : string.Empty;
+        }
+
+        _sceneLoading.SetTask(phase, detail);
         _sceneLoading.SetProgress((float)(worldDone + entityDone) / total);
     }
 
@@ -1345,7 +1392,8 @@ public partial class APal4Driver : AActor
             $"script={_lastScriptName}\n" +
             $"scene={game.Scene}/{game.Block} data={game.DataBlock} global0={game.GetSharedGlobal(0)}\n" +
             $"vm={game.Vm.IsRunning} dialogs={game.DialogCount} faults={game.FaultCount} " +
-            $"aborts={game.AbortCount} canWalk={game.CanWalk} locked={game.IsPlayerLocked}\n" +
+            $"aborts={game.AbortCount} canWalk={game.CanWalk} locked={game.IsPlayerLocked} " +
+            $"visible={game.PlayerVisible}\n" +
             $"pendingLoad={game.PendingArenaLoad != null} worldLoad={_worldLoadActive} " +
             $"loading={_sceneLoading != null}\n" +
             $"pos=({position.X:0.#},{position.Y:0.#},{position.Z:0.#}) angle={game.PlayerAngle:0.#}";
@@ -2172,6 +2220,7 @@ public partial class APal4Driver : AActor
         CreateDialogWidget();
         _promptScreen = new Pal4PromptScreen();
         CreateStoryHud();
+        CreateCompass();
         _game = game;
         _automationController = new Pal4AutomationController(game);
         _pendingStoryPoint = null;
@@ -2248,6 +2297,8 @@ public partial class APal4Driver : AActor
             _storyHud = null;
         }
         _shownStoryTitle = null;
+        _compass?.Dispose();
+        _compass = null;
         _poetryScreen?.Dispose();
         _poetryScreen = null;
         _poetryRevision = -1;
@@ -2719,11 +2770,11 @@ public partial class APal4Driver : AActor
         _jumpHint?.Tick(deltaTime);
     }
 
-    private bool ReadMovement(Pal4GameSession game, float deltaTime, (Vector2 Movement, float CameraX) touch)
+    private float ReadMovement(Pal4GameSession game, float deltaTime, (Vector2 Movement, float CameraX) touch)
     {
         if (!game.CanWalk || UGameplayStatics.GetPlayerController(0) is not { } controller)
         {
-            return false;
+            return 0f;
         }
 
         // Keyboard Q/R and the touch stick have different comfortable
@@ -2776,7 +2827,8 @@ public partial class APal4Driver : AActor
         // play-testing); the player view therefore plays C03 instead of the
         // much slower C02 walk cycle.
         const float runSpeed = 225f;
-        return magnitude > 1e-4f && game.TryWalkPlayer(direction * (runSpeed * deltaTime));
+        if (magnitude <= 1e-4f) return 0f;
+        return game.TryWalkPlayer(direction * (runSpeed * deltaTime)) ? Math.Min(magnitude, 1f) : 0f;
     }
 
     private static Vector2 CameraForward(float yaw)
@@ -2793,20 +2845,21 @@ public partial class APal4Driver : AActor
             return;
         }
 
-        GobPlacement? target = game.GetInteractionTarget();
         FVector position;
         string prompt;
-        if (target != null)
+        // Keep the hint and E-button in the same priority order as
+        // Pal4GameSession.TryInteract: an NPC first, then a nearby GOB.
+        if (game.GetNpcInteractionTarget() is { } npc && game.TryGetNpcPose(npc.Name, out var npcPose))
+        {
+            position = Pal4WorldView.ToUnreal(npcPose.Position.X, npcPose.Position.Y + 105f, npcPose.Position.Z);
+            prompt = Pal4TouchStick.IsSupported ? "对话" : "E  对话";
+        }
+        else if (game.GetInteractionTarget() is { } target)
         {
             position = _sceneEntities != null && _sceneEntities.TryGetPropHintPosition(target.Name, out FVector aboveProp)
                 ? aboveProp
                 : Pal4WorldView.ToUnreal(target.Position.X, target.Position.Y + 38f, target.Position.Z);
             prompt = Pal4TouchStick.IsSupported ? "交互" : "E  交互";
-        }
-        else if (game.GetNpcInteractionTarget() is { } npc && game.TryGetNpcPose(npc.Name, out var npcPose))
-        {
-            position = Pal4WorldView.ToUnreal(npcPose.Position.X, npcPose.Position.Y + 105f, npcPose.Position.Z);
-            prompt = Pal4TouchStick.IsSupported ? "对话" : "E  对话";
         }
         else if (_jumpSpot && game.CanWalk)
         {
@@ -2963,6 +3016,35 @@ public partial class APal4Driver : AActor
         if (string.Equals(story, _shownStoryTitle, StringComparison.Ordinal)) return;
         _shownStoryTitle = story;
         _storyHud.SetElementText("story_progress", story.Length > 0 ? "剧情 · " + story : string.Empty);
+    }
+
+    private void CreateCompass()
+    {
+        try
+        {
+            _compass = new Pal4Compass(LayoutFolder + "Pal4Compass.json");
+        }
+        catch (Exception error)
+        {
+            _compass = null;
+            UnrealSharp.Log.UnrealLogger.LogWarning("Pal4",
+                "[pal4] compass layout failed: " + error.Message);
+        }
+    }
+
+    private void UpdateCompass(Pal4GameSession game)
+    {
+        if (_compass == null) return;
+        bool menuOpen = _gameMenu != null || _saveMenu != null || _storyMenu != null ||
+                        _loadMenu != null || _diagnosticsVisible;
+        // The original minimap is north-up and its 北 is opposite the port's
+        // Unreal +X camera-forward axis (PAL4 +Z). At 寿阳城's gate the
+        // original player arrow points south while our compass showed north,
+        // so the card is rotated 180 degrees to match the original.
+        float heading = _camera is { } camera
+            ? (float)camera.ActorRotation.Yaw + 180f
+            : Pal4WorldView.ToUnrealYaw(game.PlayerAngle) + 180f;
+        _compass.Update(heading, !menuOpen);
     }
 
     private void UpdateNightMode(Pal4GameSession game)

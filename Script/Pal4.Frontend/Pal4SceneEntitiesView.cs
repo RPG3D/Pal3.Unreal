@@ -24,6 +24,14 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
     private Pal4ScenePopulation? _population;
     private bool _building;
     private int _visibilityRevision = -1;
+    private int _samplesThisFrame;
+
+    // Dense streets can put dozens of CPU-skinned NPCs on screen at once.
+    // Keep a hard ceiling per frame; skipped models still advance their clip
+    // time and resample on a later frame.
+    private const int MaxCharacterSamplesPerFrame = 10;
+    private const float NearAnimationDistance = 900f;
+    private const float MidAnimationDistance = 1800f;
 
     public int PropCount => _props.Count;
     public int NpcCount => _npcs.Count;
@@ -50,6 +58,9 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
     /// <summary>Models already loaded by <see cref="StepScene"/>.</summary>
     public int BuildDone { get; private set; }
 
+    /// <summary>Current GOB/NPC/party item, used by the loading screen.</summary>
+    public string CurrentTask { get; private set; } = string.Empty;
+
     public bool BuildActive => _building;
 
     public bool TryGetPropHintPosition(string name, out FVector position)
@@ -66,7 +77,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         return false;
     }
 
-    public void Tick(Pal4GameSession game, float deltaTime)
+    public void Tick(Pal4GameSession game, float deltaTime, float cameraYaw)
     {
         // Only the driver's loading phase may create models. A script can
         // change Population during Tick; never turn that into an unbounded
@@ -92,28 +103,52 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
             }
         }
 
-        // Only animate NPCs close enough to matter. Village scenes can carry
-        // dozens of villagers; ticking every skeleton every frame is the hot
-        // spot during entry cutscenes (stat UObjects points at the driver
-        // Tick). Far characters still get their transform/visibility updated.
+        // Animated GOB actions (entrance arrows, flags) loop independently of
+        // the character budget; they only move component transforms.
+        foreach (PropView prop in _props)
+        {
+            if (prop.Animated is not { } animated || !prop.Visible)
+            {
+                continue;
+            }
+
+            prop.Time += deltaTime;
+            animated.Sample(prop.Time);
+            ApplyAnimatedTransforms(prop);
+        }
+
+        // Only animate NPCs that can matter. Dense streets carry dozens of
+        // villagers; ticking every skeleton every frame is the driver's hot
+        // spot. Near characters run at 30 Hz, mid-range at 15 Hz, and idle
+        // characters beyond the mid ring are frozen. Moving/action actors keep
+        // a low rate while on screen so distant cutscene shots still animate.
         Vector3 player = game.PlayerPosition;
+        _samplesThisFrame = 0;
         foreach (CharacterView npc in _npcs)
         {
             if (!game.TryGetNpcPose(npc.Name, out Pal4CharacterPose pose)) continue;
             float dx = pose.Position.X - player.X;
             float dz = pose.Position.Z - player.Z;
-            // Moving characters stay animated even when far away (cutscenes
-            // can focus on a distant actor); idle villagers far from the
-            // player skip skeletal work.
-            bool animate = pose.Moving || dx * dx + dz * dz <= 3000f * 3000f;
-            UpdateCharacter(npc, pose, deltaTime, animate);
+            float distanceSquared = dx * dx + dz * dz;
+            bool near = distanceSquared <= NearAnimationDistance * NearAnimationDistance;
+            bool mid = distanceSquared <= MidAnimationDistance * MidAnimationDistance;
+            bool important = pose.Moving || pose.Action != null;
+            bool inView = near || IsInView(player, pose, cameraYaw);
+            bool animate = pose.Visible && inView && (near || important || mid);
+            float sampleInterval = near ? 1f / 30f : mid ? 1f / 15f : 1f / 8f;
+            bool allowSample = _samplesThisFrame < MaxCharacterSamplesPerFrame;
+            if (UpdateCharacter(npc, pose, deltaTime, animate, sampleInterval, allowSample))
+            {
+                _samplesThisFrame++;
+            }
         }
 
         foreach (var pair in _party)
         {
             if (game.TryGetPlayerPose(pair.Key, out Pal4CharacterPose pose))
             {
-                UpdateCharacter(pair.Value, pose, deltaTime, animate: true);
+                UpdateCharacter(pair.Value, pose, deltaTime, animate: true,
+                    sampleInterval: 1f / 30f, allowSample: true);
             }
             else if (pair.Value.Visible)
             {
@@ -123,6 +158,28 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
                 pair.Value.Actor.ActorHiddenInGame = true;
             }
         }
+    }
+
+    /// <summary>
+    /// Generous horizontal view test from the player. The camera sits behind
+    /// the player, so the player position is a good origin; the cone only
+    /// rejects characters clearly behind the current view.
+    /// </summary>
+    private static bool IsInView(Vector3 player, Pal4CharacterPose pose, float cameraYaw)
+    {
+        float dx = pose.Position.X - player.X;
+        float dz = pose.Position.Z - player.Z;
+        float distanceSquared = dx * dx + dz * dz;
+        if (distanceSquared <= 300f * 300f) return true;
+
+        // PAL4 (x,z) maps to Unreal (z,-x); yaw 0 looks along +X.
+        float yaw = cameraYaw * (MathF.PI / 180f);
+        float forwardX = MathF.Cos(yaw);
+        float forwardY = MathF.Sin(yaw);
+        float unrealX = pose.Position.Z - player.Z;
+        float unrealY = -(pose.Position.X - player.X);
+        float dot = unrealX * forwardX + unrealY * forwardY;
+        return dot >= -0.2f * MathF.Sqrt(distanceSquared);
     }
 
     /// <summary>Queues every GOB/NPC model of the new block for staged loading.</summary>
@@ -168,11 +225,14 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
             {
                 if (_stagingProps.Count > 0)
                 {
-                    LoadProp(_stagingProps.Dequeue());
+                    GobPlacement prop = _stagingProps.Dequeue();
+                    CurrentTask = $"物件 {prop.Name}";
+                    LoadProp(prop);
                 }
                 else if (_stagingNpcs.Count > 0)
                 {
                     NpcPlacement placement = _stagingNpcs.Dequeue();
+                    CurrentTask = $"角色 {placement.Name} · 模型 {placement.Model}";
                     if (LoadCharacter(placement.Name, placement.Model, placement.IdleAnimation) is { } view)
                     {
                         _npcs.Add(view);
@@ -181,6 +241,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
                 else if (_stagingParty.Count > 0)
                 {
                     Pal4PartyMember member = _stagingParty.Dequeue();
+                    CurrentTask = $"队友 {member.Name} · 模型 {member.Model}";
                     if (LoadCharacter($"player slot {member.Slot}", member.Model, "C01") is { } view)
                         _party.Add(member.Slot, view);
                 }
@@ -215,6 +276,12 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         AActor? actor = null;
         try
         {
+            if (_objects.ReadAnimatedModel(definition) is { } animated)
+            {
+                LoadAnimatedProp(definition, animated);
+                return;
+            }
+
             IReadOnlyList<BspDrawSection>? sections = _objects.ReadModel(definition);
             if (sections == null || sections.Count == 0)
             {
@@ -255,6 +322,118 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
 
             UnrealSharp.Log.UnrealLogger.LogError("Pal4", $"[pal4] cannot show GOB {definition.Name}: {error.Message}");
         }
+    }
+
+    /// <summary>
+    /// Animated props (entrance arrows and similar GOB actions) keep one
+    /// procedural-mesh component per atomic. Vertices stay in atomic-local
+    /// space and the animation only moves component transforms, so a looping
+    /// action costs no vertex uploads.
+    /// </summary>
+    private void LoadAnimatedProp(GobPlacement definition, Pal4AnimatedProp animated)
+    {
+        AActor? actor = null;
+        try
+        {
+            actor = SpawnActor();
+            actor.ActorHiddenInGame = true;
+            float radians = MathF.PI / 180f;
+            Vector3 rotation = definition.Rotation * radians;
+            Matrix4x4 local = Matrix4x4.CreateScale(definition.Scale)
+                * Matrix4x4.CreateRotationX(rotation.X)
+                * Matrix4x4.CreateRotationY(rotation.Y)
+                * Matrix4x4.CreateRotationZ(rotation.Z);
+            Vector3 position = definition.Position;
+
+            // The first component added to an actor becomes its root, and a
+            // root's relative transform doubles as the actor transform. Give
+            // the animated meshes an empty root so their per-atomic transforms
+            // stay relative to the GOB placement.
+            actor.AddComponentByClass<USceneComponent>(false, new FTransform());
+
+            var view = new PropView(definition, actor, local, animated);
+            foreach (Pal4AnimatedProp.Section section in animated.Sections)
+            {
+                UProceduralMeshComponent mesh = actor.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
+                mesh.CastShadow = false;
+                Pal4WorldView.UploadSection(mesh, section.Mesh, 0);
+                if (GetPropMaterial(definition, section.Mesh.Material.Diffuse) is { } material)
+                {
+                    mesh.SetMaterial(0, material);
+                }
+
+                view.Components.Add(mesh);
+                view.SectionFrames.Add(section.Frame);
+            }
+
+            // SpawnActor starts at the origin; move the actor once the root and
+            // the attached meshes exist.
+            actor.SetActorLocation(Pal4WorldView.ToUnreal(position.X, position.Y, position.Z));
+
+            ApplyAnimatedTransforms(view);
+            _props.Add(view);
+            UnrealSharp.Log.UnrealLogger.Log("Pal4",
+                $"[pal4] GOB {definition.Name} animated {definition.Model} sections={view.Components.Count} duration={animated.Duration:0.00}s");
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException)
+        {
+            if (actor is { } failed && failed.IsValid())
+            {
+                failed.DestroyActor();
+            }
+
+            UnrealSharp.Log.UnrealLogger.LogError("Pal4",
+                $"[pal4] cannot show animated GOB {definition.Name}: {error.Message}");
+        }
+    }
+
+    private static void ApplyAnimatedTransforms(PropView view)
+    {
+        if (view.Animated is not { } animated)
+        {
+            return;
+        }
+
+        for (int i = 0; i < view.Components.Count; i++)
+        {
+            Matrix4x4 world = view.Local * animated.FrameWorld(view.SectionFrames[i]);
+            view.Components[i].SetRelativeTransform(ToUnrealTransform(world), false, out _, false);
+        }
+    }
+
+    // PAL4 (x,y,z) maps to UE (z,-x,y). A matrix authored in PAL space becomes
+    // C⁻¹ * M * C in UE space; the component transform then applies it after
+    // the vertex upload's per-vertex axis conversion.
+    private static readonly Matrix4x4 PalToUe = new(
+        0, 0, 1, 0,
+        -1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 0, 1);
+
+    private static FTransform ToUnrealTransform(Matrix4x4 pal)
+    {
+        Matrix4x4 ue = Matrix4x4.Transpose(PalToUe) * pal * PalToUe;
+        var x = new Vector3(ue.M11, ue.M12, ue.M13);
+        var y = new Vector3(ue.M21, ue.M22, ue.M23);
+        var z = new Vector3(ue.M31, ue.M32, ue.M33);
+        float sx = x.Length();
+        float sy = y.Length();
+        float sz = z.Length();
+        if (sx < 1e-6f || sy < 1e-6f || sz < 1e-6f)
+        {
+            return FTransform.Identity;
+        }
+
+        var rotation = new Matrix4x4(
+            x.X / sx, x.Y / sx, x.Z / sx, 0,
+            y.X / sy, y.Y / sy, y.Z / sy, 0,
+            z.X / sz, z.Y / sz, z.Z / sz, 0,
+            0, 0, 0, 1);
+        Quaternion quaternion = Quaternion.CreateFromRotationMatrix(rotation);
+        return new FTransform(
+            new FQuat(quaternion.X, quaternion.Y, quaternion.Z, quaternion.W),
+            new FVector(ue.M41, ue.M42, ue.M43),
+            new FVector(sx, sy, sz));
     }
 
     private UMaterialInterface? GetPropMaterial(GobPlacement definition, string name)
@@ -310,8 +489,8 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         spawnMethod: ESpawnActorCollisionHandlingMethod.AlwaysSpawn)
         ?? throw new InvalidOperationException("Cannot spawn PAL4 scene actor");
 
-    private static void UpdateCharacter(CharacterView view, Pal4CharacterPose pose, float deltaTime,
-        bool animate)
+    private static bool UpdateCharacter(CharacterView view, Pal4CharacterPose pose, float deltaTime,
+        bool animate, float sampleInterval = 1f / 30f, bool allowSample = true)
     {
         if (view.Visible != pose.Visible)
         {
@@ -322,17 +501,25 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
 
         if (!pose.Visible)
         {
-            return;
+            return false;
         }
 
+        // Idle villagers keep the same transform for long stretches; avoid
+        // two marshalled actor calls per NPC per frame when nothing moved.
         Vector3 position = pose.Position;
-        view.Actor.SetActorLocation(Pal4WorldView.ToUnreal(position.X, position.Y, position.Z));
-        view.Actor.SetActorRotation(new FRotator(0, Pal4WorldView.ToUnrealYaw(pose.Angle), 0));
-        if (animate)
+        if (!view.HasTransform ||
+            Vector3.DistanceSquared(view.LastPosition, position) > 0.0001f ||
+            MathF.Abs(pose.Angle - view.LastAngle) > 0.01f)
         {
-            view.Model.Tick(deltaTime, pose.Moving, pose.Running,
-                pose.Moving ? null : pose.Action);
+            view.Actor.SetActorLocation(Pal4WorldView.ToUnreal(position.X, position.Y, position.Z));
+            view.Actor.SetActorRotation(new FRotator(0, Pal4WorldView.ToUnrealYaw(pose.Angle), 0));
+            view.LastPosition = position;
+            view.LastAngle = pose.Angle;
+            view.HasTransform = true;
         }
+
+        return animate && view.Model.Tick(deltaTime, pose.Moving, pose.Running,
+            pose.Moving ? null : pose.Action, sampleInterval, allowSample);
     }
 
     private void ClearScene()
@@ -376,6 +563,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         _building = false;
         BuildTotal = 0;
         BuildDone = 0;
+        CurrentTask = string.Empty;
     }
 
     public void Dispose()
@@ -386,14 +574,21 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         _objects.Dispose();
     }
 
-    private sealed record PropView(GobPlacement Definition, AActor Actor)
+    private sealed record PropView(GobPlacement Definition, AActor Actor,
+        Matrix4x4 Local = default, Pal4AnimatedProp? Animated = null)
     {
         public bool Visible { get; set; }
+        public List<UProceduralMeshComponent> Components { get; } = new();
+        public List<int> SectionFrames { get; } = new();
+        public float Time { get; set; }
     }
 
     private sealed record CharacterView(string Name, AActor Actor, Pal4PlayerView Model) : IDisposable
     {
         public bool Visible { get; set; }
+        public Vector3 LastPosition;
+        public float LastAngle = float.NaN;
+        public bool HasTransform;
 
         public void Dispose()
         {

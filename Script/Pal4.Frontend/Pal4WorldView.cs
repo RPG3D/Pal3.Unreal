@@ -16,6 +16,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
     private UProceduralMeshComponent? _waterMesh;
     private readonly List<AnimatedWater> _water = new();
     private readonly List<Action> _uploadSteps = new();
+    private readonly List<string> _uploadLabels = new();
     private int _uploadCursor;
     private float _waterElapsed;
     private float _waterTick;
@@ -30,6 +31,9 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
 
     /// <summary>Number of staged upload items already applied.</summary>
     public int UploadDone => _uploadCursor;
+
+    /// <summary>Human-readable item currently being uploaded (loading HUD).</summary>
+    public string CurrentTask { get; private set; } = string.Empty;
 
     public bool UploadComplete => _uploadCursor >= _uploadSteps.Count;
 
@@ -49,7 +53,9 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
     public void BeginUpload(Pal4WorldAssets assets, bool withWater = true)
     {
         _uploadSteps.Clear();
+        _uploadLabels.Clear();
         _uploadCursor = 0;
+        CurrentTask = string.Empty;
         _mesh ??= owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
         _mesh.CastShadow = false; // Original lightmaps are composed by an unlit material.
         Fog = withWater ? assets.ReadFog() : Pal4FogSettings.None;
@@ -65,6 +71,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
             // treated as water. Animating BSP names turned tree trunks and
             // wooden structures translucent.
             _uploadSteps.Add(() => UploadMaterialSection(assets, section, index));
+            _uploadLabels.Add($"场景网格 {i + 1}/{sections.Count}");
         }
 
         int backgroundIndex = sections.Count;
@@ -80,6 +87,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
                 // fully opaque, so it renders the dome without sorting issues.
                 bool translucent = background.IsSky;
                 _uploadSteps.Add(() => UploadMaterialSection(assets, section, index, translucent));
+                _uploadLabels.Add(background.IsSky ? "天空穹顶" : "场景背景");
             }
         }
 
@@ -95,6 +103,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         int applied = 0;
         while (_uploadCursor < _uploadSteps.Count && applied < maxSteps)
         {
+            if (_uploadCursor < _uploadLabels.Count) CurrentTask = _uploadLabels[_uploadCursor];
             // A broken DDS/material must not throw out of the driver tick or
             // strand the cursor on the same step forever: log it, move on.
             try
@@ -118,7 +127,9 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
     public void FinishUpload()
     {
         _uploadSteps.Clear();
+        _uploadLabels.Clear();
         _uploadCursor = 0;
+        CurrentTask = string.Empty;
     }
 
     /// <summary>
@@ -173,9 +184,11 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
                     scrollU: scroll ? 0.03f : 0f, scrollV: scroll ? 0.20f : 0f,
                     displacement: displacement));
             });
+            _uploadLabels.Add($"水面 {i + 1}/{sections.Count}");
         }
 
         _uploadSteps.Add(() => AddWaterMist(assets, sections));
+        _uploadLabels.Add("水面雾气");
         UnrealSharp.Log.UnrealLogger.Log("Pal4",
             $"[pal4] water '{assets.WaterOverlayPath}' staged {sections.Count} sections, " +
             $"animations={animations.Count}");

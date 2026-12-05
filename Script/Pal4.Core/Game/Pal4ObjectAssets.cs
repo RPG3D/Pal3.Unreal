@@ -16,6 +16,41 @@ public sealed class Pal4ObjectAssets(string dataRoot) : IDisposable
         return bytes == null ? null : Pal4WorldAssets.BuildDffSections(DffReader.Read(bytes), discardRootTranslation: true);
     }
 
+    /// <summary>
+    /// Loads a non-skinned animated prop when the GOB ships a matching
+    /// <c>&lt;model&gt;.anm</c>. Returns null for static models and for
+    /// animations this lightweight player does not support (skinned actors).
+    /// </summary>
+    public Pal4AnimatedProp? ReadAnimatedModel(GobPlacement placement)
+    {
+        if (placement.Kind != GobKind.Animated)
+        {
+            return null;
+        }
+
+        byte[]? dff = ReadAsset(placement, placement.Model + ".dff");
+        byte[]? anm = ReadAsset(placement, placement.Model + ".anm");
+        if (dff == null || anm == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            IReadOnlyList<DffClump> clumps = DffReader.Read(dff);
+            if (clumps.Count != 1)
+            {
+                return null;
+            }
+
+            return new Pal4AnimatedProp(clumps[0], Pal4Animation.Read(anm));
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
     public byte[]? ReadTexture(GobPlacement placement, string name) =>
         name.Length == 0 ? null : ReadAsset(placement, name)
             ?? ReadAsset(placement, name + ".dds") ?? ReadAsset(placement, name + ".png");

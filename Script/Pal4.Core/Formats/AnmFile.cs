@@ -68,7 +68,7 @@ public sealed record Pal4Animation(float Duration, IReadOnlyList<List<AnmKey>> T
         return new Pal4Animation(duration, tracks);
     }
 
-    internal Matrix4x4 Sample(int track, float time)
+    public Matrix4x4 Sample(int track, float time)
     {
         var keys = Tracks[track];
         int left = 0;

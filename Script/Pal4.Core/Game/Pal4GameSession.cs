@@ -3,6 +3,7 @@ namespace Pal4.Core.Game
     using System;
     using System.Collections.Generic;
     using System.Numerics;
+    using System.Text;
     using Pal4.Core.AngelScript;
     using Pal4.Core.Formats;
 
@@ -48,6 +49,7 @@ namespace Pal4.Core.Game
         private float _dialogRemaining;
         private string? _nextDialogPortrait;
         private bool _nextDialogPortraitLeft;
+        private readonly List<string> _randTalkLines = new();
         private bool _selectSceneMusic;
         private bool _scriptMusicActive;
         private (AsModule Module, int Index, float Period)? _periodicScript;
@@ -103,6 +105,77 @@ namespace Pal4.Core.Game
         public int FaultCount => _vm.FaultCount + _periodicVm.FaultCount;
         public int AbortCount => _vm.AbortCount + _periodicVm.AbortCount;
         public int StubbedHostCalls => _vm.StubbedHostCalls + _periodicVm.StubbedHostCalls;
+
+        public int HostFunctionCount => _context.Functions.Count;
+
+        public int ImplementedHostFunctionCount
+        {
+            get
+            {
+                int implemented = 0;
+                foreach (AsHostEntry entry in _context.Functions)
+                {
+                    if (entry.Impl != null) implemented++;
+                }
+
+                return implemented;
+            }
+        }
+
+        /// <summary>Per-name stub calls merged across the main and periodic VMs.</summary>
+        public IReadOnlyDictionary<string, int> StubHostCallCounts
+        {
+            get
+            {
+                Dictionary<string, int> merged = new(StringComparer.Ordinal);
+                foreach (AsVm vm in new[] { _vm, _periodicVm })
+                {
+                    foreach (KeyValuePair<string, int> pair in vm.StubCallCounts)
+                    {
+                        merged.TryGetValue(pair.Key, out int count);
+                        merged[pair.Key] = count + pair.Value;
+                    }
+                }
+
+                return merged;
+            }
+        }
+
+        /// <summary>
+        /// Host API coverage report: registered vs implemented host entries
+        /// plus the stub calls actually seen this session, most frequent
+        /// first. Text is one line so it survives adb logcat filtering.
+        /// </summary>
+        public string HostApiStats(int top = 20)
+        {
+            int total = HostFunctionCount;
+            int implemented = ImplementedHostFunctionCount;
+            IReadOnlyDictionary<string, int> merged = StubHostCallCounts;
+
+            int calls = 0;
+            foreach (int count in merged.Values) calls += count;
+
+            List<KeyValuePair<string, int>> ranked = new(merged);
+            ranked.Sort((a, b) => a.Value != b.Value
+                ? b.Value.CompareTo(a.Value)
+                : string.CompareOrdinal(a.Key, b.Key));
+
+            StringBuilder text = new();
+            text.Append("hosts=").Append(total)
+                .Append(" implemented=").Append(implemented)
+                .Append(" missing=").Append(total - implemented)
+                .Append(" stubCalls=").Append(calls)
+                .Append(" stubApis=").Append(merged.Count);
+            int shown = 0;
+            foreach (KeyValuePair<string, int> pair in ranked)
+            {
+                text.Append(shown == 0 ? " top=" : ",")
+                    .Append(pair.Key).Append('x').Append(pair.Value);
+                if (++shown >= top) break;
+            }
+
+            return text.ToString();
+        }
 
         public string? Scene { get; private set; }
 
@@ -913,7 +986,12 @@ namespace Pal4.Core.Game
         {
             if (!CanWalk) return null;
             NpcPlacement? nearest = null;
-            float best = 50f * 50f;
+            // NPCs are not GOBs: they have no per-object InteractionDistance.
+            // The old 50-unit radius required standing almost inside the
+            // character; PAL4's talk prompt is visible from a normal
+            // conversational distance. 100 is a moderate increase, not the
+            // 150-unit "whole screen" radius.
+            float best = 100f * 100f;
             foreach (NpcPlacement npc in Population.Npcs)
             {
                 if (npc.TalkFunction.Length == 0 || !TryGetNpcPose(npc.Name, out var pose) || !pose.Visible) continue;
@@ -929,13 +1007,20 @@ namespace Pal4.Core.Game
         public bool TryInteract()
         {
             if (Scene == null) return false;
-            if (GetInteractionTarget() is not { } target)
+            // Characters take priority over nearby props. Q03S has NPCs close
+            // to examine-able GOBs; the old GOB-first branch made E always hit
+            // the prop and never started the NPC talk function.
+            if (GetNpcInteractionTarget() is { } npc &&
+                _library.GetModule(Scene) is { } npcModule &&
+                _vm.SetFunctionByName(npcModule, npc.TalkFunction))
             {
-                var npc = GetNpcInteractionTarget();
-                if (npc == null || _library.GetModule(Scene) is not { } npcModule || !_vm.SetFunctionByName(npcModule, npc.TalkFunction))
-                    return false;
                 Log?.Invoke($"[game] talk {npc.Name} -> {npc.TalkFunction}");
                 return true;
+            }
+
+            if (GetInteractionTarget() is not { } target)
+            {
+                return false;
             }
 
             if (target.ExamineFunction.Length > 0)
@@ -1238,6 +1323,14 @@ namespace Pal4.Core.Game
             _leader.Position = snapshot.Position;
             _leader.Angle = snapshot.Angle;
             _leader.Visible = snapshot.PlayerVisible;
+            // Saves are only offered with player control. A hidden leader in
+            // that state is a pre-fix capture of the departure-cutscene bug
+            // (the party is hidden before giArenaLoad); do not revive it.
+            if (!_leader.Visible && CanWalk)
+            {
+                _leader.Visible = true;
+                Log?.Invoke("[save] hidden leader in walkable snapshot; restored visibility");
+            }
             _leader.Move = null;
             _leader.Action = null;
             _leader.Jump = null;
@@ -1470,6 +1563,9 @@ namespace Pal4.Core.Game
                     ["giWait"] = Wait,
                     ["giTalk"] = Talk,
                     ["giTalkWait"] = (vm, name) => WaitForDialog(),
+                    ["giRandTalkPush"] = RandTalkPush,
+                    ["giRandTalk"] = RandTalk,
+                    ["giRandTalkRelease"] = RandTalkRelease,
                     ["giSelectDialogAddItem"] = SelectDialogAddItem,
                     ["giSelectDialogSetDefaultSelect"] = (vm, name) =>
                     { Prompts.SetDefaultIndex(vm.PopI32()); return AsHostResult.Completed; },
@@ -1905,6 +2001,12 @@ namespace Pal4.Core.Game
                 // script or the saved snapshot explicitly shows the right slots.
                 player.Visible = false;
             }
+            // Block entry re-applies the leader (native swap -> set_leader),
+            // which shows the current player. Departure cutscenes hide the
+            // whole party right before giArenaLoad, so without this the
+            // protagonist stays invisible in the destination block
+            // (Q03 Q03S after the Liu residence farewell).
+            _leader.Visible = true;
             ClearPeriodicScript();
             AdvanceDialog();
             _objectVisible.Clear();
@@ -1947,6 +2049,11 @@ namespace Pal4.Core.Game
         {
             string text = ResolveString(vm, vm.PopU32());
             string voice = ResolveString(vm, vm.PopU32());
+            return ShowTalk(text, voice);
+        }
+
+        private AsHostResult ShowTalk(string text, string voice)
+        {
             LastDialogText = text;
             LastDialogVoice = voice;
             LastDialogPortrait = _nextDialogPortrait;
@@ -1958,6 +2065,35 @@ namespace Pal4.Core.Game
             Log?.Invoke($"[dialog] {text}{(string.IsNullOrEmpty(voice) ? string.Empty : $" (voice {voice})")}");
 
             return WaitForDialog();
+        }
+
+        /// <summary>
+        /// giRandTalkPush/giRandTalk/giRandTalkRelease are the NPC ambient-talk
+        /// path used by Q03.func4001 etc. The shipped script pushes one or more
+        /// GBK lines, then giRandTalk displays one and waits for the player,
+        /// then giRandTalkRelease clears the set. These hosts were stubbed, so
+        /// NPCs turned to the player but never showed a line.
+        /// </summary>
+        private AsHostResult RandTalkPush(AsVm vm, string name)
+        {
+            string text = ResolveString(vm, vm.PopU32());
+            if (text.Length > 0) _randTalkLines.Add(text);
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult RandTalk(AsVm vm, string name)
+        {
+            if (_randTalkLines.Count == 0) return AsHostResult.Completed;
+            string text = _randTalkLines.Count == 1
+                ? _randTalkLines[0]
+                : _randTalkLines[Random.Shared.Next(_randTalkLines.Count)];
+            return ShowTalk(text, string.Empty);
+        }
+
+        private AsHostResult RandTalkRelease(AsVm vm, string name)
+        {
+            _randTalkLines.Clear();
+            return AsHostResult.Completed;
         }
 
         /// <summary>

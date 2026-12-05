@@ -57,6 +57,39 @@ internal static class Pal4RegressionChecks
         if (Directory.Exists(Path.Combine(root, "gamedata"))) root = Path.Combine(root, "gamedata");
         using var library = new Pal4ScriptLibrary(Path.Combine(root, "script.cpk"));
         using var sceneData = new Pal4SceneData(Path.Combine(root, "scenedata.cpk"));
+
+        // Q03S entrance arrows are Animated GOBs: OT01.dff + OT01.anm. The
+        // original oscillates its pieces along local Z for ~1.53 s, looping.
+        using (var objectAssets = new Pal4ObjectAssets(root))
+        {
+            GobPlacement? arrow = sceneData.GetPopulation("Q03", "Q03S", "Q03S").Objects
+                .FirstOrDefault(obj => obj.Name == "entrance1");
+            check(arrow != null, "Q03S entrance1 arrow placement exists");
+            Pal4AnimatedProp? animated = arrow == null ? null : objectAssets.ReadAnimatedModel(arrow);
+            check(animated != null && animated.Sections.Count > 0,
+                "Animated entrance arrow loads DFF frames plus ANM clip");
+            if (animated != null)
+            {
+                check(Math.Abs(animated.Duration - 1.5333f) < 0.01f,
+                    "Entrance arrow clip duration matches the shipped ANM");
+                bool moves = false;
+                foreach (Pal4AnimatedProp.Section section in animated.Sections)
+                {
+                    animated.Sample(0f);
+                    Vector3 start = animated.FrameWorld(section.Frame).Translation;
+                    animated.Sample(animated.Duration * 0.4f);
+                    Vector3 middle = animated.FrameWorld(section.Frame).Translation;
+                    if (Vector3.Distance(start, middle) > 0.5f)
+                    {
+                        moves = true;
+                        break;
+                    }
+                }
+
+                check(moves, "Entrance arrow ANM oscillates its atomic frames");
+            }
+        }
+
         var game = new Pal4GameSession(library) { SceneData = sceneData };
         check(game.StartNewGame() && game.GetSharedGlobal(0) == 0 &&
             Pal4StoryProgress.Resolve(game.GetSharedGlobal(0)).Chapter.Length == 0,
@@ -77,6 +110,24 @@ internal static class Pal4RegressionChecks
         check(loaded.TryGetPlayerPose(1, out var party) && party.Visible &&
             party.Position == new Vector3(100, 200, 300) && party.Angle == 42,
             "JSON save round trip restores party position, heading and visibility");
+        loaded.ApplySaveSnapshotAfterReady(snapshot with { PlayerVisible = false });
+        check(loaded.PlayerVisible,
+            "A walkable save with a hidden leader is repaired instead of revived");
+        var blockEntry = new Pal4GameSession(library) { SceneData = sceneData };
+        check(blockEntry.StartScene("Q03", "Q03S"), "Q03/Q03S block entry starts");
+        Call(blockEntry, "giPlayerCurrentSetVisible", 0);
+        check(!blockEntry.PlayerVisible, "A cutscene can still hide the current player");
+        check(blockEntry.StartScene("Q03", "Q03S") && blockEntry.PlayerVisible,
+            "Block entry re-shows the leader after a departure cutscene hides the party");
+        var npcInteractionGame = new Pal4GameSession(library) { SceneData = sceneData };
+        check(npcInteractionGame.StartScene("Q03", "Q03S"), "Q03/Q03S NPC interaction block starts");
+        Settle(npcInteractionGame);
+        npcInteractionGame.DebugSetPlayerPosition(new Vector3(80.5f, -11.3f, 2400f));
+        check(npcInteractionGame.TryInteract() && npcInteractionGame.Vm.CurrentFunctionName == "func4001",
+            "NPC interaction prefers a nearby character and starts its talk function");
+        for (int frame = 0; frame < 60 && npcInteractionGame.Vm.IsRunning; frame++) npcInteractionGame.Tick(0.05f);
+        check(npcInteractionGame.LastDialogText.Contains("刘卫平"),
+            "NPC giRandTalkPush/giRandTalk shows the original talk line");
         var oldJson = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(snapshot, options))!;
         oldJson.AsObject().Remove("Players"); oldJson.AsObject().Remove("PlayerVisible"); oldJson.AsObject().Remove("DataBlock");
         var legacy = JsonSerializer.Deserialize<Pal4SaveSnapshot>(oldJson.ToJsonString(), options)!;

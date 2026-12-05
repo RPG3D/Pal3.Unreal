@@ -69,6 +69,10 @@ namespace Pal4.Cli
                         return DumpBsp(args);
                     case "raw":
                         return DumpRaw(args);
+                    case "cpkget":
+                        return ExtractCpkEntry(args);
+                    case "cpkls":
+                        return ListCpkEntries(args);
                     case "ddsstats":
                         return DdsStats(args);
                     case "matstats":
@@ -77,6 +81,10 @@ namespace Pal4.Cli
                         return DumpPathway(args);
                     case "gob":
                         return DumpGob(args);
+                    case "gobscan":
+                        return ScanGob(args);
+                    case "npc":
+                        return DumpNpc(args);
                     case "jump":
                         return ProbeJump(args);
                     case "floor":
@@ -588,6 +596,9 @@ namespace Pal4.Cli
             int faults = 0;
             int aborts = 0;
             int stubs = 0;
+            int hostTotal = 0;
+            int hostImplemented = 0;
+            Dictionary<string, int> stubCounts = new(StringComparer.Ordinal);
             List<string> problems = new List<string>();
 
             foreach (Pal4CpkEntry entry in library.Entries)
@@ -668,6 +679,13 @@ namespace Pal4.Cli
                     faults += game.FaultCount;
                     aborts += game.AbortCount;
                     stubs += game.StubbedHostCalls;
+                    hostTotal = game.HostFunctionCount;
+                    hostImplemented = game.ImplementedHostFunctionCount;
+                    foreach (KeyValuePair<string, int> pair in game.StubHostCallCounts)
+                    {
+                        stubCounts.TryGetValue(pair.Key, out int seen);
+                        stubCounts[pair.Key] = seen + pair.Value;
+                    }
                     if (game.FaultCount > 0 || game.AbortCount > 0)
                     {
                         string detail = messages.Find(m => m.Contains("fault") || m.Contains("aborting")) ??
@@ -679,6 +697,20 @@ namespace Pal4.Cli
 
             Console.WriteLine(
                 $"# smoke scenes={scenes} entries={withEntry} frames={frames} faults={faults} aborts={aborts} stubs={stubs}");
+            if (hostTotal > 0)
+            {
+                Console.WriteLine(
+                    $"# host api hosts={hostTotal} implemented={hostImplemented} " +
+                    $"missing={hostTotal - hostImplemented} stubbedApis={stubCounts.Count}");
+                List<KeyValuePair<string, int>> ranked = new(stubCounts);
+                ranked.Sort((a, b) => a.Value != b.Value
+                    ? b.Value.CompareTo(a.Value)
+                    : string.CompareOrdinal(a.Key, b.Key));
+                foreach (KeyValuePair<string, int> pair in ranked)
+                {
+                    Console.WriteLine($"  stub {pair.Key} x{pair.Value}");
+                }
+            }
             foreach (string problem in problems)
             {
                 Console.WriteLine("  " + problem);
@@ -846,6 +878,52 @@ namespace Pal4.Cli
             }
 
             return false;
+        }
+
+        private static int ExtractCpkEntry(string[] args)
+        {
+            if (args.Length < 4)
+            {
+                Console.Error.WriteLine("usage: cpkget <cpk> <entryPath> <outFile>");
+                return 1;
+            }
+
+            using Pal4CpkArchive archive = Pal4CpkArchive.Open(args[1]);
+            Pal4CpkEntry? entry = archive.FindByPath(args[2]) ?? archive.Find(args[2]);
+            if (entry == null)
+            {
+                Console.Error.WriteLine($"entry '{args[2]}' not found");
+                return 3;
+            }
+
+            byte[] data = archive.ReadAllBytes(entry);
+            File.WriteAllBytes(args[3], data);
+            Console.WriteLine($"wrote {data.Length} bytes to {args[3]}");
+            return 0;
+        }
+
+        private static int ListCpkEntries(string[] args)
+        {
+            if (args.Length < 2)
+            {
+                Console.Error.WriteLine("usage: cpkls <cpk> [filter]");
+                return 1;
+            }
+
+            string filter = args.Length > 2 ? args[2] : string.Empty;
+            using Pal4CpkArchive archive = Pal4CpkArchive.Open(args[1]);
+            foreach (Pal4CpkEntry entry in archive.Entries)
+            {
+                if (filter.Length > 0 &&
+                    entry.FullPath.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    continue;
+                }
+
+                Console.WriteLine($"{entry.FullPath}\t{entry.OriginSize}\t{(entry.IsFile ? "file" : "dir")}");
+            }
+
+            return 0;
         }
 
         private static int DumpRaw(string[] args)
@@ -1328,6 +1406,58 @@ namespace Pal4.Cli
             return 0;
         }
 
+        private static int ScanGob(string[] args)
+        {
+            if (args.Length < 3)
+            {
+                Console.Error.WriteLine("usage: gobscan <scenedata.cpk> <nameOrModel> [kind]");
+                return 1;
+            }
+
+            string filter = args[2];
+            string kindFilter = args.Length > 3 ? args[3] : string.Empty;
+            using Pal4CpkArchive archive = Pal4CpkArchive.Open(args[1]);
+            foreach (Pal4CpkEntry entry in archive.Entries)
+            {
+                if (!entry.IsFile || entry.IsDeleted ||
+                    !entry.FullPath.EndsWith("/GameObjs.gob", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string[] parts = entry.FullPath.Split('/');
+                if (parts.Length != 3)
+                {
+                    continue;
+                }
+
+                string scene = parts[0];
+                string block = parts[1];
+                IReadOnlyList<GobPlacement> objects = GobReader.Read(archive.ReadAllBytes(entry));
+                foreach (GobPlacement obj in objects)
+                {
+                    if (obj.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0 &&
+                        obj.Model.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        continue;
+                    }
+
+                    if (kindFilter.Length > 0 &&
+                        !string.Equals(obj.Kind.ToString(), kindFilter, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    Console.WriteLine(
+                        $"{scene}/{block}\t{obj.Name}\t{obj.Model}\t{obj.Kind}" +
+                        $"\t({obj.Position.X:0.#},{obj.Position.Y:0.#},{obj.Position.Z:0.#})" +
+                        $"\tfolder={obj.Folder}\tvisible={obj.InitiallyVisible}");
+                }
+            }
+
+            return 0;
+        }
+
         private static int DumpGob(string[] args)
         {
             if (args.Length < 4)
@@ -1355,8 +1485,41 @@ namespace Pal4.Cli
                         pair => pair.Key + "=" + (pair.Value?.ToString() ?? "null")));
                 Console.WriteLine(
                     $"{obj.Name}	{obj.Model}	{obj.Kind}	({obj.Position.X:0.#},{obj.Position.Y:0.#},{obj.Position.Z:0.#})" +
+                    $"	rot=({obj.Rotation.X:0.#},{obj.Rotation.Y:0.#},{obj.Rotation.Z:0.#})	scale={obj.Scale:0.###}" +
                     $"	examine={obj.ExamineFunction}	visible={obj.InitiallyVisible}	dist={obj.InteractionDistance:0.#}" +
+                    $"	folder={obj.Folder}" +
                     (parameters.Length > 0 ? "	" + parameters : string.Empty));
+            }
+
+            return 0;
+        }
+
+        private static int DumpNpc(string[] args)
+        {
+            if (args.Length < 4)
+            {
+                Console.Error.WriteLine("usage: npc <scenedata.cpk> <scene> <block> [filter]");
+                return 1;
+            }
+
+            string filter = args.Length > 4 ? args[4] : string.Empty;
+            using Pal4SceneData data = new(args[1]);
+            Pal4ScenePopulation population = data.GetPopulation(args[2], args[3], args[3]);
+            Console.WriteLine($"# {args[2]}/{args[3]} npc={population.Npcs.Count} filter='{filter}'");
+            foreach (NpcPlacement npc in population.Npcs)
+            {
+                if (filter.Length > 0 &&
+                    npc.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0 &&
+                    npc.Model.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0 &&
+                    npc.TalkFunction.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    continue;
+                }
+
+                Console.WriteLine(
+                    $"{npc.Name}	{npc.Model}	talk={npc.TalkFunction}	" +
+                    $"({npc.Position.X:0.#},{npc.Position.Y:0.#},{npc.Position.Z:0.#})	" +
+                    $"visible={npc.InitiallyVisible}	idle={npc.IdleAnimation}");
             }
 
             return 0;
@@ -1969,6 +2132,20 @@ namespace Pal4.Cli
                     {
                         Console.WriteLine($"    v0={g.Vertices[0]}");
                     }
+
+                    if (Array.IndexOf(args, "--uv") >= 0)
+                    {
+                        for (int v = 0; v < g.Vertices.Count; v++)
+                        {
+                            Console.WriteLine($"    v{v} pos={g.Vertices[v]} uv=" +
+                                (g.TexCoords.Count > 0 && v < g.TexCoords[0].Length ? g.TexCoords[0][v] : default));
+                        }
+
+                        for (int t = 0; t < g.Triangles.Count; t++)
+                        {
+                            Console.WriteLine($"    tri{t} {g.Triangles[t]}");
+                        }
+                    }
                 }
             }
 
@@ -2267,6 +2444,7 @@ namespace Pal4.Cli
             Console.WriteLine(
                 $"# done ticks={game.Ticks} running={game.Vm.IsRunning} fn={game.Vm.CurrentFunctionName} " +
                 $"scene={game.Scene}/{game.Block} dialogs={game.DialogCount} stubs={game.StubbedHostCalls} " +
+                $"playerVisible={game.PlayerVisible} " +
                 $"global0={game.GetSharedGlobal(0)} faults={game.FaultCount} aborts={game.AbortCount}");
             foreach (string transition in game.Transitions)
             {

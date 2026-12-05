@@ -30,6 +30,9 @@ internal sealed class Pal4LoadingScreen : IDisposable
     private float _targetProgress = -1;
     private float _displayedProgress = -1;
     private bool _hasProgress;
+    private string _phase = string.Empty;
+    private string _detail = string.Empty;
+    private int _percent = -1;
 
     private Pal4LoadingScreen(Pal4CpkArchive archive, Pal4LoadingLayout layout, URuntimeJsonWidget widget)
     {
@@ -104,6 +107,22 @@ internal sealed class Pal4LoadingScreen : IDisposable
         }
     }
 
+    /// <summary>Current phase and item detail, mirroring PAL3's loading text.</summary>
+    public void SetTask(string phase, string detail)
+    {
+        if (!string.Equals(phase, _phase, StringComparison.Ordinal))
+        {
+            _phase = phase;
+            Widget.SetElementText("loading_phase", phase);
+        }
+
+        if (!string.Equals(detail, _detail, StringComparison.Ordinal))
+        {
+            _detail = detail;
+            Widget.SetElementText("loading_detail", detail);
+        }
+    }
+
     public void Tick(float deltaTime)
     {
         _elapsed += deltaTime;
@@ -137,6 +156,21 @@ internal sealed class Pal4LoadingScreen : IDisposable
 
         SetMask(progress);
         SetFairy(progress);
+
+        if (_hasProgress)
+        {
+            int percent = (int)MathF.Round(progress * 100f);
+            if (percent != _percent)
+            {
+                _percent = percent;
+                Widget.SetElementText("loading_percent", percent + "%");
+            }
+        }
+        else if (_percent != -1)
+        {
+            _percent = -1;
+            Widget.SetElementText("loading_percent", string.Empty);
+        }
     }
 
     private void SetMask(float fraction)

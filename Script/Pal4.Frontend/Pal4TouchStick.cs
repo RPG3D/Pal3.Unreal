@@ -15,8 +15,8 @@ internal sealed class Pal4TouchStick : IDisposable
 {
     private const float BaseDiameter = 320f; // Layout units in Pal4TouchStick.json
     private const string LayoutPath = "Script/Pal4.Frontend/Layouts/Pal4TouchStick.json";
-    private readonly Stick _movement = new("stick_base", "stick_thumb");
-    private readonly Stick _camera = new("camera_base", "camera_thumb");
+    private readonly Stick _movement = new("stick_base", "stick_float", "stick_thumb");
+    private readonly Stick _camera = new("camera_base", "camera_float", "camera_thumb");
     private URuntimeJsonWidget? _widget;
     private bool _visible;
     private bool _cameraVisible;
@@ -70,15 +70,16 @@ internal sealed class Pal4TouchStick : IDisposable
 
         _pressedPointers = pressedPointers;
 
-        _movement.UpdateThumb(_widget);
-        _camera.UpdateThumb(_widget);
+        _movement.UpdateVisuals(_widget);
+        _camera.UpdateVisuals(_widget);
         return (_movement.Value, _camera.Value.X);
     }
 
     private void SetCameraVisible(bool visible)
     {
+        // The base is a transparent hit zone; the floating ring is shown only
+        // while a finger is down. Keep the label as the camera hint.
         _widget!.SetElementVisible("camera_base", visible);
-        _widget.SetElementVisible("camera_label", visible);
         _cameraVisible = visible;
     }
 
@@ -90,16 +91,22 @@ internal sealed class Pal4TouchStick : IDisposable
         _widget = null;
     }
 
-    /// <summary>Relative-position stick with a static-origin, matching PAL3's feel.</summary>
-    private sealed class Stick(string baseId, string thumbId)
+    /// <summary>
+    /// Floating-origin stick: the 320-unit base rect stays the activation
+    /// zone, while a small ring and dot move under the finger on each press.
+    /// Drag distance keeps the original 180-unit full-speed range.
+    /// </summary>
+    private sealed class Stick(string zoneId, string floatId, string thumbId)
     {
         private const float MovementRange = BaseDiameter * (90f / 160f);
-        private FVector2D _origin;
-        private FVector2D _size;
+        private FVector2D _zoneOrigin;
+        private FVector2D _zoneSize;
+        private Vector2 _float;
         private Vector2 _thumb;
         private bool _canDrag;
+        private bool _shown = true;
         private int? _pointer;
-        private Vector2 _pointerDown;
+        private Vector2 _center;
 
         public Vector2 Value { get; private set; }
 
@@ -107,7 +114,8 @@ internal sealed class Pal4TouchStick : IDisposable
 
         public void ReadGeometry(URuntimeJsonWidget? widget, bool enabled)
         {
-            _canDrag = enabled && widget != null && widget.TryGetElementViewportRect(baseId, out _origin, out _size);
+            _canDrag = enabled && widget != null &&
+                widget.TryGetElementViewportRect(zoneId, out _zoneOrigin, out _zoneSize);
             if (!_canDrag) CancelInteraction();
         }
 
@@ -115,10 +123,10 @@ internal sealed class Pal4TouchStick : IDisposable
         {
             if (!_canDrag) return false;
 
-            // Map viewport pixels to the stick's UI units, with Y pointing up.
+            // Map viewport pixels to the zone's UI units, with Y pointing up.
             var point = new Vector2(
-                (float)((x - _origin.X) / _size.X - 0.5) * BaseDiameter,
-                (float)(0.5 - (y - _origin.Y) / _size.Y) * BaseDiameter);
+                (float)((x - _zoneOrigin.X) / _zoneSize.X - 0.5) * BaseDiameter,
+                (float)(0.5 - (y - _zoneOrigin.Y) / _zoneSize.Y) * BaseDiameter);
             bool startsHere = justPressed && point.LengthSquared() <= BaseDiameter * BaseDiameter / 4;
             if (startsHere) Begin(finger, point);
             Move(finger, point);
@@ -129,14 +137,15 @@ internal sealed class Pal4TouchStick : IDisposable
         {
             if (_pointer != null) return;
             _pointer = finger;
-            _pointerDown = point;
+            // The press point becomes the new center of the ring.
+            _center = point;
         }
 
         private void Move(int finger, Vector2 point)
         {
             if (_pointer != finger) return;
 
-            Vector2 delta = point - _pointerDown;
+            Vector2 delta = point - _center;
             float length = delta.Length();
             if (length > MovementRange) delta *= MovementRange / length;
             Displacement = delta;
@@ -153,14 +162,48 @@ internal sealed class Pal4TouchStick : IDisposable
             _pointer = null;
             Displacement = Vector2.Zero;
             Value = Vector2.Zero;
+            _center = Vector2.Zero;
         }
 
-        public void UpdateThumb(URuntimeJsonWidget? widget)
+        public void UpdateVisuals(URuntimeJsonWidget? widget)
         {
-            if (widget == null || Displacement == _thumb) return;
+            if (widget == null) return;
 
-            widget.SetElementRenderTranslation(thumbId, new FVector2D(Displacement.X, -Displacement.Y));
-            _thumb = Displacement;
+            bool active = _pointer != null;
+            if (active != _shown)
+            {
+                widget.SetElementVisible(floatId, active);
+                widget.SetElementVisible(thumbId, active);
+                _shown = active;
+                if (!active)
+                {
+                    ResetTranslation(widget, floatId, ref _float);
+                    ResetTranslation(widget, thumbId, ref _thumb);
+                    return;
+                }
+            }
+
+            if (!active) return;
+
+            if (_center != _float)
+            {
+                widget.SetElementRenderTranslation(floatId, new FVector2D(_center.X, -_center.Y));
+                _float = _center;
+            }
+
+            Vector2 thumb = _center + Displacement;
+            if (thumb != _thumb)
+            {
+                widget.SetElementRenderTranslation(thumbId, new FVector2D(thumb.X, -thumb.Y));
+                _thumb = thumb;
+            }
+        }
+
+        private static void ResetTranslation(URuntimeJsonWidget widget, string elementId, ref Vector2 current)
+        {
+            if (current == Vector2.Zero) return;
+            widget.SetElementRenderTranslation(elementId, new FVector2D(0, 0));
+            current = Vector2.Zero;
         }
     }
 }

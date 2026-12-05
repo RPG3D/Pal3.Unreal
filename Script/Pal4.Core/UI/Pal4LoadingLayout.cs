@@ -107,6 +107,8 @@ namespace Pal4.Core.UI
             var maskSlices = new List<Pal4LoadingMaskSlice>();
             double fillWidth = 0;
             double barLeft = 0;
+            double barTop = 0;
+            double barHeight = 0;
 
             // The original ImgMask is a 12x12 dark swatch stretched over the
             // inset (20,5)-(278,17) area of the 298x24 light bar and slid right
@@ -163,6 +165,8 @@ namespace Pal4.Core.UI
                 {
                     fillWidth = width;
                     barLeft = x;
+                    barTop = y;
+                    barHeight = height;
                     if (dark == null || dark.Width <= 0 || dark.Height <= 0) continue;
 
                     double maskX = originX + dark.X * scale;
@@ -242,6 +246,57 @@ namespace Pal4.Core.UI
                     ["shadowColor"] = new JsonArray(0f, 0f, 0f, 0.8f),
                 });
             }
+
+            // PAL3-style loading status under the original light bar. The
+            // juaner mascot stops at y=545 in the 800x600 source, so the two
+            // text rows fit at 548 and 575 without covering it.
+            double statusWidth = fillWidth > 0 ? fillWidth : Math.Min(viewportWidth * 0.6, 520 * scale);
+            double statusLeft = fillWidth > 0 ? barLeft : (viewportWidth - statusWidth) / 2;
+            double statusTop = barTop > 0
+                ? barTop + barHeight + 14 * scale
+                : Math.Min(viewportHeight - 52 * scale, viewportHeight * 0.9);
+            double percentWidth = 120 * scale;
+            double statusFont = Math.Max(14, 20 * scale);
+            double detailFont = Math.Max(12, 14 * scale);
+            children.Add(new JsonObject
+            {
+                ["type"] = "text",
+                ["id"] = "loading_phase",
+                ["text"] = "正在准备场景",
+                ["align"] = "left",
+                ["fontSize"] = statusFont,
+                ["position"] = new JsonArray(statusLeft, statusTop),
+                ["size"] = new JsonArray(statusWidth - percentWidth - 8 * scale, 26 * scale),
+                ["color"] = new JsonArray(0.94, 0.9, 0.8, 1),
+                ["shadowOffset"] = new JsonArray(1, 1),
+                ["shadowColor"] = new JsonArray(0f, 0f, 0f, 0.85f),
+            });
+            children.Add(new JsonObject
+            {
+                ["type"] = "text",
+                ["id"] = "loading_percent",
+                ["text"] = "0%",
+                ["align"] = "right",
+                ["fontSize"] = statusFont,
+                ["position"] = new JsonArray(statusLeft + statusWidth - percentWidth, statusTop),
+                ["size"] = new JsonArray(percentWidth, 26 * scale),
+                ["color"] = new JsonArray(0.96, 0.89, 0.74, 1),
+                ["shadowOffset"] = new JsonArray(1, 1),
+                ["shadowColor"] = new JsonArray(0f, 0f, 0f, 0.85f),
+            });
+            children.Add(new JsonObject
+            {
+                ["type"] = "text",
+                ["id"] = "loading_detail",
+                ["text"] = "",
+                ["align"] = "left",
+                ["fontSize"] = detailFont,
+                ["position"] = new JsonArray(statusLeft, statusTop + 28 * scale),
+                ["size"] = new JsonArray(statusWidth, 22 * scale),
+                ["color"] = new JsonArray(0.68, 0.75, 0.8, 1),
+                ["shadowOffset"] = new JsonArray(1, 1),
+                ["shadowColor"] = new JsonArray(0f, 0f, 0f, 0.8f),
+            });
 
             var json = new JsonObject
             {

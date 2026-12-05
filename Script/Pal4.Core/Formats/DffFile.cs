@@ -14,7 +14,8 @@ namespace Pal4.Core.Formats
     public sealed record DffAtomic(int Frame, int Geometry, uint Flags, IReadOnlyList<RwbsChunk> Extensions);
 
     public sealed record DffClump(
-        IReadOnlyList<DffFrame> Frames, IReadOnlyList<DffGeometry> Geometries, IReadOnlyList<DffAtomic> Atomics);
+        IReadOnlyList<DffFrame> Frames, IReadOnlyList<DffGeometry> Geometries, IReadOnlyList<DffAtomic> Atomics,
+        IReadOnlyList<int>? BoneFrames = null);
 
     public sealed class DffGeometry
     {
@@ -103,7 +104,81 @@ namespace Pal4.Core.Formats
                 throw new InvalidDataException($"Atomic count {atomicCount} does not match {clump}");
             }
 
-            return new DffClump(frames, geometries, atomics);
+            return new DffClump(frames, geometries, atomics, ReadHanimBoneFrames(data, frames));
+        }
+
+        /// <summary>
+        /// Maps the HAnim bone order (the order of <c>.anm</c> tracks) to DFF
+        /// frames. The hierarchy lists (id, index) pairs; each id also appears
+        /// on the frame's 0x11E extension. Non-skinned props can still carry
+        /// one hierarchy and are animated by replacing the frame transforms.
+        /// Returns null when the clump has no usable single hierarchy.
+        /// </summary>
+        private static IReadOnlyList<int>? ReadHanimBoneFrames(byte[] data, IReadOnlyList<DffFrame> frames)
+        {
+            var frameById = new Dictionary<uint, int>();
+            (uint Id, uint Index)[]? bones = null;
+            for (int frame = 0; frame < frames.Count; frame++)
+            {
+                RwbsChunk? chunk = null;
+                foreach (RwbsChunk extension in frames[frame].Extensions)
+                {
+                    if (extension.Type == 0x11e)
+                    {
+                        chunk = extension;
+                        break;
+                    }
+                }
+
+                if (chunk == null)
+                {
+                    continue;
+                }
+
+                var reader = new RwbsPayloadReader(data, chunk);
+                reader.ReadU32(); // HAnim version
+                uint id = reader.ReadU32();
+                uint count = reader.ReadU32();
+                if (!frameById.TryAdd(id, frame) && count > 0)
+                {
+                    return null; // A second hierarchy is either a skinned actor or malformed.
+                }
+
+                if (count > 0)
+                {
+                    if (bones != null || count > 255)
+                    {
+                        return null;
+                    }
+
+                    reader.ReadBytes(8);
+                    reader.RequireCount(count, 12);
+                    bones = new (uint, uint)[(int)count];
+                    for (int i = 0; i < bones.Length; i++)
+                    {
+                        bones[i] = (reader.ReadU32(), reader.ReadU32());
+                        reader.ReadU32(); // Hierarchy flags
+                    }
+                }
+
+                reader.RequireEnd();
+            }
+
+            if (bones == null)
+            {
+                return null;
+            }
+
+            var trackFrames = new int[bones.Length];
+            for (int i = 0; i < bones.Length; i++)
+            {
+                if (bones[i].Index >= bones.Length || !frameById.TryGetValue(bones[i].Id, out trackFrames[i]))
+                {
+                    return null;
+                }
+            }
+
+            return trackFrames;
         }
 
         private static IReadOnlyList<DffFrame> ReadFrames(byte[] data, RwbsChunk frameList)
