@@ -61,6 +61,9 @@ internal sealed class Pal4EffectView : IDisposable
         public List<Particle>? Particles;
         public float EmitTimer;
         public Pal4EffectPose Pose;
+        public Matrix4x4 ParentTransform = Matrix4x4.Identity;
+        public bool Visible;
+        public Pal4EffectTrailBuffer? Trail;
         public Pal4EffectPose? LastPose;
         public Matrix4x4 Transform;
         public float LastYaw = float.NaN;
@@ -267,7 +270,8 @@ internal sealed class Pal4EffectView : IDisposable
                 section = r.Section,
                 model = r.Definition.Model, texture = r.Clump?.Material.Diffuse ?? r.Definition.Texture,
                 gpu = r.GpuBillboard!=null && _gpuBillboardsEnabled,
-                visible = pose.Visible, particles = r.Particles?.Count ?? 0,
+                visible = r.GpuBillboard != null && _gpuBillboardsEnabled ? pose.Visible : r.Visible,
+                headVisible = pose.Visible, particles = r.Particles?.Count ?? 0, trailSamples = r.Trail?.Samples.Count ?? 0,
                 rotation = new[] { pose.Rotation.X, pose.Rotation.Y, pose.Rotation.Z },
                 normal = Direction(Vector3.TransformNormal(Vector3.UnitZ, transform)),
                 color = new[] { pose.Color.X, pose.Color.Y, pose.Color.Z, pose.Color.W },
@@ -617,6 +621,7 @@ internal sealed class Pal4EffectView : IDisposable
             if (additive) instance.AdditiveBatches.Add(material, batch);
             instance.Mesh!.SetMaterial(batch.Section, material);
         }
+        var initialFrame = effectObject.SampleFrame(0, instance.Loop);
         var renderable = new Renderable
         {
             Definition = effectObject,
@@ -625,7 +630,11 @@ internal sealed class Pal4EffectView : IDisposable
             Clump = clump,
             GpuBillboard = gpu,
             GpuMaterial = gpu != null ? (UMaterialInstanceDynamic)material : null,
-            Pose = effectObject.Sample(0,instance.Loop),
+            Pose = initialFrame.Pose,
+            ParentTransform = initialFrame.ParentTransform,
+            Visible = initialFrame.Pose.Visible,
+            Trail = effectObject.Kind == Pal4EffectObjectKind.Strip && effectObject.Trail is {} trail
+                ? new Pal4EffectTrailBuffer(trail) : null,
         };
         if (effectObject.Kind == Pal4EffectObjectKind.Particle)
         {
@@ -715,11 +724,24 @@ internal sealed class Pal4EffectView : IDisposable
                 _gpuSkippedBuilds++;
                 continue;
             }
-            renderable.Pose = renderable.Definition.Sample(instance.Age, instance.Loop);
+            bool wasVisible = renderable.Visible;
+            var frame = renderable.Definition.SampleFrame(instance.Age, instance.Loop);
+            renderable.Pose = frame.Pose;
+            renderable.ParentTransform = frame.ParentTransform;
+            renderable.Visible = frame.Pose.Visible;
             Matrix4x4 oldTransform = renderable.Transform;
             renderable.Transform = ObjectTransform(instance, renderable);
             bool uploaded = false;
-            if (renderable.Particles != null)
+            if (renderable.Trail is {} history && renderable.Definition.Trail is {} trail)
+            {
+                bool emitting = renderable.Pose.Visible && frame.LocalTime >= trail.Start &&
+                    (trail.Duration < 0 || frame.LocalTime < trail.Start + trail.Duration);
+                history.Tick(deltaTime, emitting, renderable.Transform, instance.Origin, renderable.Pose.Color);
+                renderable.Visible |= history.Samples.Count > 0;
+                if (rebuild && (renderable.Visible || renderable.Vertices == null))
+                { BuildTrailMesh(instance, renderable, trail.Capacity); uploaded = true; }
+            }
+            else if (renderable.Particles != null)
             {
                 if (deltaTime > 0f) AdvanceParticles(instance, renderable, deltaTime);
                 if (rebuild && (renderable.Pose.Visible || renderable.Vertices == null))
@@ -743,7 +765,7 @@ internal sealed class Pal4EffectView : IDisposable
             }
             if (rebuild)
             {
-                if (renderable.LastPose?.Visible != renderable.Pose.Visible)
+                if (renderable.LastPose == null || wasVisible != renderable.Visible)
                 {
                     renderable.Batch.Dirty = true;
                 }
@@ -764,6 +786,7 @@ internal sealed class Pal4EffectView : IDisposable
         Pal4EffectObject definition = renderable.Definition;
         int limit = Math.Min(definition.MaxParticles, instance.Weather ? 400 : MaxParticlesPerEmitter);
         renderable.EmitTimer -= deltaTime;
+        if (!renderable.Pose.Visible) renderable.EmitTimer = Math.Max(0, renderable.EmitTimer);
         if (renderable.EmitTimer <= 0f && renderable.Pose.Visible)
         {
             renderable.EmitTimer += definition.EmitGap;
@@ -846,7 +869,7 @@ internal sealed class Pal4EffectView : IDisposable
     }
 
     private static Matrix4x4 ObjectTransform(Instance instance, Renderable renderable)
-        => Pal4EffectTransforms.Object(renderable.Definition, renderable.Pose, instance.Rotation, instance.Scale);
+        => Pal4EffectTransforms.Object(renderable.Definition, renderable.Pose, instance.Rotation, instance.Scale, renderable.ParentTransform);
 
     private static FVector ObjectPoint(Instance instance, Renderable renderable, Vector3 point)
     {
@@ -868,7 +891,7 @@ internal sealed class Pal4EffectView : IDisposable
     {
         if (!batch.Dirty) return;
         batch.Dirty = false;
-        bool visible = batch.Members.Any(r => r.Pose.Visible);
+        bool visible = batch.Members.Any(r => r.Visible);
         if (visible)
         {
             if (batch.Members.Count == 1)
@@ -896,7 +919,7 @@ internal sealed class Pal4EffectView : IDisposable
                 foreach (Renderable item in batch.Members)
                 {
                     int count = item.Vertices!.Length;
-                    if (item.Pose.Visible)
+                    if (item.Visible)
                     {
                         Array.Copy(item.Vertices, 0, batch.Vertices!, vertexOffset, count);
                         Array.Copy(item.Colors!, 0, batch.Colors!, vertexOffset, count);
@@ -976,7 +999,7 @@ internal sealed class Pal4EffectView : IDisposable
         var uv = renderable.ParticleUv!;
         var colors = renderable.ParticleColors!;
         var triangles = renderable.ParticleTriangles!;
-        float parentScale = Vector3.TransformNormal(Vector3.UnitX, definition.ParentTransform).Length();
+        float parentScale = Vector3.TransformNormal(Vector3.UnitX, renderable.ParentTransform).Length();
         for (int i = 0; i < count; i++)
         {
             Particle particle = particles[i];
@@ -1009,6 +1032,42 @@ internal sealed class Pal4EffectView : IDisposable
         Upload(instance, renderable, vertices, triangles, uv, colors);
     }
 
+    private void BuildTrailMesh(Instance instance, Renderable renderable, int capacity)
+    {
+        int slots = capacity + 1, vertexCount = slots * 4;
+        bool initialize = renderable.Vertices == null || renderable.Vertices.Length != vertexCount;
+        var vertices = initialize ? new FVector[vertexCount] : renderable.Vertices!;
+        var colors = initialize ? new FLinearColor[vertexCount] : renderable.Colors!;
+        var uv = initialize ? new FVector2D[vertexCount] : renderable.Uv!;
+        var triangles = initialize ? new int[slots * 6] : renderable.Triangles!;
+        if (initialize)
+            for (int i = 0; i < slots; i++)
+            {
+                for (int k = 0; k < 4; k++) uv[i * 4 + k] = QuadUv[k];
+                for (int k = 0; k < 6; k++) triangles[i * 6 + k] = i * 4 + QuadTriangles[k];
+            }
+        Array.Clear(vertices); Array.Clear(colors);
+        float x = renderable.Definition.Width * .5f, y = renderable.Definition.Height * .5f;
+        void WriteQuad(int slot, Matrix4x4 transform, Vector3 origin, Vector4 tint)
+        {
+            int first = slot * 4;
+            Vector3 relative = origin - instance.Origin;
+            FLinearColor color = Color(tint);
+            for (int k = 0; k < 4; k++)
+            {
+                Vector3 corner = new(k is 0 or 3 ? -x : x, k < 2 ? -y : y, 0);
+                Vector3 point = Vector3.Transform(corner, transform) + relative;
+                vertices[first + k] = Pal4WorldView.ToUnreal(point.X, point.Y, point.Z);
+                colors[first + k] = color;
+            }
+        }
+        if (renderable.Pose.Visible) WriteQuad(0, renderable.Transform, instance.Origin, renderable.Pose.Color);
+        var samples = renderable.Trail!.Samples;
+        for (int i = 0; i < samples.Count; i++)
+            WriteQuad(i + 1, samples[i].Transform, samples[i].Origin, samples[i].Color);
+        Upload(instance, renderable, vertices, triangles, uv, colors);
+    }
+
     private void BuildBillboardMesh(Instance instance, Renderable renderable, FVector right, FVector up)
     {
         var definition = renderable.Definition;
@@ -1018,10 +1077,12 @@ internal sealed class Pal4EffectView : IDisposable
         {
             if (definition.UprightBillboard) up = new FVector(0, 0, 1);
             FVector center = ObjectPoint(instance, renderable, Vector3.Zero);
-            float parentScale = Vector3.TransformNormal(Vector3.UnitX, definition.ParentTransform).Length();
+            float parentScale = Vector3.TransformNormal(Vector3.UnitX, renderable.ParentTransform).Length();
             x *= renderable.Pose.Scale.X * instance.Scale * parentScale;
             y *= renderable.Pose.Scale.Y * instance.Scale * parentScale;
-            float angle = renderable.Pose.Rotation.Z * MathF.PI / 180f;
+            // Native BillBordObject stores its screen-plane roll in X. H_065's
+            // +100 X track leaves the captured camera normal unchanged.
+            float angle = renderable.Pose.Rotation.X * MathF.PI / 180f;
             FVector axisX = right * MathF.Cos(angle) + up * MathF.Sin(angle);
             FVector axisY = up * MathF.Cos(angle) - right * MathF.Sin(angle);
             vertices[0] = center - axisX * x - axisY * y;

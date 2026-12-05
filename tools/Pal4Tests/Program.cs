@@ -280,6 +280,7 @@ Pal4RegressionChecks.Run(Check);
 Pal4DecisionChecks.Run(Check);
 Pal4GateDirectionChecks.Run(Check);
 Pal4GpuBillboardChecks.Run(Check);
+Pal4SavePointEffectChecks.Run(Check);
 Pal4PartyAndPropChecks.Run(Check);
 Pal4MainlineChecks.Run(Check);
 

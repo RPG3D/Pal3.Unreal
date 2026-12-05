@@ -23,19 +23,21 @@ public sealed class Pal4GpuBillboardTrack
     public float CycleSeconds => Definition.CycleSeconds;
     public Vector3 BaseScale => Definition.ObjectScale;
     public Vector4 BaseColor => Definition.Tint;
-    public float RollDegrees => Definition.Rotation.Z;
+    public float RollDegrees => Definition.Rotation.X;
     public float MaxScale { get; }
 
     public static Pal4GpuBillboardTrack? TryCreate(Pal4EffectObject definition)
     {
         // A larger static bound can affect standard-alpha sorting. Start with
         // additive glows, whose ordering is independent of that bound.
-        if (definition.Kind != Pal4EffectObjectKind.Billboard || definition.AlphaBlend || definition.Tasks.Count > MaxTasks)
+        if (definition.Kind != Pal4EffectObjectKind.Billboard || definition.AlphaBlend || definition.Tasks.Count > MaxTasks || definition.HasAnimatedParents)
             return null;
         var tasks = new List<TaskData>();
+        float scaleEnd = float.NegativeInfinity;
         float maxScale = Math.Max(Math.Abs(definition.ObjectScale.X), Math.Abs(definition.ObjectScale.Y));
         foreach (var task in definition.Tasks)
         {
+            if (task.Rollback) return null;
             // The first batch covers persistent, fixed glows. Moving pivots,
             // arbitrary rotation and hide tracks deliberately stay on CPU.
             int kind;
@@ -44,6 +46,10 @@ public sealed class Pal4GpuBillboardTrack
             {
                 case "ShowobjTask" when task.Start == 0: kind = 1; break;
                 case "ScaleTask" when task.Duration >= 0:
+                    // The fixed shader evaluates scale rows cumulatively; it
+                    // cannot reproduce an overlapping task's bound start pose.
+                    if (task.Start < scaleEnd) return null;
+                    scaleEnd = task.Start + task.Duration;
                     kind = 3; flag = task.Relative ? 1 : 0;
                     float extent = Math.Max(Math.Abs(task.Value.X), Math.Abs(task.Value.Y));
                     maxScale = task.Relative ? maxScale + extent : Math.Max(maxScale, extent);

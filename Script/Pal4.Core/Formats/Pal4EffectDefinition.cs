@@ -40,27 +40,82 @@ namespace Pal4.Core.Formats
         internal float CycleSeconds { get; set; }
         public Vector3 ObjectScale { get; internal set; } = Vector3.One;
         public Matrix4x4 ParentTransform { get; internal set; } = Matrix4x4.Identity;
+        private IReadOnlyList<Pal4EffectObject> _parents = Array.Empty<Pal4EffectObject>();
+        private bool _hasParentTasks;
+        internal IReadOnlyList<Pal4EffectObject> Parents
+        {
+            get => _parents;
+            set
+            {
+                _parents = value; HasAnimatedParents = false; _hasParentTasks = false;
+                for (int i = 0; i < value.Count; i++)
+                    for (int t = 0; t < value[i].Tasks.Count; t++)
+                    {
+                        var task = value[i].Tasks[t];
+                        _hasParentTasks = true;
+                        // Immediate looping playback changes neither the
+                        // parent transform nor the shader's persistent clock.
+                        HasAnimatedParents |= !(task.Start == 0 &&
+                            (task.Kind == "PlayEffectTask" && task.PlayLoop || task.Kind == "ShowobjTask"));
+                    }
+            }
+        }
+        public bool HasAnimatedParents { get; private set; }
+        public Pal4EffectTrail? Trail { get; private set; }
         private IReadOnlyList<Pal4EffectTask> _tasks = Array.Empty<Pal4EffectTask>();
         internal float TaskEnd { get; private set; }
         internal bool HasHideTasks { get; private set; }
         internal bool HasShowTasks { get; private set; }
+        internal bool HasPlayTasks { get; private set; }
         internal IReadOnlyList<Pal4EffectTask> Tasks
         {
             get => _tasks;
             set
             {
-                _tasks = value;
-                TaskEnd = 0; HasHideTasks = false; HasShowTasks = false;
+                TaskEnd = 0; HasHideTasks = false; HasShowTasks = false; HasPlayTasks = false; Trail = null;
                 for (int i = 0; i < value.Count; i++)
                 {
                     var task = value[i];
                     TaskEnd = Math.Max(TaskEnd, task.Start + Math.Max(0, task.Duration));
                     HasHideTasks |= task.Kind == "HideobjTask";
                     HasShowTasks |= task.Kind == "ShowobjTask";
+                    HasPlayTasks |= task.Kind == "PlayEffectTask";
+                    if (task.Kind == "RumpShahdowTask")
+                        Trail = new(task.Start, task.Duration, task.ShadowFps, task.ShadowLife, task.ShadowCount);
                 }
+                _tasks = Pal4EffectAnimation.Bind(this, value);
             }
         }
-        public Pal4EffectPose Sample(float time, bool loop) => Pal4EffectAnimation.Sample(this, time, loop);
+        public Pal4EffectPose Sample(float time, bool loop) => SampleFrame(time, loop).Pose;
+
+        public Pal4EffectFrame SampleFrame(float time, bool loop)
+        {
+            Matrix4x4 parentTransform = ParentTransform;
+            bool visible = true;
+            if (_hasParentTasks)
+            {
+                if (HasAnimatedParents) parentTransform = Matrix4x4.Identity;
+                // Parent objects own their tracks and playback origin. The
+                // child clock starts at PlayEffectTask, not scene creation.
+                for (int i = 0; i < Parents.Count; i++)
+                {
+                    var parent = Parents[i];
+                    float parentTime = Pal4EffectAnimation.LocalTime(parent, time, loop);
+                    var parentPose = Pal4EffectAnimation.Sample(parent, parentTime, false);
+                    visible &= parentPose.Visible;
+                    if (HasAnimatedParents) parentTransform = Pal4EffectTransforms.Parent(parentPose) * parentTransform;
+                    for (int t = 0; t < parent.Tasks.Count; t++)
+                    {
+                        var task = parent.Tasks[t];
+                        if (task.Kind == "PlayEffectTask" && parentTime >= task.Start)
+                        { time = parentTime - task.Start; loop = task.PlayLoop; }
+                    }
+                }
+            }
+            float local = Pal4EffectAnimation.LocalTime(this, time, loop);
+            var pose = Pal4EffectAnimation.Sample(this, local, false);
+            return new(pose with { Visible = pose.Visible && visible }, parentTransform, local);
+        }
 
         // ---- particle emitter ------------------------------------------
         public int MaxParticles { get; init; } = 20;
@@ -144,7 +199,8 @@ namespace Pal4.Core.Formats
         public string Name { get; }
         public IReadOnlyList<Pal4EffectObject> Objects { get; }
 
-        /// <summary>The longest-lived particle emitter, used to time one-shots.</summary>
+        /// <summary>Finite playback bound including nested start delays and
+        /// fading trails. Persistent effects are owned by the caller's loop.</summary>
         public float Lifetime
         {
             get
@@ -152,13 +208,29 @@ namespace Pal4.Core.Formats
                 float lifetime = 2f;
                 foreach (Pal4EffectObject effectObject in Objects)
                 {
+                    float delay = 0;
+                    foreach (var parent in effectObject.Parents)
+                    {
+                        float playStart = 0;
+                        foreach (var task in parent.Tasks)
+                        {
+                            lifetime = MathF.Max(lifetime, delay + task.Start + MathF.Max(0, task.Duration));
+                            if (task.Kind == "PlayEffectTask") playStart = MathF.Max(playStart, task.Start);
+                        }
+                        delay += playStart;
+                    }
+                    float localLifetime = 2;
                     if (effectObject.Kind == Pal4EffectObjectKind.Particle)
                     {
-                        lifetime = MathF.Max(lifetime,
+                        localLifetime = MathF.Max(localLifetime,
                             effectObject.Life + effectObject.LifeBias + 1f);
                     }
                     foreach (var task in effectObject.Tasks)
-                        lifetime = MathF.Max(lifetime, task.Start + MathF.Max(0, task.Duration));
+                        localLifetime = MathF.Max(localLifetime, task.Start + MathF.Max(0, task.Duration));
+                    if (effectObject.Trail is { Duration: >= 0 } trail)
+                        localLifetime = MathF.Max(localLifetime, trail.Start + trail.Duration +
+                            trail.Life / trail.Fps * MathF.Log(510)); // Fade 1.0 below 0.5/255.
+                    lifetime = MathF.Max(lifetime, delay + localLifetime);
                 }
 
                 return lifetime;
@@ -174,7 +246,7 @@ namespace Pal4.Core.Formats
         }
 
         private static void ReadEffect(Pal4EffectNode effect, Matrix4x4 parent,
-            List<Pal4EffectObject> objects, string parentPath = "")
+            List<Pal4EffectObject> objects, string parentPath = "", IReadOnlyList<Pal4EffectObject>? parents = null)
         {
             var tracks = Pal4EffectAnimation.Read(effect);
             var list = effect.Child("OxnList");
@@ -206,11 +278,18 @@ namespace Pal4.Core.Formats
                 string instancePath = parentPath + index + ":" + node.Text("Attr_Label");
                 if (node.Name == "EffectObject")
                 {
-                    Vector3 rotation = node.Vector("Attr_EffectObject_Rotate_") * (MathF.PI / 180f);
-                    var transform = Matrix4x4.CreateScale(node.Vector("Attr_EffectObject_Scale_", 1)) *
-                        Matrix4x4.CreateFromYawPitchRoll(rotation.Y, rotation.X, rotation.Z) *
-                        Matrix4x4.CreateTranslation(node.Vector("Attr_EffectObject_Position_")) * parent;
-                    foreach (var nested in node.Children) ReadEffect(nested, transform, objects, instancePath + "/");
+                    var track = new Pal4EffectObject {
+                        Kind = Pal4EffectObjectKind.Clump,
+                        Offset = node.Vector("Attr_EffectObject_Position_"),
+                        Rotation = node.Vector("Attr_EffectObject_Rotate_"),
+                        ObjectScale = node.Vector("Attr_EffectObject_Scale_", 1),
+                        CycleSeconds = cycle,
+                    };
+                    var transform = Pal4EffectTransforms.Parent(new(track.Offset, track.Rotation,
+                        track.ObjectScale, Vector4.One, true)) * parent;
+                    if (tracks.TryGetValue(index, out var parentTasks)) track.Tasks = parentTasks;
+                    var chain = new List<Pal4EffectObject>(parents ?? Array.Empty<Pal4EffectObject>()) { track };
+                    foreach (var nested in node.Children) ReadEffect(nested, transform, objects, instancePath + "/", chain);
                     continue;
                 }
                 var values = new Dictionary<string, AttributeValue>(StringComparer.Ordinal);
@@ -244,6 +323,7 @@ namespace Pal4.Core.Formats
                 obj.InstancePath = instancePath;
                 obj.CycleSeconds = cycle;
                 obj.ParentTransform = parent;
+                obj.Parents = parents ?? Array.Empty<Pal4EffectObject>();
                 string prefix = obj.Kind switch
                 {
                     Pal4EffectObjectKind.Particle => "Attr_Prt_Atomic_",

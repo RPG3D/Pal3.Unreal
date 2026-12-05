@@ -16,8 +16,7 @@ public static class Pal4EffectTransforms
             Matrix4x4.CreateRotationY(r.Y) * Matrix4x4.CreateRotationZ(r.Z);
     }
 
-    public static Matrix4x4 Object(Pal4EffectObject definition, Pal4EffectPose pose,
-        Vector3 placementRotation, float placementScale)
+    public static Matrix4x4 Local(Pal4EffectPose pose)
     {
         Vector3 r = pose.Rotation * (MathF.PI / 180f);
         // The native EFT matrix rotates before applying its non-uniform scale.
@@ -25,7 +24,23 @@ public static class Pal4EffectTransforms
         // Verified against the D3D9 matrices of H_M04_B, not just a round fixture.
         return Matrix4x4.CreateFromYawPitchRoll(r.Y, r.X, r.Z) *
             Matrix4x4.CreateScale(pose.Scale) *
-            Matrix4x4.CreateTranslation(pose.Position) * definition.ParentTransform *
+            Matrix4x4.CreateTranslation(pose.Position);
+    }
+
+    // EffectObject parents use the existing scale-before-rotation convention.
+    // Starting a delayed child must not change a parent's static basis.
+    public static Matrix4x4 Parent(Pal4EffectPose pose)
+    {
+        Vector3 r = pose.Rotation * (MathF.PI / 180f);
+        return Matrix4x4.CreateScale(pose.Scale) *
+            Matrix4x4.CreateFromYawPitchRoll(r.Y, r.X, r.Z) *
+            Matrix4x4.CreateTranslation(pose.Position);
+    }
+
+    public static Matrix4x4 Object(Pal4EffectObject definition, Pal4EffectPose pose,
+        Vector3 placementRotation, float placementScale, Matrix4x4? parentTransform = null)
+    {
+        return Local(pose) * (parentTransform ?? definition.ParentTransform) *
             Placement(placementRotation, placementScale);
     }
 }

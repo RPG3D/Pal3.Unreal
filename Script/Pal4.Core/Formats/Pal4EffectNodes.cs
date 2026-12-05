@@ -81,8 +81,22 @@ internal sealed record Pal4EffectNode(string Name, Dictionary<string, object> Va
 public readonly record struct Pal4EffectPose(Vector3 Position, Vector3 Rotation,
     Vector3 Scale, Vector4 Color, bool Visible);
 
+public readonly record struct Pal4EffectFrame(Pal4EffectPose Pose, Matrix4x4 ParentTransform, float LocalTime);
+public readonly record struct Pal4EffectTrail(float Start, float Duration, float Fps, float Life, int Capacity);
+
 internal sealed record Pal4EffectTask(string Kind, float Start, float Duration,
-    Vector3 Value, Vector4 Color, bool Relative, Vector4? StartColor = null);
+    Vector3 Value, Vector4 Color, bool Relative, Vector4? StartColor = null)
+{
+    public Vector3? StartValue { get; init; }
+    public bool AlphaOnly { get; init; }
+    public bool Rollback { get; init; }
+    public bool PlayLoop { get; init; }
+    public Vector3 Pivot { get; init; }
+    public Vector3 CenterVelocity { get; init; }
+    public float ShadowFps { get; init; } = 24;
+    public float ShadowLife { get; init; } = 10;
+    public int ShadowCount { get; init; } = 40;
+}
 
 /// <summary>Per-object show/hide, scale, position, rotate and colour tracks.
 /// Wait mode 1 follows the previous task; mode 2 uses an effect-local time.</summary>
@@ -111,7 +125,7 @@ internal static class Pal4EffectAnimation
                 string prefix = node.Name switch
                 {
                     "ScaleTask" => "Attr_Task_Scale_", "RotateTask" => "Attr_Task_Rotate_",
-                    "PositionTask" => "Attr_Task_Position_", _ => "",
+                    "PositionTask" => "Attr_Task_Position_", "RevoluteTask" => "Attr_Task_Revolute_Angle_", _ => "",
                 };
                 Vector3 value = node.Vector(prefix);
                 var color = new Vector4(node.Number("Attr_Task_ChangeColor_End_Red", 255),
@@ -126,7 +140,19 @@ internal static class Pal4EffectAnimation
                 tasks.Add(new Pal4EffectTask(node.Name, start, duration, value, color,
                     // Result=0 is an increment. Authored +0.5/-0.5 scale
                     // pulses must return to the base size, not cross zero.
-                    prefix.Length > 0 && node.Number(prefix + "Result") == 0, startColor));
+                    prefix.Length > 0 && node.Number(prefix + "Result") == 0, startColor)
+                {
+                    AlphaOnly = node.Number("Attr_Task_ChangeColor_Alpha") != 0 && node.Number("Attr_Task_ChangeColor_Total") == 0,
+                    Rollback = node.Number(node.Name switch {
+                        "ScaleTask" => "Attr_Task_Scale_Rollback", "PositionTask" => "Attr_Task_Position_Rollback",
+                        "RotateTask" => "Attr_Task_Rotate_Rollback", _ => "Attr_Task_ChangeColor_Rollback" }) != 0,
+                    PlayLoop = node.Number("Attr_Task_PlayEffect_Loop") != 0,
+                    Pivot = node.Vector("Attr_Task_Revolute_OriginPos_"),
+                    CenterVelocity = node.Vector("Attr_Task_Revolute_Center_Vel_"),
+                    ShadowFps = Math.Clamp(node.Number("Attr_Task_RumpShadow_Fps", 24), 1, 120),
+                    ShadowLife = Math.Max(.01f, node.Number("Attr_Task_RumpShadow_Life", 10)),
+                    ShadowCount = Math.Clamp((int)node.Number("Attr_Task_RumpShadow_MaxCount", 40), 1, 128),
+                });
                 previousEnd = start + Math.Max(0, duration);
             }
             result[i] = tasks;
@@ -134,28 +160,71 @@ internal static class Pal4EffectAnimation
         return result;
     }
 
-    public static Pal4EffectPose Sample(Pal4EffectObject obj, float time, bool loop)
+    // Capture each task's starting state at its authored start time. Using the
+    // preceding task's value at the *current* time doubles overlapping fades
+    // (H_065's second fade starts halfway through the first).
+    public static IReadOnlyList<Pal4EffectTask> Bind(Pal4EffectObject obj, IReadOnlyList<Pal4EffectTask> source)
+    {
+        var bound = new List<Pal4EffectTask>(source.Count);
+        foreach (var task in source)
+        {
+            var start = Evaluate(obj, task.Start, bound);
+            Vector3 value = task.Kind switch { "ScaleTask" => start.Scale, "RotateTask" => start.Rotation, _ => start.Position };
+            Vector4 color = task.StartColor ?? start.Color;
+            bound.Add(task with {
+                StartValue = value, StartColor = color,
+                Color = task.AlphaOnly ? new Vector4(color.X, color.Y, color.Z, task.Color.W) : task.Color
+            });
+        }
+        return bound;
+    }
+
+    public static float LocalTime(Pal4EffectObject obj, float time, bool loop)
     {
         float cycle = obj.CycleSeconds > 0 ? obj.CycleSeconds : obj.HasHideTasks ? obj.TaskEnd : 0;
         if (loop && cycle > 0) time %= cycle;
+        return time;
+    }
+
+    public static Pal4EffectPose Sample(Pal4EffectObject obj, float time, bool loop) =>
+        Evaluate(obj, LocalTime(obj, time, loop), obj.Tasks);
+
+    private static Pal4EffectPose Evaluate(Pal4EffectObject obj, float time, IReadOnlyList<Pal4EffectTask> tasks)
+    {
         Vector3 position = obj.Offset, rotation = obj.Rotation, scale = obj.ObjectScale;
         Vector4 color = obj.Tint;
-        bool visible = !obj.HasShowTasks;
+        bool visible = !obj.HasShowTasks && !obj.HasPlayTasks;
         // IReadOnlyList enumeration boxes List<T>'s enumerator on this hot path.
-        for (int i = 0; i < obj.Tasks.Count; i++)
+        for (int i = 0; i < tasks.Count; i++)
         {
-            var task = obj.Tasks[i];
+            var task = tasks[i];
             if (time < task.Start) continue;
             float elapsed = time - task.Start;
             float fraction = task.Duration > 0 ? Math.Clamp(elapsed / task.Duration, 0, 1) : 1;
+            if (task.Rollback && task.Duration > 0)
+                fraction = 1 - Math.Abs((elapsed / task.Duration) % 2 - 1);
             switch (task.Kind)
             {
                 case "ShowobjTask": visible = true; break;
+                case "PlayEffectTask": visible = true; break;
                 case "HideobjTask": visible = false; break;
-                case "ScaleTask": scale = Vector3.Lerp(scale, task.Relative ? scale + task.Value : task.Value, fraction); break;
-                case "PositionTask": position = Vector3.Lerp(position, task.Relative ? position + task.Value : task.Value, fraction); break;
-                case "RotateTask": rotation = task.Duration < 0 ? rotation + task.Value * elapsed
-                    : Vector3.Lerp(rotation, task.Relative ? rotation + task.Value : task.Value, fraction); break;
+                case "StopEffectTask": visible = false; break;
+                case "ScaleTask":
+                    var startScale = task.StartValue ?? scale;
+                    scale = Vector3.Lerp(startScale, task.Relative ? startScale + task.Value : task.Value, fraction); break;
+                case "PositionTask":
+                    var startPosition = task.StartValue ?? position;
+                    position = Vector3.Lerp(startPosition, task.Relative ? startPosition + task.Value : task.Value, fraction); break;
+                case "RotateTask":
+                    var startRotation = task.StartValue ?? rotation;
+                    rotation = task.Duration < 0 ? startRotation + task.Value * elapsed
+                        : Vector3.Lerp(startRotation, task.Relative ? startRotation + task.Value : task.Value, fraction); break;
+                case "RevoluteTask":
+                    float activeElapsed = task.Duration < 0 ? elapsed : Math.Min(elapsed, task.Duration);
+                    Vector3 angles = task.Value * activeElapsed * (MathF.PI / 180f);
+                    position = Vector3.Transform((task.StartValue ?? position) - task.Pivot,
+                        Matrix4x4.CreateFromYawPitchRoll(angles.Y, angles.X, angles.Z)) + task.Pivot + task.CenterVelocity * activeElapsed;
+                    break;
                 case "ChangeColorTask": color = Vector4.Lerp(task.StartColor ?? color, task.Color, fraction); break;
             }
         }

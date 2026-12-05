@@ -15,6 +15,7 @@
 
 - **存档与诊断**。标题页的「旧的回忆」和游戏菜单的「存档与读档」打开同一份列表：自动槽 0、手动槽 1–20，写入 UE Saved 下的 `PAL4Saves`。条目连续显示「槽位 · 章节/剧情 · 地图 · 保存时间」，只按可用宽度自然换行；只在角色可操作时存档，不保存 VM 执行栈或计时器的指令位置。快照包含玩家队伍、NPC、物件覆盖和数据块。诊断面板在 Tab/Menu 中开关，不占用 UE 的 F1 渲染快捷键。
 - **柳府特效**。EFT 按有类型的节点读取，按实例表保留重复引用、独立轨道、嵌套变换和颜色；蓝色法阵的两层外圈分别反向旋转，A/B 的中央气旋保留相反旋转参数，C 无中央气旋。特效实例保留 GOB 的完整三轴旋转，避免丢掉门的正反面；8 个方向门已通过 PIE 配置/绘制朝向比对。柳府蓝色光门、传送爆发的两个圆柱、旋转和淡出已接入，顶点色材质位于 `/Game/PAL4/Materials/`。原版 apitrace 对照还修正了对象「旋转后缩放」顺序，补齐 EFT 灯笼静态模型和柳府夜间动态紫雾；天气选择目前仅恢复该场景，完整天气宿主和其余特效任务类型仍待补齐。
+- **迷宫存档点**。以原版八公山 H_065 的 apitrace 对照补齐父级动画/延时播放、公转、残影、alpha-only 渐变和 Billboard 旋转。历史姿态有固定容量，复用网格拓扑；Windows 画面已由用户确认，Android 待新包验证。细节见 [D3D9 对照记录](PAL4_D3D9_REFERENCE_2026-12-05.md#迷宫存档点-h_065后续对照)。
 - **剧情选择与物件状态**。选择、确认和提示框由独立的 `Pal4Prompt.json` 静态布局与 C# 逻辑驱动，支持触屏大按钮、键盘选择和分页；自动对白不会替玩家选择。Select 返回 0 起始索引，Common 确认返回 Yes=1/No=0，住宿模式保留原脚本的价格确认。物件可见性查询与 `giOBJBlendIn/Out` 可驱动女萝岩出口；目前 Blend 立即切换显隐并执行同步等待，材质透明度渐变仍待补。
 - **CLI 主线与剧情点**。独立 client 从 NewGame 连续推进到原版琼华结局，981 步、6904 句对白、进度 `170000`、零 fault/abort。战斗跳过，14 次视频调用转为 Saved MP4 缓存而不播放；路线/机关快进和 CLI 余额桩单独记录，不能当作完整玩法或 UE/手机通关验收。剧情点菜单只列出扫描原版存档得到的 77 个常规入口，6 个开发者入口隐藏；手动整理的点和 35 份流程快照仅供内部诊断，不混入菜单。[运行方式与边界](PAL4_CLI_AUTOMATION_2026-12-05.md)；[导航复杂度评估](PAL4_NAVIGATION_ASSESSMENT_2026-12-05.md)仍决定暂不开发全图寻路。
 
@@ -179,7 +180,7 @@ Android 设备已得到第一批真实事件，随后增加 `PAL4.Effects.Build/
 | [Pal4StoryPoint](../../Script/Pal4.Core/Game/Pal4StoryPoint.cs) | 菜单仅列扫描原版存档得到的 77 个常规入口；开发者、旧手动点和流程快照仅供内部诊断 |
 | [GameDataPaths](../../Script/GameHost.Contracts/GameDataPaths.cs) | `Saved/GameHost/GamePaths.ini` 的每游戏数据目录 |
 | [Pal4ScriptDialogs](../../Script/Pal4.Core/Game/Pal4ScriptDialogs.cs) / [Pal4PromptScreen](../../Script/Pal4.Frontend/Pal4PromptScreen.cs) | 独立于引擎的决策状态、静态 JSON UMG 与共用 RC 操作入口；提示/确认/选择和防过期请求 |
-| [Pal4.Cli](../../Script/Pal4.Cli) + [Pal4Tests](../../tools/Pal4Tests) | 无编辑器验证：CSB、剧情、EVF、格式、独立 server 与仅转码媒体；当前带原版数据共 162 项 Core 检查 |
+| [Pal4.Cli](../../Script/Pal4.Cli) + [Pal4Tests](../../tools/Pal4Tests) | 无编辑器验证：CSB、剧情、EVF、格式、独立 server 与仅转码媒体；当前带原版数据共 176 项 Core 检查 |
 
 `AsVm` 按 ABI 槽调用宿主并检查弹栈字节数。`giArenaLoad` 保留数据子块，切换前解析目标入口，换块时清理旧周期任务、移动、对白和可见性状态。场景入口按 `scene_dataBlock_init` → `scene_block_init` → 房间基块约定（N02/N03→N01）→ `scene_1_init` 分层解析；没有 init 的块按 data-only 加载，不再 abort。UE 里 `giArenaLoad` 通过 `PendingArenaLoad` 先给 loading 0.25s，CLI 不等待。
 
