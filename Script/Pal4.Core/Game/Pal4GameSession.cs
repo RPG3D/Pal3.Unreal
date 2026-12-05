@@ -68,6 +68,16 @@ namespace Pal4.Core.Game
         private string? _cameraName;
         private CameraMotion? _cameraMotion;
 
+        // Full-screen actdrop (giFlashIn/OutBlack|White). The original engine
+        // advances this interpolation every frame, even while the VM waits on
+        // a block load. game.Tick advances it, and the driver adds one more
+        // tick while a staged world load skips game.Tick.
+        private float _screenFadeFrom;
+        private float _screenFadeTo;
+        private float _screenFadeDuration;
+        private float _screenFadeElapsed;
+        private bool _screenFadeWhite;
+
         private readonly List<string> _transitions = new List<string>();
         private bool _mazeExitsCached;
         private List<Pal4MazeExit> _mazeExitsCache = new();
@@ -230,6 +240,38 @@ namespace Pal4.Core.Game
         public string? ScriptCameraShot { get; private set; }
         public bool IsCameraMoving => _cameraMotion != null;
         public int CameraMode { get; private set; }
+
+        /// <summary>Actdrop opacity 0..1; 1 keeps the screen fully covered.</summary>
+        public float ScreenFadeAlpha => _screenFadeDuration <= 0 || _screenFadeElapsed >= _screenFadeDuration
+            ? _screenFadeTo
+            : _screenFadeFrom + (_screenFadeTo - _screenFadeFrom) * (_screenFadeElapsed / _screenFadeDuration);
+
+        public bool ScreenFadeWhite => _screenFadeWhite;
+
+        /// <summary>True while the actdrop interpolation still has time to run.</summary>
+        public bool ScreenFadeActive => _screenFadeElapsed < _screenFadeDuration;
+
+        /// <summary>
+        /// Starts a full-screen actdrop interpolation. Matches the original
+        /// <c>ActDrop</c>: <paramref name="duration"/> is seconds, a zero
+        /// duration snaps to the target, and a new flash replaces the old
+        /// interpolation from the given start value.
+        /// </summary>
+        public void SetScreenFade(float from, float to, float duration, bool white)
+        {
+            _screenFadeFrom = from;
+            _screenFadeTo = to;
+            _screenFadeDuration = float.IsFinite(duration) ? Math.Max(0f, duration) : 0f;
+            _screenFadeElapsed = 0f;
+            _screenFadeWhite = white;
+        }
+
+        /// <summary>Advances the actdrop independently of script execution.</summary>
+        public void TickScreenFade(float deltaSeconds)
+        {
+            if (deltaSeconds <= 0f || _screenFadeElapsed >= _screenFadeDuration) return;
+            _screenFadeElapsed = Math.Min(_screenFadeDuration, _screenFadeElapsed + deltaSeconds);
+        }
 
         public bool WaitForMoviePlayback { get; init; }
 
@@ -1442,6 +1484,7 @@ namespace Pal4.Core.Game
                 }
             }
             TickCamera(deltaSeconds);
+            TickScreenFade(deltaSeconds);
             if (IsDialogVisible)
             {
                 _dialogRemaining = Math.Max(0, _dialogRemaining - deltaSeconds);
@@ -1641,10 +1684,10 @@ namespace Pal4.Core.Game
                     ["giBGMConfigSetMusic"] = SetSceneMusic,
                     ["gi2DSoundPlay"] = SoundPlay,
                     ["giSetPortrait"] = SetPortrait,
-                    ["giFlashInBlack"] = NoOp,
-                    ["giFlashOutBlack"] = NoOp,
-                    ["giFlashInWhite"] = NoOp,
-                    ["giFlashOutWhite"] = NoOp,
+                    ["giFlashInBlack"] = FlashInBlack,
+                    ["giFlashOutBlack"] = FlashOutBlack,
+                    ["giFlashInWhite"] = FlashInWhite,
+                    ["giFlashOutWhite"] = FlashOutWhite,
                     ["giCameraPrepare"] = CameraPrepare,
                     ["giCameraRunSingle"] = CameraRunSingle,
                     ["giCameraWait"] = (vm, name) => WaitForCamera(),
@@ -2632,6 +2675,47 @@ namespace Pal4.Core.Game
 
         private AsHostResult WaitForCamera() => _cameraMotion == null ? AsHostResult.Completed :
             AsHostResult.Yield((_, _) => _cameraMotion == null ? AsContinuationState.Completed : AsContinuationState.Loop);
+
+        private AsHostResult FlashOutBlack(AsVm vm, string name)
+        {
+            float duration = vm.PopF32();
+            vm.PopU32(); // keep flag; unused by the original runtime
+            bool sync = vm.PopBool();
+            SetScreenFade(0f, 1f, duration, white: false);
+            Log?.Invoke($"[game] flash out black {duration:0.##}s sync={sync}");
+            return sync ? WaitForScreenFade() : AsHostResult.Completed;
+        }
+
+        private AsHostResult FlashInBlack(AsVm vm, string name)
+        {
+            float duration = vm.PopF32();
+            bool sync = vm.PopBool();
+            SetScreenFade(1f, 0f, duration, white: false);
+            Log?.Invoke($"[game] flash in black {duration:0.##}s sync={sync}");
+            return sync ? WaitForScreenFade() : AsHostResult.Completed;
+        }
+
+        private AsHostResult FlashOutWhite(AsVm vm, string name)
+        {
+            float duration = vm.PopF32();
+            vm.PopU32(); // keep flag; unused by the original runtime
+            bool sync = vm.PopBool();
+            SetScreenFade(0f, 1f, duration, white: true);
+            Log?.Invoke($"[game] flash out white {duration:0.##}s sync={sync}");
+            return sync ? WaitForScreenFade() : AsHostResult.Completed;
+        }
+
+        private AsHostResult FlashInWhite(AsVm vm, string name)
+        {
+            float duration = vm.PopF32();
+            bool sync = vm.PopBool();
+            SetScreenFade(1f, 0f, duration, white: true);
+            Log?.Invoke($"[game] flash in white {duration:0.##}s sync={sync}");
+            return sync ? WaitForScreenFade() : AsHostResult.Completed;
+        }
+
+        private AsHostResult WaitForScreenFade() => !ScreenFadeActive ? AsHostResult.Completed :
+            AsHostResult.Yield((_, _) => ScreenFadeActive ? AsContinuationState.Loop : AsContinuationState.Completed);
 
         private void TickCamera(float deltaSeconds)
         {

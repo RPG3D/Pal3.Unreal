@@ -50,6 +50,30 @@ python tools/pal4_make_original_save.py --point save-009 --slot 90 --install
 - `bagongshan` 的 slot 90 已通过 `--install` 写入原版 `save/90.dat`（base slot 9，未覆盖已有槽；原版 90 槽原先不存在），并复制 `90.png`；C# 解析器读出 `八公山 / M05/1 / 30500`。
 - **尚未在原版游戏中实际读档验收**；原版 `launch.exe` 目前在柳府存档上崩溃（见另一条崩溃分析），需要先确认原版可运行。建议用 slot 90 作为“原版能否加载普通存档”的对照：若 90 能进、8 崩，问题集中在旧柳府存档；若 90 也崩，则是原版 DRM/兼容层/第三方注入问题。
 
+## 批量刷入（2026-12-06）
+
+`tools/pal4_install_original_saves.py` 把 `Saved/PAL4OriginalSavesAll` 里按
+`10 + 剧情点序号` 命名的生成结果映射到原版 `save/` 的 0..99 槽位：
+
+```powershell
+# 先空跑看映射
+python tools/pal4_install_original_saves.py --dry-run
+# 装前 100 个剧情点 -> 槽位 0..99（会先备份被覆盖的槽）
+python tools/pal4_install_original_saves.py --count 100 --start-slot 0
+# 之后换一批：剩余剧情点从 100 开始，装到 0..42
+python tools/pal4_install_original_saves.py --from-point 100 --count 43 --start-slot 0
+```
+
+- 原版读档界面只有 **10 页 × 10 行 = 100 槽**，145 个剧情点无法同时全部可见；分批用
+  `--from-point/--count/--start-slot` 互换即可，`Saved/PAL4OriginalSavesAll/index.txt`
+  记录当前槽位与剧情点对应关系。
+- 2026-12-06 已生成 143/145 点（`flow-shouyang-guestroom` 的 `XN03Y` 与
+  `fortune-trial` 的 `M10/10` 因原版 area 字符串长度不一致未生成），并把前 100 点装入
+  原版 `save/0..99`，备份在 `save/_pal4_story_backup_20261206-015144/`。
+- 额外在槽位 99 装了“柳府门口”对照存档（Q03/Q03S，位置 `0,-13.8,-3560`，朝 +Z），
+  用于在原版里直接看柳府门口的地面箭头。目录里这份单独存为 `liufu-gate.dat/.png`，
+  不占用 `99.dat`（`99.dat` 仍是剧情点 89 `save-033` 的批量素材，后续互换不会被覆盖错）。
+
 ## 限制/后续
 
 - 只验证了 GameData/ARENA/header；Inventory/Players/ArenaCache 的 patch 需要继续移植 OpenPAL4 的各段 writer。

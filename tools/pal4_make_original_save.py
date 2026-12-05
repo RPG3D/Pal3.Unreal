@@ -444,8 +444,10 @@ def main(argv: list[str]) -> int:
     point = find_point(points, args.point)
     if point is None:
         raise SystemExit(f"story point '{args.point}' not found")
-    if not 0 <= args.slot <= 99:
-        raise SystemExit("--slot must be 0..99")
+    # The original load window exposes 100 slots (0..99); higher numbers are
+    # accepted for staging catalogues that are copied into 0..99 in batches.
+    if not 0 <= args.slot <= 999:
+        raise SystemExit("--slot must be 0..999")
     if args.slot < 10 and not args.install:
         print(f"note: slot {args.slot} is a normal user slot; output stays in {args.out or 'Saved/PAL4OriginalSaves'}")
 

@@ -281,7 +281,14 @@ namespace Pal4.Core.Archive
             return ReadAllBytes(entry);
         }
 
-        public void CopyFileTo(Pal4CpkEntry entry, Stream destination)
+        public void CopyFileTo(Pal4CpkEntry entry, Stream destination) =>
+            CopyFileTo(entry, destination, null);
+
+        /// <summary>
+        /// Copies one entry, optionally reporting (bytesWritten, totalBytes)
+        /// so callers can show a real staging progress bar.
+        /// </summary>
+        public void CopyFileTo(Pal4CpkEntry entry, Stream destination, Action<long, long>? progress)
         {
             if (!entry.IsFile || entry.IsDeleted)
             {
@@ -290,13 +297,17 @@ namespace Pal4.Core.Archive
 
             if (entry.IsCompressed)
             {
-                destination.Write(ReadAllBytes(entry));
+                byte[] bytes = ReadAllBytes(entry);
+                destination.Write(bytes);
+                progress?.Invoke(bytes.Length, bytes.Length);
                 return;
             }
 
             var buffer = new byte[64 * 1024];
             _stream.Position = entry.StartPos;
             uint remaining = entry.PackedSize;
+            long total = entry.PackedSize;
+            long written = 0;
             while (remaining > 0)
             {
                 int count = (int)Math.Min(remaining, (uint)buffer.Length);
@@ -304,6 +315,8 @@ namespace Pal4.Core.Archive
                 ReadExactly(_stream, chunk);
                 destination.Write(chunk);
                 remaining -= (uint)count;
+                written += count;
+                progress?.Invoke(written, total);
             }
         }
 

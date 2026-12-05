@@ -104,7 +104,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         }
 
         // Animated GOB actions (entrance arrows, flags) loop independently of
-        // the character budget; they only move component transforms.
+        // the character budget; their tiny meshes are re-baked per frame.
         foreach (PropView prop in _props)
         {
             if (prop.Animated is not { } animated || !prop.Visible)
@@ -356,21 +356,23 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
             {
                 UProceduralMeshComponent mesh = actor.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
                 mesh.CastShadow = false;
-                Pal4WorldView.UploadSection(mesh, section.Mesh, 0);
+                // Bake the frame world into the vertices, exactly like the
+                // static DFF path. Component-space rotation conversion proved
+                // unreliable on device (the DFF basis is PAL-space), and these
+                // props only carry a handful of vertices.
+                Matrix4x4 world = animated.FrameWorld(section.Frame) * local;
+                Pal4WorldView.UploadSection(mesh, section.Mesh, 0, localTransform: world);
                 if (GetPropMaterial(definition, section.Mesh.Material.Diffuse) is { } material)
                 {
                     mesh.SetMaterial(0, material);
                 }
 
                 view.Components.Add(mesh);
-                view.SectionFrames.Add(section.Frame);
             }
 
             // SpawnActor starts at the origin; move the actor once the root and
             // the attached meshes exist.
             actor.SetActorLocation(Pal4WorldView.ToUnreal(position.X, position.Y, position.Z));
-
-            ApplyAnimatedTransforms(view);
             _props.Add(view);
             UnrealSharp.Log.UnrealLogger.Log("Pal4",
                 $"[pal4] GOB {definition.Name} animated {definition.Model} sections={view.Components.Count} duration={animated.Duration:0.00}s");
@@ -396,44 +398,24 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
 
         for (int i = 0; i < view.Components.Count; i++)
         {
-            Matrix4x4 world = view.Local * animated.FrameWorld(view.SectionFrames[i]);
-            view.Components[i].SetRelativeTransform(ToUnrealTransform(world), false, out _, false);
+            Pal4AnimatedProp.Section section = animated.Sections[i];
+            // Bake the frame world in PAL space, then convert the resulting
+            // positions exactly like the static DFF path. Keeping the mesh in
+            // component space avoids rotating the whole quad out of the ground
+            // plane through a basis conversion.
+            Matrix4x4 world = animated.FrameWorld(section.Frame) * view.Local;
+            IReadOnlyList<BspDrawVertex> source = section.Mesh.Vertices;
+            var positions = new FVector[source.Count];
+            for (int v = 0; v < positions.Length; v++)
+            {
+                BspDrawVertex vertex = source[v];
+                Vector3 position = Vector3.Transform(
+                    new Vector3(vertex.Position.X, vertex.Position.Y, vertex.Position.Z), world);
+                positions[v] = Pal4WorldView.ToUnreal(position.X, position.Y, position.Z);
+            }
+
+            UPal3DebugOverlay.UpdateProceduralVertices(view.Components[i], 0, positions);
         }
-    }
-
-    // PAL4 (x,y,z) maps to UE (z,-x,y). A matrix authored in PAL space becomes
-    // C⁻¹ * M * C in UE space; the component transform then applies it after
-    // the vertex upload's per-vertex axis conversion.
-    private static readonly Matrix4x4 PalToUe = new(
-        0, 0, 1, 0,
-        -1, 0, 0, 0,
-        0, 1, 0, 0,
-        0, 0, 0, 1);
-
-    private static FTransform ToUnrealTransform(Matrix4x4 pal)
-    {
-        Matrix4x4 ue = Matrix4x4.Transpose(PalToUe) * pal * PalToUe;
-        var x = new Vector3(ue.M11, ue.M12, ue.M13);
-        var y = new Vector3(ue.M21, ue.M22, ue.M23);
-        var z = new Vector3(ue.M31, ue.M32, ue.M33);
-        float sx = x.Length();
-        float sy = y.Length();
-        float sz = z.Length();
-        if (sx < 1e-6f || sy < 1e-6f || sz < 1e-6f)
-        {
-            return FTransform.Identity;
-        }
-
-        var rotation = new Matrix4x4(
-            x.X / sx, x.Y / sx, x.Z / sx, 0,
-            y.X / sy, y.Y / sy, y.Z / sy, 0,
-            z.X / sz, z.Y / sz, z.Z / sz, 0,
-            0, 0, 0, 1);
-        Quaternion quaternion = Quaternion.CreateFromRotationMatrix(rotation);
-        return new FTransform(
-            new FQuat(quaternion.X, quaternion.Y, quaternion.Z, quaternion.W),
-            new FVector(ue.M41, ue.M42, ue.M43),
-            new FVector(sx, sy, sz));
     }
 
     private UMaterialInterface? GetPropMaterial(GobPlacement definition, string name)
@@ -579,7 +561,6 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
     {
         public bool Visible { get; set; }
         public List<UProceduralMeshComponent> Components { get; } = new();
-        public List<int> SectionFrames { get; } = new();
         public float Time { get; set; }
     }
 

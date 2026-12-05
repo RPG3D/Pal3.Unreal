@@ -140,7 +140,7 @@ Android 设备已得到第一批真实事件，随后增加 `PAL4.Effects.Build/
 
 ### Loading 界面
 
-过场动画首次转换和 `giArenaLoad(loading=True)` 的场景切换会显示原版 `layouts/loading.xml`：`ditu` 暗底铺满整个视口，`juaner1..4` 四帧卷轴小精灵的中心跟随亮条前沿，`blanklightfull`/`loadingblank` 组成光带和透明边框，`loading_mask` 从右往左缩、点亮区域自左向右增长，并做指数缓动；未知进度（VLC）做往返动画。`ditu` 在原版里是运行时的“地图”槽位，XML 只带 2px `heitiao` 占位条，直接拉满会变成灰/青渐变，所以当前用暗色底代替，地图缩略图以后再接。`Pal4MovieLoading.json` 保留为 `ui.cpk`/`loading.xml` 不可用时的兜底。
+过场动画首次转换和 `giArenaLoad(loading=True)` 的场景切换会显示原版 `layouts/loading.xml`：`ditu` 暗底铺满整个视口，`juaner1..4` 四帧卷轴小精灵的中心跟随亮条前沿，`blanklightfull`/`loadingblank` 组成光带和透明边框，`loading_mask` 从右往左缩、点亮区域自左向右增长，并做指数缓动；未知进度（VLC、压缩条目一次性读完）才做往返动画。2026-12-06 起视频 staging 通过 `Pal4CpkArchive.CopyFileTo` 的字节回调映射到 0–10%，转码映射到 10–100%，并显示“正在准备视频/正在转换视频 + 文件名”，避免 NewGame 连放 `1A`/`PAL4A` 时进度条 100→0 来回跳。`ditu` 在原版里是运行时的“地图”槽位，XML 只带 2px `heitiao` 占位条，直接拉满会变成灰/青渐变，所以当前用暗色底代替，地图缩略图以后再接。`Pal4MovieLoading.json` 保留为 `ui.cpk`/`loading.xml` 不可用时的兜底。
 
 场景切换的 `giArenaLoad` 先挂起，前端显示 loading 屏约 0.25s 后再进入块，并在块加载/世界上传后停留 0.5s；`loading=False` 的调用不等待。无 init 的场景块仍加载数据（data-only），不 abort 脚本。
 
@@ -180,7 +180,7 @@ Android 设备已得到第一批真实事件，随后增加 `PAL4.Effects.Build/
 | [Pal4StoryPoint](../../Script/Pal4.Core/Game/Pal4StoryPoint.cs) | 菜单仅列扫描原版存档得到的 77 个常规入口；开发者、旧手动点和流程快照仅供内部诊断 |
 | [GameDataPaths](../../Script/GameHost.Contracts/GameDataPaths.cs) | `Saved/GameHost/GamePaths.ini` 的每游戏数据目录 |
 | [Pal4ScriptDialogs](../../Script/Pal4.Core/Game/Pal4ScriptDialogs.cs) / [Pal4PromptScreen](../../Script/Pal4.Frontend/Pal4PromptScreen.cs) | 独立于引擎的决策状态、静态 JSON UMG 与共用 RC 操作入口；提示/确认/选择和防过期请求 |
-| [Pal4.Cli](../../Script/Pal4.Cli) + [Pal4Tests](../../tools/Pal4Tests) | 无编辑器验证：CSB、剧情、EVF、格式、独立 server 与仅转码媒体；当前带原版数据共 176 项 Core 检查 |
+| [Pal4.Cli](../../Script/Pal4.Cli) + [Pal4Tests](../../tools/Pal4Tests) | 无编辑器验证：CSB、剧情、EVF、格式、独立 server 与仅转码媒体；当前带原版数据共 194 项 Core 检查 |
 
 `AsVm` 按 ABI 槽调用宿主并检查弹栈字节数。`giArenaLoad` 保留数据子块，切换前解析目标入口，换块时清理旧周期任务、移动、对白和可见性状态。场景入口按 `scene_dataBlock_init` → `scene_block_init` → 房间基块约定（N02/N03→N01）→ `scene_1_init` 分层解析；没有 init 的块按 data-only 加载，不再 abort。UE 里 `giArenaLoad` 通过 `PendingArenaLoad` 先给 loading 0.25s，CLI 不等待。
 
@@ -269,7 +269,27 @@ GPU 蒙皮的研究、必要性评估、自定义 vertex factory 设计与实施
 
 移动端默认按引擎设备档渲染 1280×720（`r.MobileContentScaleFactor=1.0`，见 `BaseDeviceProfiles.ini` 的 `Android_Epic`/`Android_High` 等）。只改基础 `[Android DeviceProfile]` 不生效：子档覆盖父档，且本机命中 `Android_Adreno7xx_Vulkan`。项目现在在 `Config/DefaultDeviceProfiles.ini` 覆盖 `Android`/`Android_Epic`/`Android_Adreno7xx`/`Android_Adreno7xx_Vulkan` 为 `+CVars=r.MobileContentScaleFactor=2`，并在 `Config/Android/AndroidEngine.ini` 的 `[SystemSettings]` 同步；真机日志 `Setting Width=2152 and Height=1440 (requested scale = 2.000000)`。运行时 `exec r.MobileContentScaleFactor 2` 或 `r.SetRes` 不会改窗口（前者只响应 SetByConsole 的尺寸重建，后者移动端忽略）。
 
-已实现非蒙皮 GOB 动画：`DffReader.ReadHanimBoneFrames` 解析骨骼→帧映射，`Pal4AnimatedProp` 采样 ANM 并重建帧矩阵，`Pal4SceneEntitiesView.LoadAnimatedProp` 为每个 atomic 建一个 ProceduralMesh 组件、每帧只更新组件变换（不重传顶点）。注意两个组件层级坑：`SpawnActor` 的 actor 在挂第一个组件前没有 RootComponent，`SetActorLocation` 必须放在组件创建之后，否则所有动画 GOB 会停在世界原点；同时第一个加入的组件会成为 root，root 的 relative transform 等同于 actor transform，因此要先加一个空的 `USceneComponent` 作 root，再挂各 atomic 的 ProceduralMesh，避免变换被叠加两次。根帧位移按静态路径约定丢弃（GOB placement 已带位置）；蒙皮/多 clump 等不支持的情况自动回退静态渲染。`tools/Pal4Tests` 的 `entrance1` 用例断言 1.533 s 时长与原子帧位移。
+已实现非蒙皮 GOB 动画：`DffReader.ReadHanimBoneFrames` 解析骨骼→帧映射，`Pal4AnimatedProp` 采样 ANM 并重建帧矩阵，`Pal4SceneEntitiesView.LoadAnimatedProp` 为每个 atomic 建一个 ProceduralMesh 组件。**2026-12-06 修正**：每帧把 `frameWorld * gobLocal` 在 PAL 空间烘焙进顶点位置，再按静态 GOB 相同的 `ToUnreal` 转换上传（`UpdateProceduralVertices`），不再把 PAL 矩阵当成 UE 组件变换。此前用 `C^T * M * C` 做分量变换，真机上箭头面片会立起来、动画变成上下/左右摆动；烘焙顶点与静态 DFF 路径完全一致，面片保持与地面平行。注意两个组件层级坑：`SpawnActor` 的 actor 在挂第一个组件前没有 RootComponent，`SetActorLocation` 必须放在组件创建之后，否则所有动画 GOB 会停在世界原点；同时第一个加入的组件会成为 root，root 的 relative transform 等同于 actor transform，因此要先加一个空的 `USceneComponent` 作 root，再挂各 atomic 的 ProceduralMesh，避免变换被叠加两次。根帧位移按静态路径约定丢弃（GOB placement 已带位置）；蒙皮/多 clump 等不支持的情况自动回退静态渲染。`tools/Pal4Tests` 的 `entrance1` 用例断言 1.533 s 时长、原子帧位移，以及各采样时刻顶点仍共面（与地面平行）。
+
+### 全屏淡入淡出（2026-12-06）
+
+脚本用 `giFlashOutBlack/InBlack/OutWhite/InWhite(duration, [keep], sync)` 控制原版的全屏 ActDrop：
+`FlashOut` 把黑/白遮罩从 0 插值到 1，`FlashIn` 从 1 到 0；`duration` 为秒，0 直接吸附到目标；
+`sync=1` 时宿主挂起脚本直到插值完成（`AsHostResult.Yield`），`keep` 参数原版忽略。语义与
+OpenPAL4 的 `flash_out_black`/`act_drop` 一致。
+
+实现分两层：
+
+- `Pal4GameSession`：`SetScreenFade(from,to,duration,white)`、`ScreenFadeAlpha/White/Active`；
+  `Tick` 内每帧推进插值，`giFlash*` 已替换原来的 `NoOp`，`sync=1` 时 Yield 到插值结束。
+- `APal4Driver`：JSON 全屏黑/白两个 border（`anchor:"full"`，z-order **120**，高于 HUD/对话，
+  低于视频 125、触屏按钮 130 和 loading 200），每帧按 `ScreenFadeAlpha` 设 render opacity。
+  完整层级：HUD/对话 100 < fade 120 < 视频 125 < 跳过/Menu 按钮 130 < loading 200。
+  块加载期间 `game.Tick()` 不跑，所以 `_worldLoadActive` 分支单独调用 `TickScreenFade`，
+  保证黑屏插值在 loading 时也能到 1。
+- 调试命令：`flash out|in[,seconds][,white]`（例如 `flash out,1`、`flash in,0.5`）。
+- `tools/Pal4Tests` 增加 6 项插值/颜色/零时长断言；脚本转场（如柳府 `func1065` 的
+  `giFlashOutBlack(0.1,1,1)`）现在会真正黑屏再进入，而不是瞬间切图。
 
 ### 性能研究暂停
 

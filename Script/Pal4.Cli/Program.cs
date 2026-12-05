@@ -2112,6 +2112,23 @@ namespace Pal4.Cli
                 DffClump clump = clumps[clumpIndex];
                 Console.WriteLine(
                     $"[clump {clumpIndex}] frames={clump.Frames.Count} geometries={clump.Geometries.Count} atomics={clump.Atomics.Count}");
+                if (Array.IndexOf(args, "--frames") >= 0)
+                {
+                    if (clump.BoneFrames is { } boneFrames)
+                    {
+                        Console.WriteLine("    boneFrames=" + string.Join(',', boneFrames));
+                    }
+
+                    for (int f = 0; f < clump.Frames.Count; f++)
+                    {
+                        DffFrame frame = clump.Frames[f];
+                        Console.WriteLine(
+                            $"    frame{f} parent={frame.Parent} pos=({frame.Position.X:0.##},{frame.Position.Y:0.##},{frame.Position.Z:0.##}) " +
+                            $"right=({frame.Right.X:0.##},{frame.Right.Y:0.##},{frame.Right.Z:0.##}) " +
+                            $"up=({frame.Up.X:0.##},{frame.Up.Y:0.##},{frame.Up.Z:0.##}) " +
+                            $"at=({frame.At.X:0.##},{frame.At.Y:0.##},{frame.At.Z:0.##})");
+                    }
+                }
                 foreach (DffAtomic atomic in clump.Atomics)
                 {
                     Console.WriteLine($"    atomic frame={atomic.Frame} geometry={atomic.Geometry}");

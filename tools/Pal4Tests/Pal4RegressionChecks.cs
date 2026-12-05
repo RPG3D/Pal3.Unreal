@@ -87,8 +87,60 @@ internal static class Pal4RegressionChecks
                 }
 
                 check(moves, "Entrance arrow ANM oscillates its atomic frames");
+
+                // The shipped OT01 pieces are flat cards in the local XZ
+                // plane. After the frame hierarchy (including the 180-degree
+                // flip on the middle frame) every section must still be
+                // parallel to the ground; a standing card was the on-device
+                // symptom of applying the transform in the wrong basis.
+                bool flat = true;
+                foreach (Pal4AnimatedProp.Section section in animated.Sections)
+                {
+                    for (int step = 0; step <= 4; step++)
+                    {
+                        animated.Sample(animated.Duration * step / 4f);
+                        Matrix4x4 world = animated.FrameWorld(section.Frame);
+                        float minY = float.MaxValue;
+                        float maxY = float.MinValue;
+                        foreach (BspDrawVertex vertex in section.Mesh.Vertices)
+                        {
+                            float y = Vector3.Transform(
+                                new Vector3(vertex.Position.X, vertex.Position.Y, vertex.Position.Z), world).Y;
+                            minY = MathF.Min(minY, y);
+                            maxY = MathF.Max(maxY, y);
+                        }
+
+                        if (maxY - minY > 0.05f)
+                        {
+                            flat = false;
+                        }
+                    }
+                }
+
+                check(flat, "Entrance arrow sections stay parallel to the ground");
             }
         }
+
+        // giFlashOut/In{Black,White} drive a full-screen actdrop. The original
+        // advances it every frame, independently of the script VM.
+        var fade = new Pal4GameSession(library) { SceneData = sceneData };
+        fade.SetScreenFade(0f, 1f, 0.5f, white: false);
+        check(Math.Abs(fade.ScreenFadeAlpha) < 0.001f && fade.ScreenFadeActive,
+            "Black fade-out starts transparent");
+        fade.TickScreenFade(0.25f);
+        check(Math.Abs(fade.ScreenFadeAlpha - 0.5f) < 0.01f && fade.ScreenFadeActive,
+            "Black fade-out interpolates over its duration");
+        fade.TickScreenFade(0.25f);
+        check(Math.Abs(fade.ScreenFadeAlpha - 1f) < 0.001f && !fade.ScreenFadeActive,
+            "Black fade-out completes fully opaque");
+        fade.SetScreenFade(1f, 0f, 0.4f, white: true);
+        check(fade.ScreenFadeWhite, "White fade-in selects the white actdrop");
+        fade.TickScreenFade(0.4f);
+        check(Math.Abs(fade.ScreenFadeAlpha) < 0.001f && !fade.ScreenFadeActive,
+            "White fade-in completes transparent");
+        fade.SetScreenFade(0f, 1f, 0f, white: false);
+        check(Math.Abs(fade.ScreenFadeAlpha - 1f) < 0.001f,
+            "Zero-duration flash snaps to its target");
 
         var game = new Pal4GameSession(library) { SceneData = sceneData };
         check(game.StartNewGame() && game.GetSharedGlobal(0) == 0 &&

@@ -14,6 +14,7 @@ internal sealed class Pal4MoviePlayback(string dataRoot, string cacheDirectory, 
     private URuntimeBinkVideoWidget? _video;
     private Pal4LoadingScreen? _loadingScreen;
     private URuntimeJsonWidget? _loading;
+    private volatile int _stagingPercent;
 
     public bool Tick(string movie, bool skip, float deltaTime)
     {
@@ -42,7 +43,11 @@ internal sealed class Pal4MoviePlayback(string dataRoot, string cacheDirectory, 
             {
                 if (!staging.IsCompleted)
                 {
-                    TickLoading(deltaTime, -1f);
+                    // Staging is the CPK -> cache copy. Report it as the first
+                    // 10% so the bar advances monotonically instead of using
+                    // the indeterminate fill/empty sweep.
+                    float stagingProgress = Math.Clamp(_stagingPercent, 0, 100) / 100f;
+                    TickLoading(deltaTime, stagingProgress * 0.1f);
                     return true;
                 }
 
@@ -64,16 +69,20 @@ internal sealed class Pal4MoviePlayback(string dataRoot, string cacheDirectory, 
                 int result = conversion.IsValid() ? conversion.QueryResult() : -1;
                 if (result == 0)
                 {
-                    float progress = conversion.QueryProgress();
-                    _loading?.SetElementProgress("movie_progress", Math.Max(0, progress));
-                    TickLoading(deltaTime, progress);
+                    float progress = Math.Clamp(conversion.QueryProgress(), 0f, 1f);
+                    _loadingScreen?.SetTask("正在转换视频", Path.GetFileName(_cachePath) ?? string.Empty);
+                    _loading?.SetElementProgress("movie_progress", progress);
+                    TickLoading(deltaTime, 0.1f + progress * 0.9f);
                     return true;
                 }
                 _conversion = null;
                 if (result < 0) throw new InvalidOperationException("Bink conversion failed.");
             }
 
-            _video = URuntimeBinkVideoWidget.OpenVideo(_cachePath!, 110, new FVector2D(0, 1), false)
+            // The script can start a logo movie while the actdrop is black;
+            // keep the video above the fade (120) but below the touch buttons
+            // (130, "跳过"/Menu) and the loading screen (200).
+            _video = URuntimeBinkVideoWidget.OpenVideo(_cachePath!, 125, new FVector2D(0, 1), false)
                 ?? throw new InvalidOperationException("UE could not open the converted movie.");
             RemoveLoading();
             return true;
@@ -101,10 +110,15 @@ internal sealed class Pal4MoviePlayback(string dataRoot, string cacheDirectory, 
         _cachePath = cachePath;
         if (new FileInfo(cachePath) is { Exists: true, Length: > 0 }) return;
 
+        _stagingPercent = 0;
         _loadingScreen = Pal4LoadingScreen.TryCreate(dataRoot);
         if (_loadingScreen == null)
         {
             _loading = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(loadingLayout, 100, false);
+        }
+        else
+        {
+            _loadingScreen.SetTask("正在准备视频", movie);
         }
 
         _staging = Task.Run(() => StageMovie(movie, key, cachePath));
@@ -121,7 +135,13 @@ internal sealed class Pal4MoviePlayback(string dataRoot, string cacheDirectory, 
         try
         {
             using var output = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            archive.CopyFileTo(entry, output);
+            archive.CopyFileTo(entry, output, (written, total) =>
+            {
+                if (total > 0)
+                {
+                    _stagingPercent = (int)Math.Min(100, written * 100 / total);
+                }
+            });
             return staged;
         }
         catch

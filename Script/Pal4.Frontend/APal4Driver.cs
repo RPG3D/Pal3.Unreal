@@ -85,6 +85,18 @@ public partial class APal4Driver : AActor
     private readonly List<(string Label, Pal4StoryPoint? Point, Pal4MazeExit? Exit)> _storyEntries = new();
     private Pal4LoadMenu? _loadMenu;
     private Pal4LoadingScreen? _sceneLoading;
+    private URuntimeJsonWidget? _screenFade;
+
+    // Full-screen actdrop used by giFlashIn/OutBlack|White. Two borders let
+    // the runtime pick black or white without recreating the widget.
+    private const string ScreenFadeLayout = """
+    {
+      "root": { "type": "canvas", "children": [
+        { "type": "border", "id": "black", "anchor": "full", "color": [0, 0, 0, 1] },
+        { "type": "border", "id": "white", "anchor": "full", "color": [1, 1, 1, 1] }
+      ]}
+    }
+    """;
     private URuntimeJsonWidget? _diagnostics;
     private bool _diagnosticsVisible;
     private float _diagnosticsTimer;
@@ -284,6 +296,8 @@ public partial class APal4Driver : AActor
         CloseLoadMenu(restoreTitle: false);
         RemoveTitleMenu();
         ReleaseSession();
+        if (_screenFade is { } fade && fade.IsValid()) URuntimeJsonWidgetLibrary.RemoveJsonWidget(fade);
+        _screenFade = null;
         // The fog actor lives in the world, not on this driver. Without an
         // explicit destroy it survives a return to the GameHost launcher and
         // keeps tinting the title/lobby with the last scene's fog.
@@ -310,6 +324,7 @@ public partial class APal4Driver : AActor
         base.Tick(deltaTime);
         if (_titleMenu != null)
         {
+            HideScreenFade();
             foreach (Pal4MenuOverlay overlay in _menuOverlays) overlay.Tick(deltaTime);
             if (UGameplayStatics.GetPlayerController(0) is { } titlePc) _touchStick.Tick(titlePc, false, false);
             _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false, movie: false, jumpAvailable: false, interactionAvailable: false);
@@ -347,6 +362,7 @@ public partial class APal4Driver : AActor
             // delta; without a cap the scripted moves jump to their targets
             // in one tick and the characters appear to teleport.
             float simulationDelta = Math.Min(deltaTime, 0.05f);
+            UpdateScreenFade(game);
             UpdateDiagnostics(game, deltaTime);
             // Keep the HUD in sync before the menu/save/loading early returns
             // below; menus collapse it instead of dimming it under a backdrop.
@@ -370,7 +386,10 @@ public partial class APal4Driver : AActor
             {
                 // Build the block in small per-frame slices while the loading
                 // screen is up; scripts and input stay paused until the world
-                // (and its entities) are ready.
+                // (and its entities) are ready. game.Tick() is skipped here,
+                // so the actdrop needs its own advance to reach the target.
+                game.TickScreenFade(deltaTime);
+                UpdateScreenFade(game);
                 StepWorldLoading();
                 _sceneLoading?.Tick(deltaTime);
                 if (UGameplayStatics.GetPlayerController(0) is { } loadPc) _touchStick.Tick(loadPc, false, false);
@@ -889,6 +908,42 @@ public partial class APal4Driver : AActor
             }
             case "interact":
                 return game.TryInteract() ? "ok" : "no-target";
+            case "flash":
+            {
+                string[] parts = argument.Split(',',
+                    StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (parts.Length == 0) return "bad-flash";
+                bool white = false;
+                bool fadeIn = false;
+                bool modeSeen = false;
+                float seconds = 0.5f;
+                foreach (string part in parts)
+                {
+                    if (part.Equals("white", StringComparison.OrdinalIgnoreCase))
+                    {
+                        white = true;
+                    }
+                    else if (part.Equals("in", StringComparison.OrdinalIgnoreCase))
+                    {
+                        fadeIn = true;
+                        modeSeen = true;
+                    }
+                    else if (part.Equals("out", StringComparison.OrdinalIgnoreCase))
+                    {
+                        fadeIn = false;
+                        modeSeen = true;
+                    }
+                    else if (float.TryParse(part, System.Globalization.NumberStyles.Float,
+                                 System.Globalization.CultureInfo.InvariantCulture, out float parsed))
+                    {
+                        seconds = Math.Max(0f, parsed);
+                    }
+                }
+
+                if (!modeSeen) return "bad-flash";
+                game.SetScreenFade(fadeIn ? 1f : 0f, fadeIn ? 0f : 1f, seconds, white);
+                return $"ok {(fadeIn ? "in" : "out")} {(white ? "white" : "black")} {seconds:0.##}s";
+            }
             case "exec":
                 // Console arguments keep spaces through the game command
                 // channel, unlike the Android RUN broadcast's short cmd extra.
@@ -1223,6 +1278,38 @@ public partial class APal4Driver : AActor
         {
             _sceneLoading.Dispose();
             _sceneLoading = null;
+        }
+    }
+
+    private void UpdateScreenFade(Pal4GameSession game)
+    {
+        float alpha = Math.Clamp(game.ScreenFadeAlpha, 0f, 1f);
+        if (alpha <= 0.001f)
+        {
+            HideScreenFade();
+            return;
+        }
+
+        // Above HUD/dialogue, below movies (125), touch buttons (130) and the
+        // loading screen (200): the actdrop covers the scene but keeps the
+        // movie, skip/menu buttons and loading artwork visible.
+        _screenFade ??= URuntimeJsonWidgetLibrary.CreatePassiveJsonWidget(ScreenFadeLayout, 120);
+        if (_screenFade == null) return;
+        bool white = game.ScreenFadeWhite;
+        _screenFade.SetElementRenderOpacity("black", white ? 0f : alpha);
+        _screenFade.SetElementRenderOpacity("white", white ? alpha : 0f);
+        if (_screenFade.Visibility != ESlateVisibility.HitTestInvisible)
+        {
+            _screenFade.Visibility = ESlateVisibility.HitTestInvisible;
+        }
+    }
+
+    private void HideScreenFade()
+    {
+        if (_screenFade is { } widget && widget.IsValid() &&
+            widget.Visibility != ESlateVisibility.Collapsed)
+        {
+            widget.Visibility = ESlateVisibility.Collapsed;
         }
     }
 
