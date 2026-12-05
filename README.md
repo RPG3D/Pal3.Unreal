@@ -53,6 +53,16 @@ SharpDemo 是 **UnrealSharp 移动平台移植项目**的配套工程，用来�
 - **Android** 直接读取设备共享存储的 `Download/PAL3`，例如 `Download/PAL3/basedata/basedata.cpk`。首次启动时点「去授权」。Android 11 及以上开启「所有文件访问权限」，较早的版本允许读取存储。补齐缺少的数据文件后，点「重试」。
 - **iOS** 可将数据放到「我的 iPad/iPhone → SharpDemo → PAL3」。也可在启动界面点「选择 PAL3 文件夹」，选中系统「文件」App 里已下载到本机的 `PAL3` 目录。游戏会保存该目录的访问授权。
 
+Android 可用项目根目录的 `CopyGameDataToAndroid.bat` 复制原版数据。脚本扫描各盘符的 `Program Files (x86)\Steam\steamapps\common`，识别 PAL3、PAL3A、Chinese Paladin 4；也支持用环境变量或参数覆盖源目录。
+
+```bat
+CopyGameDataToAndroid.bat all -DryRun
+CopyGameDataToAndroid.bat all
+CopyGameDataToAndroid.bat pal4
+```
+
+目的地分别是 `/sdcard/Download/PAL3`、`PAL3A` 和 `PAL4/gamedata`。同相对路径的文件大小相同即跳过，缺失或大小不同才复制，不比较时间或哈希、不删除额外文件；中断后可重跑。PAL3/PAL3A 只复制 `basedata/scene/music/movie/snd`，PAL4 复制 `gamedata`，不复制原版存档或 Windows 程序。多设备时加 `-Serial <设备序列号>`，更多选项见 `CopyGameDataToAndroid.bat --help`。复制数据不会替应用授予存储权限。
+
 Windows 和 Android 在首次播放原版过场时，将视频在运行时转成 MP4，写入 `Saved/Movies` 后播放。iOS 将 `PAL3/movie` 下预先转换的 MP4 缓存到 `Saved/Movies/Imported` 后播放。
 
 ## Windows 开发启动

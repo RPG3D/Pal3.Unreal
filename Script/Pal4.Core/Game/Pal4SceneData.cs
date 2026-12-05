@@ -103,6 +103,25 @@ namespace Pal4.Core.Game
             return null;
         }
 
+        /// <summary>Read-only geometry candidates for checkpoint validation; does not change the live session.</summary>
+        public IReadOnlyList<Pal4FloorCandidate> FindFloorCandidates(string scene, Vector3 position)
+        {
+            var blocks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Pal4CpkEntry entry in _archive.Entries)
+            {
+                string path=entry.FullPath.Replace('\\','/'), prefix=scene+"/";
+                if(!path.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))continue;
+                int slash=path.IndexOf('/',prefix.Length);if(slash<0)continue;
+                string block=path.Substring(prefix.Length,slash-prefix.Length);
+                if(path.EndsWith("/"+block+"_floor.dff",StringComparison.OrdinalIgnoreCase))blocks.Add(block);
+            }
+            var result=new List<Pal4FloorCandidate>();
+            foreach(string block in blocks)
+                if(GetCollision(scene,block) is{} collision && collision.DebugSampleFloor(position,600,out float floor))
+                    result.Add(new(scene,block,floor,Math.Abs(floor-position.Y)));
+            result.Sort((a,b)=>a.Error.CompareTo(b.Error));return result;
+        }
+
         internal Pal4BlockCollision? GetCollision(string scene, string block)
         {
             string key = $"{scene}/{block}";
@@ -127,4 +146,6 @@ namespace Pal4.Core.Game
 
         public void Dispose() => _archive.Dispose();
     }
+
+    public sealed record Pal4FloorCandidate(string Scene,string Block,float FloorY,float Error);
 }

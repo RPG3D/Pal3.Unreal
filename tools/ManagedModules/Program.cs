@@ -37,13 +37,23 @@ if (!options.ContainsKey("verify"))
     // Scope UAT's build records to the same project root the Cook child uses.
     // Keep discovery restricted to this plugin's scripts, excluding Saved backups.
     var command = new List<string> { plan.IsEditor ? "BuildUserSolution" : plan.IsMobile ? "PackageProjectMobile" : "PackageProject", "-ScriptsForProject=" + Path.Combine(root, "SharpDemo.uproject"), "-Project=" + Path.Combine(root, "SharpDemo.uproject"), "-ScriptDir=" + Path.Combine(root, "Plugins/UnrealSharp/Build/Scripts") };
-    if (plan.IsEditor) command.AddRange(["-OutputPath=" + destination, "-TargetConfiguration=" + plan.Configuration]);
+    // PublishDir is shared by the projects in the SDK-generated solution.
+    // MSBuild incremental cleanup must not remove Glue DLLs that later projects
+    // still resolve from Binaries/Managed. Stage user output/dependencies separately.
+    string editorStage = Path.Combine(root, "Intermediate/ManagedPublisher/Editor", Guid.NewGuid().ToString("N"));
+    if (plan.IsEditor) command.AddRange(["-OutputPath=" + editorStage, "-TargetConfiguration=" + plan.Configuration]);
     else
     {
         command.AddRange(["-TargetPlatform=" + plan.Platform, "-TargetArchitecture=" + plan.Architecture, "-UETargetType=" + plan.TargetType, "-UEBuildConfig=" + plan.Configuration]);
         if (!plan.IsMobile) command.Add("-ArchiveDirectory=" + Path.Combine(root, "Content/Managed", plan.Platform));
     }
     Run(uat, command, root);
+    if (plan.IsEditor)
+    {
+        var selected = GameCatalogReader.ReadGames(File.ReadAllText(Path.Combine(root, GameCatalogReader.DefaultPath)), plan.Platform);
+        ManagedPackage.Verify(editorStage, true, selected);
+        ManagedPackage.CopyEditorUserOutput(editorStage, destination);
+    }
     // Desktop UAT publishes its normal Binaries/Managed layout inside the archive.
     if (!plan.IsEditor && !plan.IsMobile) destination = Path.Combine(destination, "Binaries/Managed", plan.TargetFramework);
 }

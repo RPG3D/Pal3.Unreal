@@ -24,11 +24,14 @@
 | 入口 | 职责 | 使用边界 |
 |---|---|---|
 | [`BuildAndroid.bat`](../BuildAndroid.bat) | Win64 Game glue → Android 托管发布 → Editor 前置 → Android 原生 → cook/pak/stage/archive/Gradle | 本轮实际成功的 Android 主入口；关闭测试编辑器后串行执行。`--skip-editor` 不是冷工作树的通用捷径 |
+| [`CopyGameDataToAndroid.bat`](../CopyGameDataToAndroid.bat) | 扫描固定 Steam 库目录，将 PAL3/PAL3A/PAL4 数据增量复制到设备 Download | 相同相对路径且大小相同即跳过；支持 `all/pal3/pal3a/pal4`、`-DryRun` 和 `-Serial`，不授予存储权限或删除额外文件 |
 | [`tools/PackageGame.ps1`](../tools/PackageGame.ps1) | 参数化目标平台、配置、架构及 archive 的包装入口 | 声明支持的平台不等于都在本轮验证；其 `BuildCookRun -Build` 路径与 Android bat 的预构建/`-NoCompile` 不同，不能随意互换 |
 | [`ModulePublisher`](../tools/ManagedModules/Program.cs) | 普通 UnrealSharp 方案发布及启动布局验证 | `--verify` 只检查既有布局，不能证明配置、架构、后端或 APK 中的文件正确；当前没有旧工具使用过的 `--output-root` 参数 |
 | [`ManagedModules.Tests`](../tools/ManagedModules/Tests/ManagedModules.Tests.csproj) | 托管构建计划、元数据等检查 | 当前工程引用插件托管绑定，干净 CI 需先满足依赖，不能假设只 checkout 就可跑 |
 | [`Pal4Tests`](../tools/Pal4Tests/Pal4Tests.csproj) | VM、格式、存档、特效、队伍及数学回归 | 有/无原版数据的覆盖范围不同；输出实际检查数 |
 | [`Pal4.Cli`](../Script/Pal4.Cli/Program.cs) | `verify/smoke/play/story` 和资源、脚本探针 | `dotnet run` 必须加 `--no-launch-profile`，避免本机 IDE 的 Executable profile 意外启动编辑器；参数以当前 usage 为准 |
+| [`pal4_client.py`](../tools/pal4_client.py) / [`pal4_scenario.py`](../tools/pal4_scenario.py) | 独立 client 发送业务命令、等待与断言；游戏/CLI 是 server | 沿用 PAL3 的会话目录、GUID 请求/响应文件协议，支持本地与 adb；PAL4 的流程按串行执行。Android 包已安装，文件协议尚未真机端到端验收 |
+| [`pal4_checkpoints.py`](../tools/pal4_checkpoints.py) | 原存档元数据、连续流程快照合并与逐点 init 验证 | 会替换 CLI 会话；拒绝批量修改真实 UE/设备现场；输出目录由调用者确认后更新资源 |
 | [`test_pal4_verify.py`](../Script/Tools/test_pal4_verify.py) | 验证器拒绝错误返回、锁定、加载、abort 等失败路径 | 不需要启动 UE，不是地图玩法验收 |
 | [`test_editor_host_cleanup.py`](../tools/tests/test_editor_host_cleanup.py) | 编辑器回归清理路径的隔离检查 | 不等于所有脚本都有会话/存档保护 |
 
@@ -40,6 +43,8 @@ Android 的示例命令：
 ```
 
 bat 本身没有覆盖整个项目工作流的统一锁。调用者仍需做进程与共享输出检查；本轮包装命令通过额外检查实现了这一点，不应写成 bat 已自动保证所有并发安全。
+
+Editor 的 ModulePublisher 先在独立 Intermediate/ManagedPublisher/Editor 目录发布，验证用户清单后复制程序集及运行依赖，并按 GlueCode.LoadOrder 保留 SDK 生成的 Glue，避免 MSBuild 清理共享 Binaries 时删掉它们。这不提供跨构建进程的锁，构建仍需串行。Pal4.Cli 使用 SDK 的 IsEditorOnly 标记，不进入移动端启动清单。
 
 ### 编辑器宿主与 PAL3/PAL3A 游戏回归
 
@@ -65,7 +70,7 @@ PAL3 的 `wait` 比只 sleep 更适合连续流程：可按状态、地图、地
 | [`verify_pal4_night_gate.py`](../Script/Tools/verify_pal4_night_gate.py) | 调试昼夜、原版夜间/传送函数和摇杆恢复 | 同上；含固定采样等待，不能当作通用剧情 runner |
 | [`pal4_verify.py`](../Script/Tools/pal4_verify.py) | 连接/启动保护、业务返回值、健康状态、结果文件 | 只是部分共享能力；RC 调用、等待、截图和保存现场仍在多处重复 |
 
-PAL4 目前并无完整的统一测试运行器。不同脚本的输出路径、异常记录、存档保护和清理能力不一致；只能按各脚本明确覆盖的范围判定。
+PAL4 已有独立进程 runner、93 步前段用例和 981 步从 NewGame 到琼华结局的完整脚本流程，详见 [命令通道与边界](PAL4/PAL4_CLI_AUTOMATION_2026-12-05.md)。完整流程跳过战斗、仅转码视频，显式记录空间/机关快进与余额测试桩。现有 RC 场景验证尚未全部迁移；不同旧脚本的输出路径、异常记录、存档保护和清理能力仍不一致，只能按各脚本明确覆盖的范围判定。
 
 ### Android 与临时诊断
 
@@ -83,7 +88,7 @@ PAL4 目前并无完整的统一测试运行器。不同脚本的输出路径、
 
 ## 3. 通道、状态与结果如何判定
 
-桌面优先 RC；移动端复用业务命令，通过已有可写目录上的文件请求/响应解决桌面 RC 模块不可用的问题。PAL4 目前尚未补齐与 PAL3/PAL3A 同等的 Android 结构化响应入口，不能假设已有统一协议。
+现有编辑器场景探针继续用 RC。PAL3/PAL3A、GameHost 与 CLI 共用 `FileCommandServer`，沿用原 PAL3 文件协议：根目录 `session.json`，会话子目录 `<GUID>.request.json` / `<GUID>.response.json` 与 `stopped.json`。旧 `pal3-play.ps1` 保持兼容。PAL4 client 通过同一协议发送其专用命令；各游戏的参数和返回状态仍由业务模块定义。已移除 PAL4 最初的固定邮箱及递增序号机制，不保留双协议。Android 更新后的共用实现尚未随新包部署验收。
 
 | 信号 | 能确认什么 |
 |---|---|
@@ -110,11 +115,11 @@ PAL4 目前并无完整的统一测试运行器。不同脚本的输出路径、
 |---|---|---|---|
 | P1 | 统一运行会话与清理保护 | 新旧脚本的 attach/launch、保存现场和退出行为分散；部分脚本无已有编辑器保护 | 显式 attach/launch、归属校验、共享输出锁、备份/恢复上下文；失败和清理失败都能追溯 |
 | P1 | 补齐结果与失败诊断 | 部分工具只在成功时写结果；有的 finally 输出部分结果；清理异常可能遮住原异常 | 统一 passed/error/cleanupError、game/platform/scenario、版本、时间、断言、最后状态和产物；进程退出码与记录一致 |
-| P1 | PAL4 Android 带返回值的业务通道 | 当前广播工具仅确认分发，无法稳定读取天气、网格和加载状态 | 复用已有文件会话/截止时间/原子提交，扩展到 PAL4；桌面与设备调用同一业务命令；不引入游戏专用 native 通道 |
+| P1 | Android 共用文件通道部署与验收 | 已沿用 PAL3 协议、提取共用 server 和 UE 文件 API 适配器；手机仍是此前 APK | 新包启用后复验旧 PAL3 客户端与 PAL4 命令、截止时间、请求清理和加载状态；不重启需保留的测试现场 |
 | P1 | 正常入口、旧存档与 ABI 回归 | 强制状态能看到效果，不代表初始化/读档能创建 | 同时覆盖正常剧情、剧情点、旧存档与新存档；拒绝非预期 stub/rebase；状态、实例和画面对上 |
 | P1 | 把实际包核验固化 | Publisher 验证 staging；APK 内真实内容核验仍在 Saved 临时脚本 | 可参数化核对真实 PAK/IoStore、DLL/布局哈希、依赖、签名、版本和安装身份；有失败注入用例 |
 | P2 | 收拢重复客户端与等待/截图逻辑 | 多份 PAL4 脚本复制 call/wait/screenshot，PAL3 和 Host 响应包装不同 | 共享 transport、进程/现场管理；游戏适配器保留各自状态和命令语义，不造一个含大量游戏 switch 的巨型客户端 |
-| P2 | 声明式 scenario | 地图、进度、动作和断言写在多个脚本中，覆盖难统计 | 配置描述入口、前置、动作、状态/时间采样和收尾；复用现有 C# 命令，不模拟原始输入 |
+| P2 | 扩展声明式 scenario | PAL4 已固化主线前段独立 client 用例；仍有显式测试捷径，旧 RC 用例未收拢 | 优先以少量人工路点替换空间瞬移；区分真实交互、缺失机关和捷径；沿用正常 C# 移动，不模拟原始输入 |
 | P2 | 画面与性能基准 | 单帧截图/年龄变化不足以判定动态外观；没有受维护的设备性能回归入口 | 固定相机与采样条件，记录粒子/顶点/网格重建、帧时间与设备信息；分别判视觉和性能，保存同负载前后记录 |
 | P2 | 区分正式工具与一次性探针 | 有依赖本机绝对路径、临时脚本和旧模块清单的工具 | 参数化仍有价值的探针，历史入口标明用途/限制；确认没有引用后再迁移或删除 |
 | P3 | 持续集成与覆盖矩阵 | 主仓库当前无 `.github` 工作流；插件 CI 不是项目 CI | 先接不需原版数据的检查，再用有数据和 UE 前置的受控 runner；分别统计游戏、入口、平台、视觉和性能覆盖 |

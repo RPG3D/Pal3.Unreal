@@ -15,5 +15,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Pal4Tests" />
+    <EmbeddedResource Include="Resources/StoryPoints.json" LogicalName="Pal4.Core.StoryPoints.json" />
   </ItemGroup>
 </Project>

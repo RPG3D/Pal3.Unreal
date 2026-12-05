@@ -1,4 +1,4 @@
-﻿using GameHost.Contracts;
+using GameHost.Contracts;
 using Pal4.Core.AngelScript;
 using Pal4.Core.Formats;
 using Pal4.Core.Game;
@@ -292,6 +292,8 @@ public partial class APal4Driver : AActor
     }
 
     private readonly Pal4TickProfile _tickProfile = new();
+    private Pal4AutomationController? _automationController;
+    private static readonly System.Text.Json.JsonSerializerOptions AutomationJson = new(System.Text.Json.JsonSerializerDefaults.Web) { IncludeFields = true };
 
     public override void Tick(float deltaTime)
     {
@@ -444,7 +446,7 @@ public partial class APal4Driver : AActor
                 dialogVisible: game.IsDialogVisible && !moviePending,
                 movie: moviePending,
                 jumpAvailable: game.CanWalk && _jumpSpot,
-                interactionAvailable: game.CanWalk && game.GetInteractionTarget() != null);
+                interactionAvailable: game.CanWalk && (game.GetInteractionTarget() != null || game.GetNpcInteractionTarget() != null));
             string touchClick = _touchButtons.ConsumeClick();
 
             if (TickMovie(game, deltaTime, readSkipInput: true,
@@ -483,7 +485,9 @@ public partial class APal4Driver : AActor
             (Vector2 Movement, float CameraX) touch = controller != null
                 ? _touchStick.Tick(controller, enabled: game.CanWalk, cameraEnabled: game.CanWalk)
                 : default;
-            bool walked = ReadMovement(game, simulationDelta, touch);
+            bool automated = _automationController?.IsMoving == true;
+            bool walked = _automationController?.TickMovement(simulationDelta) == true;
+            if (!automated) walked |= ReadMovement(game, simulationDelta, touch);
             TickSimulation(game, simulationDelta);
             // giArenaLoad switches Population during this tick. Enter the
             // loading phase before ticking views against the new block; no
@@ -555,6 +559,7 @@ public partial class APal4Driver : AActor
 
     public string ExecutePal4Command(string command, string argument)
     {
+        if (command == "automation") return ExecuteAutomation(argument);
         if (command == "title-action" && _titleMenu != null)
         {
             return HandleStartMenuAction(argument);
@@ -609,7 +614,7 @@ public partial class APal4Driver : AActor
             var point = new Pal4StoryPoint(
                 $"save-{slot.Index}", $"{slot.Title} #{slot.Index + 1}",
                 slot.Scene, slot.Block, slot.Progress,
-                X: slot.Position.X, Y: slot.Position.Y, Z: slot.Position.Z);
+                X: slot.Position.X, Y: slot.Position.Y, Z: slot.Position.Z, Angle: slot.Angle, DataBlock: slot.DataBlock);
             TryStartStoryPoint(point);
             return "ok";
         }
@@ -1007,7 +1012,7 @@ public partial class APal4Driver : AActor
                 if (slot == null) return "not-found";
                 var point = new Pal4StoryPoint(
                     $"save-{slot.Index}", slot.Title, slot.Scene, slot.Block, slot.Progress,
-                    X: slot.Position.X, Y: slot.Position.Y, Z: slot.Position.Z);
+                    X: slot.Position.X, Y: slot.Position.Y, Z: slot.Position.Z, Angle: slot.Angle, DataBlock: slot.DataBlock);
                 return game.StartAtStoryPoint(point) ? "ok" : "failed";
             }
             default:
@@ -2168,6 +2173,7 @@ public partial class APal4Driver : AActor
         _promptScreen = new Pal4PromptScreen();
         CreateStoryHud();
         _game = game;
+        _automationController = new Pal4AutomationController(game);
         _pendingStoryPoint = null;
         _pendingSaveSnapshot = restore;
         _pendingSaveApplyTime = restore != null ? 120f : 0f;
@@ -2215,6 +2221,7 @@ public partial class APal4Driver : AActor
         _promptScreen = null;
         _voiceDirectory = null;
         _game = null;
+        _automationController = null;
         _movies?.Dispose();
         _movies = null;
         _portraits?.Dispose();
@@ -2795,6 +2802,11 @@ public partial class APal4Driver : AActor
                 ? aboveProp
                 : Pal4WorldView.ToUnreal(target.Position.X, target.Position.Y + 38f, target.Position.Z);
             prompt = Pal4TouchStick.IsSupported ? "交互" : "E  交互";
+        }
+        else if (game.GetNpcInteractionTarget() is { } npc && game.TryGetNpcPose(npc.Name, out var npcPose))
+        {
+            position = Pal4WorldView.ToUnreal(npcPose.Position.X, npcPose.Position.Y + 105f, npcPose.Position.Z);
+            prompt = Pal4TouchStick.IsSupported ? "对话" : "E  对话";
         }
         else if (_jumpSpot && game.CanWalk)
         {

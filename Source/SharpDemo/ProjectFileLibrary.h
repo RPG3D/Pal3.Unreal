@@ -22,6 +22,17 @@ public:
 	UFUNCTION(BlueprintPure, Category = "SharpDemo|Files")
 	static bool FileExists(const FString& Path);
 
+	UFUNCTION(BlueprintCallable, Category = "SharpDemo|Files")
+	static bool CreateDirectory(const FString& Path);
+
+	/** Returns matching file names (not full paths), without recursion. */
+	UFUNCTION(BlueprintCallable, Category = "SharpDemo|Files")
+	static TArray<FString> FindFiles(const FString& Directory, const FString& Pattern);
+
+	/** Returns false when the file could not be deleted, including when absent. */
+	UFUNCTION(BlueprintCallable, Category = "SharpDemo|Files")
+	static bool DeleteFile(const FString& Path);
+
 	UFUNCTION(BlueprintPure, Category = "SharpDemo|Files")
 	static FString GetProjectDirectory();
 

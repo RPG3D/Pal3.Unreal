@@ -1,0 +1,529 @@
+{
+  "schema": 1,
+  "name": "pal4-newgame-to-liu-first-meeting",
+  "steps": [
+    {
+      "action": "new"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "progress": 10201
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-house-before-weapons",
+      "label": "序章 · 进入木屋前"
+    },
+    {
+      "action": "walk",
+      "label": "Enter the house through its real EVF",
+      "points": [
+        [
+          -570,
+          -650
+        ]
+      ],
+      "expectFunction": "func1001"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "walk",
+      "label": "Approach bow and sword",
+      "points": [
+        [
+          85,
+          -40
+        ]
+      ]
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "interact",
+      "target": "MO002"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "Q01",
+      "block": "Q01",
+      "progress": 10300,
+      "canWalk": true
+    },
+    {
+      "action": "teleport",
+      "label": "Approach the outdoor story exit",
+      "position": [
+        -2303,
+        -100,
+        -1400
+      ],
+      "reason": "Skip outdoor traversal to exercise the original exit volume on foot"
+    },
+    {
+      "action": "walk",
+      "points": [
+        [
+          -2303,
+          -1480
+        ]
+      ],
+      "expectFunction": "func1006"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "M01",
+      "block": "1",
+      "progress": 10400
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M01_1_6"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "progress": 10600
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-pig-chase",
+      "label": "序章 · 小猪追逐后"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M01_1_7",
+      "points": [
+        [
+          -34,
+          1216
+        ],
+        [
+          714,
+          270
+        ]
+      ]
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "progress": 11100
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-cave-return",
+      "label": "序章 · 石沉溪洞往返后"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M01_1_5"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "M01",
+      "block": "3",
+      "progress": 11400
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -679,
+        40,
+        2570
+      ],
+      "reason": "Skip revisiting the already traversed outdoor maze after the tomb"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M01_1_4"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -570,
+        62,
+        -530
+      ],
+      "reason": "Return to the house entrance without retraversing the courtyard"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q01_Q01_1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q01_N02_0"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "Q01",
+      "block": "Q01",
+      "progress": 11500
+    },
+    {
+      "action": "teleport",
+      "position": [
+        895,
+        959,
+        -1040
+      ],
+      "reason": "Reach the tree-house platform while its climbing mechanism is not implemented"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q01_Q01_6"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "M02",
+      "block": "1",
+      "progress": 20200
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1570.3,
+        -1160.4,
+        -1746.5
+      ],
+      "reason": "Reach the original cliff descent interaction without repeating the maze"
+    },
+    {
+      "action": "interact",
+      "target": "LinkObj01"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -390,
+        -638,
+        -1320
+      ],
+      "reason": "Skip the lower Ziyun maze while testing its actual exit event"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M02_3_1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "Q02",
+      "block": "Q02",
+      "progress": 20300
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-taiping-entry",
+      "label": "第一章 · 太平村初入后"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -726,
+        0,
+        -990
+      ],
+      "reason": "Approach the village main-story event from its north side"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q02_Q02_13"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "progress": 20600,
+      "maxFrames": 12000
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-taiping-exit",
+      "label": "第一章 · 太平村被赶出后"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q02_Q02_14"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "M03",
+      "block": "1",
+      "progress": 20800
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-lakeside-entry",
+      "label": "第一章 · 湖边树林初入后"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -580,
+        0,
+        -740
+      ],
+      "reason": "Approach the lakeside main-story event without simulating the entire maze"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M03_1_8"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "M03",
+      "block": "1Y",
+      "progress": 20900
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M03_1Y_6"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "M03",
+      "block": "1",
+      "progress": 21600
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-lakeside-night-complete",
+      "label": "第一章 · 湖边夜间剧情后"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1820,
+        -20,
+        -1950
+      ],
+      "reason": "Approach the original Shouyang exit without retraversing the forest"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M03_1_7"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "Q03",
+      "block": "Q03S",
+      "progress": 21700
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-shouyang-entry",
+      "label": "第一章 · 寿阳进城后"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q03_Q03S_23"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "Q03",
+      "block": "Q03S",
+      "progress": 21800
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -420,
+        -13,
+        1320
+      ],
+      "reason": "Approach the authored story object after the street event"
+    },
+    {
+      "action": "interact",
+      "target": "MO005"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "Q03",
+      "block": "Q03S",
+      "progress": 21900
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-shouyang-street-complete",
+      "label": "第一章 · 寿阳街头剧情后"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        410,
+        -13,
+        -1940
+      ],
+      "reason": "Approach the authored next plot doorway identified by script progress comparisons"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q03_Q03S_1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "Q03",
+      "block": "Q03X",
+      "progress": 21901
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q03_Q03X_3"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "Q03",
+      "block": "XN03Y",
+      "progress": 22100
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-shouyang-guestroom",
+      "label": "第一章 · 寿阳客房休息前"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q03_XN03Y_1",
+      "reason": "The bed event lies behind furniture collision; explicitly activate its authored confirmation from the nearby room"
+    },
+    {
+      "action": "wait",
+      "until": "prompt"
+    },
+    {
+      "action": "choose",
+      "index": 0,
+      "expectChoices": [
+        "1.是",
+        "2.否"
+      ]
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q03_XN03_0"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "scene": "M04",
+      "block": "1",
+      "progress": 22300
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-liufu-maze-entry",
+      "label": "第一章 · 柳府迷宫入口"
+    },
+    {
+      "action": "auto",
+      "enabled": false
+    },
+    {
+      "action": "teleport",
+      "position": [
+        315,
+        100,
+        -1400
+      ],
+      "reason": "Skip maze route navigation; retain the authored first-meeting event and script conditions"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M04_1_30"
+    },
+    {
+      "action": "wait",
+      "until": "dialog",
+      "scene": "M04",
+      "block": "1",
+      "progress": 22300,
+      "function": "func2002"
+    },
+    {
+      "action": "expect",
+      "scene": "M04",
+      "block": "1",
+      "progress": 22300,
+      "function": "func2002",
+      "canWalk": false
+    }
+  ],
+  "description": "Continuous script smoke from NewGame to the first Liu Mengli dialogue. Spatial shortcuts are explicit; battle and media use existing CLI stubs."
+}

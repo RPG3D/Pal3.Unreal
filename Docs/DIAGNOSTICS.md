@@ -116,6 +116,8 @@ $env:PAL3_MENU_LAYOUT = 'D:/UEProject/SharpDemo/Script/Pal3.Frontend/Layouts/Pal
 
 启动编辑器或独立游戏前，给进程设置 `PAL3_AUTOMATION_DIR`。建议每个进程用独立目录。未指定自动化目录时，运行时不会轮询本地文件。开始 PIE 后，驱动发布会话 ID，客户端向该会话写入带截止时间的请求，游戏线程执行并返回 JSON。客户端超时时会保留最后一次读到的状态，若无响应可继续查托管看门狗日志。
 
+PAL3/PAL3A 的这套 GUID 请求文件协议已提取为共用 `FileCommandServer`，PAL4 与 CLI 也使用同一实现。旧 `pal3-play.ps1` 参数、请求格式和返回格式保留；UE 侧文件读写、枚举和删除统一走通用文件 API。结构与验证范围见 [共用命令通道](PAL4/PAL4_CLI_AUTOMATION_2026-12-05.md)。
+
 默认先显示通用游戏列表，选择并开始后才创建 PAL3 Driver。桌面 RC 可先调用 `AGameHostDriver.ExecuteGameCommand` 的 `host-select`、`host-start`，再使用下文的 PAL3 命令。自动化启动参数 `-GameHostAutostart` 可直接加载已选游戏。
 
 Android 的 ActivityManager 启动流程不会继承主机 shell 的环境变量，可通过 UE 启动参数 `-GameHostAutostart -Pal3AutomationDir=<设备上的可写绝对目录>` 启用同一文件命令通道。建议使用应用自身 Saved 下的测试目录。通过 adb 推送请求时，先写入临时文件，再在设备端重命名为 `.request.json`，避免游戏读到半份请求。UE 自带 WebRemoteControl 模块的默认平台列表仅包含桌面平台，Android 装机回归可使用此通道执行相同的游戏命令。

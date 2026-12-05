@@ -613,7 +613,9 @@ namespace Pal4.Core.AngelScript
                     return true;
                 case AsOpcode.Jmpp:
                 {
-                    int data = ReadI32();
+                    // JMPP has no inline operand. The selector is on the
+                    // operand stack; each following jump-table row is 8 bytes.
+                    int data = PopI32();
                     JumpRelative(8L * data, function);
                     return true;
                 }

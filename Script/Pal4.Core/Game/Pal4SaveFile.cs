@@ -10,7 +10,7 @@ namespace Pal4.Core.Game
     /// <summary>A readable PAL4 save slot (the original <c>save/N.dat</c>).</summary>
     public sealed record Pal4SaveSlot(
         int Index, string Title, uint Progress, string Scene, string Block, Vector3 Position,
-        int PlaySeconds = 0);
+        int PlaySeconds = 0, string? DataBlock = null, float? Angle = null);
 
     /// <summary>
     /// Reads the original PAL4 save files. Layout (verified against every slot
@@ -119,13 +119,14 @@ namespace Pal4.Core.Game
 
             if (scene.Length == 0) return null;
             if (block.Length == 0) block = scene;
+            string dataBlock = arena >= 0 ? ReadStringField(data, arena, Math.Min(data.Length, arena + 400), "diff") ?? block : block;
 
             float x = ReadFloatField(data, "LeaderPos_X") ?? 0f;
             float y = ReadFloatField(data, "LeaderPos_Y") ?? 0f;
             float z = ReadFloatField(data, "LeaderPos_Z") ?? 0f;
             int playSeconds = ReadIntField(data, "ElapsedTime") ?? 0;
             return new Pal4SaveSlot(index, title, (uint)progress, scene, block,
-                new Vector3(x, y, z), playSeconds);
+                new Vector3(x, y, z), playSeconds, dataBlock, ReadFloatField(data, "LeaderRot_Y"));
         }
 
         private static string? ReadStringField(byte[] data, int start, int end, string name)

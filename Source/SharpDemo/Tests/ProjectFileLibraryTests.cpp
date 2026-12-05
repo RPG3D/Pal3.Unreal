@@ -16,6 +16,7 @@ bool FProjectAtomicTextWriteTest::RunTest(const FString&)
 {
 	const FString Directory = FPaths::ProjectSavedDir() / TEXT("Automation/AtomicReplace") / FGuid::NewGuid().ToString(EGuidFormats::Digits);
 	const FString Path = Directory / TEXT("preference.txt");
+	TestTrue(TEXT("Create a writable directory"), UProjectFileLibrary::CreateDirectory(Directory));
 	TestTrue(TEXT("Create the first complete value"), UProjectFileLibrary::WriteTextAtomic(Path, TEXT("旧值")));
 	TestTrue(TEXT("Replace an existing file"), UProjectFileLibrary::WriteTextAtomic(Path, TEXT("new value")));
 	FString Value;
@@ -33,6 +34,12 @@ bool FProjectAtomicTextWriteTest::RunTest(const FString&)
 		TestEqual(TEXT("Failure preserves previous contents"), Value, FString(TEXT("new value")));
 	}
 #endif
+	const TArray<FString> Names = UProjectFileLibrary::FindFiles(Directory, TEXT("*.txt"));
+	TestEqual(TEXT("Only the matching file is listed"), Names.Num(), 1);
+	TestTrue(TEXT("Enumeration returns the leaf name"), Names.Contains(TEXT("preference.txt")));
+	TestTrue(TEXT("Delete the file"), UProjectFileLibrary::DeleteFile(Path));
+	TestFalse(TEXT("The deleted file is absent"), UProjectFileLibrary::FileExists(Path));
+	TestFalse(TEXT("A missing file cannot be claimed"), UProjectFileLibrary::DeleteFile(Path));
 	IFileManager::Get().DeleteDirectory(*Directory, false, true);
 	return true;
 }

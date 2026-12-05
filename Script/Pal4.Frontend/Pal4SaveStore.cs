@@ -48,11 +48,7 @@ internal sealed class Pal4SaveStore
             if (!UProjectFileLibrary.ReadText(path, out string json)) return null;
             Pal4SaveSnapshot? snapshot = JsonSerializer.Deserialize<Pal4SaveSnapshot>(
                 json, Options);
-            if (snapshot == null || snapshot.Version != 1 ||
-                string.IsNullOrWhiteSpace(snapshot.Scene) ||
-                string.IsNullOrWhiteSpace(snapshot.Block) ||
-                snapshot.Globals == null || snapshot.Inventory == null || snapshot.Npcs == null ||
-                snapshot.ObjectVisible == null || snapshot.ObjectResearch == null)
+            if (!Pal4SaveSnapshot.IsUsable(snapshot))
             {
                 return null;
             }

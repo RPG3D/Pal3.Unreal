@@ -24,7 +24,7 @@ internal static class Pal4DecisionChecks
         check(confirmation.Choices.SequenceEqual(new[] { "是", "否" }) && !dialogs.Choose(prompt.Id, 0),
             "Confirmation exposes yes/no and rejects an earlier prompt's click");
         dialogs.Choose(confirmation.Id, 1);
-        check(dialogs.TakeCommonResult() == 2, "Common-dialog returns one-based No=2");
+        check(dialogs.TakeCommonResult() == 0, "Common confirmation returns the original No=0");
         dialogs.AddChoice("discard me"); dialogs.SetDefaultIndex(100);
         var message = dialogs.Begin(Pal4PromptKind.Message, "消息", Vector2.Zero);
         dialogs.Choose(message.Id, 0);
@@ -115,9 +115,10 @@ internal static class Pal4DecisionChecks
         game.Prompts.Choose(prompt.Id, answer);
         check(!game.StartFunction("Q01", "func1001"), "A queued decision result cannot be overwritten by another script");
         for (int i = 0; i < 30 && game.Vm.IsRunning; i++) game.Tick(0.05f);
-        check(game.GetSharedGlobal(7) == (uint)(answer + (common ? 1 : 0)) &&
+        int expected = common ? (answer == 0 ? 1 : 0) : answer;
+        check(game.GetSharedGlobal(7) == (uint)expected &&
             game.FaultCount == 0 && game.AbortCount == 0 && game.CanWalk,
-            $"{(common ? "Common" : "Select")} actual VM branch receives answer {answer + (common ? 1 : 0)}");
+            $"{(common ? "Common" : "Select")} actual VM branch receives answer {expected}");
     }
 
     private static void CheckObjects(Pal4ScriptLibrary library, Pal4SceneData data, Action<bool, string> check)

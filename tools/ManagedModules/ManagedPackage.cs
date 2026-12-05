@@ -8,6 +8,35 @@ namespace ManagedModules;
 // Project-side delivery checks. No runtime loading protocol is added to the plugin.
 public static class ManagedPackage
 {
+    public static void CopyEditorUserOutput(string source, string destination)
+    {
+        string manifest = "UserCode.LoadOrder.json";
+        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(source, manifest)));
+        string[] names = document.RootElement.GetProperty("LoadOrder").EnumerateArray().Select(n => n.GetString()!).ToArray();
+        foreach (string name in names)
+            if (name != Path.GetFileName(name) || name.Contains(':') || name.Contains('\\') || !File.Exists(Path.Combine(source, name + ".dll")))
+                throw new InvalidDataException("Invalid/incomplete staged user assembly: " + name);
+        using var glue = JsonDocument.Parse(File.ReadAllText(Path.Combine(destination, "GlueCode.LoadOrder.json")));
+        var glueNames = glue.RootElement.GetProperty("LoadOrder").EnumerateArray()
+            .Select(n => n.GetString()!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (names.Any(glueNames.Contains)) throw new InvalidDataException("User assembly collides with an SDK glue assembly.");
+        Directory.CreateDirectory(destination);
+        // Include copied runtime dependencies (e.g. INIFileParser/Newtonsoft),
+        // not just manifest entries. Preserve the freshly built glue images.
+        foreach (string name in Directory.EnumerateFiles(source, "*.dll").Select(path => Path.GetFileNameWithoutExtension(path)!))
+        {
+            if (glueNames.Contains(name)) continue;
+            foreach (string extension in new[] { ".dll", ".pdb", ".deps.json", ".runtimeconfig.json" })
+            {
+                string file = Path.Combine(source, name + extension);
+                if (File.Exists(file)) File.Copy(file, Path.Combine(destination, name + extension), true);
+            }
+        }
+        // Glue files are owned by the SDK. Only publish the user
+        // manifest after all of its images have been copied successfully.
+        File.Copy(Path.Combine(source, manifest), Path.Combine(destination, manifest), true);
+    }
+
     public static void ValidateVerificationOptions(IReadOnlyDictionary<string, string> options)
     {
         if (!options.ContainsKey("verify")) return;

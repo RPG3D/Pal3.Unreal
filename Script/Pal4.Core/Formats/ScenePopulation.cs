@@ -16,6 +16,7 @@ public enum GobKind : uint
     Pickup = 7,
     Effect = 8,
     Marker = 9,
+    Touch = 10,
 }
 
 public sealed record GobPlacement(
@@ -258,6 +259,7 @@ internal sealed class PlacementReader : BinaryReader
                 throw new InvalidDataException($"Invalid GOB array count for {name}");
             }
 
+            var rows = new List<IReadOnlyDictionary<string, object?>>();
             for (int i = 0; i < tag; i++)
             {
                 if (i != 0)
@@ -267,13 +269,16 @@ internal sealed class PlacementReader : BinaryReader
                 }
 
                 int properties = ReadCount(8);
+                var row = new Dictionary<string, object?>(StringComparer.Ordinal);
                 for (int j = 0; j < properties; j++)
                 {
-                    ReadProperty(depth + 1);
+                    var property = ReadProperty(depth + 1);
+                    row[property.Name] = property.Value;
                 }
+                rows.Add(row);
             }
 
-            return (name, null);
+            return (name, rows);
         }
 
         return (name, ReadPropertyValue(tag));

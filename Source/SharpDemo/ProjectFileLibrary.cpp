@@ -50,6 +50,23 @@ bool UProjectFileLibrary::FileExists(const FString& Path)
 	return FPaths::FileExists(Path);
 }
 
+bool UProjectFileLibrary::CreateDirectory(const FString& Path)
+{
+	return IFileManager::Get().MakeDirectory(*Path, true);
+}
+
+TArray<FString> UProjectFileLibrary::FindFiles(const FString& Directory, const FString& Pattern)
+{
+	TArray<FString> Names;
+	IFileManager::Get().FindFiles(Names, *(Directory / Pattern), true, false);
+	return Names;
+}
+
+bool UProjectFileLibrary::DeleteFile(const FString& Path)
+{
+	return IFileManager::Get().Delete(*Path, true);
+}
+
 FString UProjectFileLibrary::GetProjectDirectory()
 {
 	return FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());

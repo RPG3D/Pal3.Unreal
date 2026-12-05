@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <!-- Standalone diagnostic tool; never a runtime/mobile game module. -->
+    <IsEditorOnly>true</IsEditorOnly>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -10,14 +12,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Pal4.Core/Pal4.Core.csproj" />
-    <Reference Include="RuntimeBinkVideo">
-      <HintPath>../../Binaries/Managed/net10.0/RuntimeBinkVideo.dll</HintPath>
-    </Reference>
-    <Reference Include="RuntimeWidgetLayout">
-      <HintPath>../../Binaries/Managed/net10.0/RuntimeWidgetLayout.dll</HintPath>
-    </Reference>
-    <Reference Include="SharpDemo">
-      <HintPath>../../Binaries/Managed/net10.0/SharpDemo.dll</HintPath>
-    </Reference>
+    <!-- Same wire server as UE, without bringing the UE-facing host assembly into CLI. -->
+    <Compile Include="../GameHost.Contracts/FileCommandServer.cs" Link="Automation/FileCommandServer.cs" />
   </ItemGroup>
 </Project>

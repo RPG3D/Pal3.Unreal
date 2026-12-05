@@ -56,10 +56,11 @@ public sealed class Pal4ScriptDialogs
         return true;
     }
 
-    // The shipped script ABIs differ: select-dialog is zero-based,
-    // common-dialog is one-based. Consume once, as OpenPAL3 does.
+    // Select-dialog is zero-based. Common confirmations are Yes=1/No=0:
+    // Q04.func5005 explicitly branches on both values after the inn price.
     public int TakeSelectionResult() => TakeResult();
-    public int TakeCommonResult() => TakeResult() + 1;
+    public int TakeCommonResult() => TakeResult() == 0 ? 1 : 0;
+    public int TakeInnResult() => TakeResult() switch { 0 => 1, 1 => 0, _ => -1 };
 
     private int TakeResult()
     {

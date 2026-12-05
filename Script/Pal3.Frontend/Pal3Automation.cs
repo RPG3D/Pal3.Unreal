@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using GameHost.Contracts;
 using System.Globalization;
 using System.Text.Json;
 using Engine.Services;
@@ -22,9 +23,8 @@ namespace ManagedSharpDemo
 {
     internal sealed class Pal3Automation(Pal3TouchStick touchStick)
     {
-        private sealed record Request(string Command, string? Argument, DateTimeOffset DeadlineUtc);
         private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-        private string? _sessionDirectory;
+        private FileCommandServer? _channel;
         private long _lastPoll;
         private double _cameraUntil;
         private float _cameraAxis;
@@ -47,12 +47,11 @@ namespace ManagedSharpDemo
 
             try
             {
-                string session = Guid.NewGuid().ToString("N");
-                string root = Path.GetFullPath(directory);
-                string sessionDirectory = Path.Combine(root, session);
-                Directory.CreateDirectory(sessionDirectory);
-                WriteJson(Path.Combine(root, "session.json"), new { session, pid = Environment.ProcessId });
-                _sessionDirectory = sessionDirectory;
+                _channel = UeFileCommands.Create(Path.GetFullPath(directory), new
+                {
+                    game = global::Pal3.Game.Constants.GameConstants.AppName.ToLowerInvariant(),
+                    simulatedClock = false
+                });
             }
             catch (Exception e)
             {
@@ -62,10 +61,10 @@ namespace ManagedSharpDemo
 
         public void Stop()
         {
-            if (_sessionDirectory == null) return;
+            if (_channel == null) return;
             try
             {
-                WriteJson(Path.Combine(_sessionDirectory, "stopped.json"), new { stopped = true });
+                _channel.Dispose();
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -73,49 +72,20 @@ namespace ManagedSharpDemo
             }
             finally
             {
-                _sessionDirectory = null;
+                _channel = null;
             }
         }
 
         // World state and actions are accessed on the UE game thread.
         public void Poll(Action afterTransition)
         {
-            if (_sessionDirectory == null || Stopwatch.GetElapsedTime(_lastPoll).TotalMilliseconds < 200) return;
+            if (_channel == null || Stopwatch.GetElapsedTime(_lastPoll).TotalMilliseconds < 200) return;
             _lastPoll = Stopwatch.GetTimestamp();
-
-            try
-            {
-                string? path = Directory.EnumerateFiles(_sessionDirectory, "*.request.json").FirstOrDefault();
-                if (path == null) return;
-                string id = Path.GetFileName(path).Split('.')[0];
-                if (Path.GetFileName(path) != id + ".request.json" || !Guid.TryParseExact(id, "N", out _)) return;
-
-                // Claim the request before dispatch so a response write failure cannot repeat it.
-                string payload = File.ReadAllText(path);
-                File.Delete(path);
-                string response = Path.Combine(_sessionDirectory, id + ".response.json");
-                try
-                {
-                    var request = JsonSerializer.Deserialize<Request>(payload, JsonOptions)
-                        ?? throw new FormatException("Empty PAL3 request.");
-                    if (request.DeadlineUtc <= DateTimeOffset.UtcNow) throw new TimeoutException("Request expired before dispatch.");
-                    object result = Execute(request, afterTransition);
-                    WriteJson(response, new { ok = true, result });
-                }
-                catch (Exception e)
-                {
-                    string error = e.GetBaseException().Message;
-                    Engine.Diagnostics.DebugOverlay.Error("[PAL3 automation] " + e);
-                    WriteJson(response, new { ok = false, error });
-                }
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                Engine.Diagnostics.DebugOverlay.Error("[PAL3 automation] " + e.Message);
-            }
+            _channel.Poll(request => Execute(request, afterTransition));
+            if (_channel.LastError is { } error) Engine.Diagnostics.DebugOverlay.Error("[PAL3 automation] " + error);
         }
 
-        private object Execute(Request request, Action afterTransition)
+        private object Execute(FileCommandRequest request, Action afterTransition)
         {
             if (Pal3Boot.IsGameReady && ServiceLocator.Instance.Get<SceneManager>().IsLoading &&
                 request.Command is not ("status" or "list" or "slots"))
@@ -363,7 +333,7 @@ namespace ManagedSharpDemo
         {
             try
             {
-                object result = Execute(new Request(command, argument, DateTimeOffset.MaxValue), afterTransition);
+                object result = Execute(new FileCommandRequest(command, argument, DateTimeOffset.MaxValue), afterTransition);
                 return JsonSerializer.Serialize(new { ok = true, result }, JsonOptions);
             }
             catch (Exception e)
@@ -508,13 +478,6 @@ namespace ManagedSharpDemo
                 fingerprints,
                 simulationSeconds = GameTimeProvider.Instance.TimeSinceStartup
             };
-        }
-
-        private static void WriteJson(string path, object value)
-        {
-            string temp = path + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(value, JsonOptions));
-            File.Move(temp, path, overwrite: true);
         }
     }
 }

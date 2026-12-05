@@ -1,0 +1,5191 @@
+{
+  "schema": 1,
+  "name": "pal4-mainline-qingluan-to-qionghua",
+  "steps": [
+    {
+      "action": "new"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "progress": 10201
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-house-before-weapons",
+      "label": "序章 · 进入木屋前"
+    },
+    {
+      "action": "walk",
+      "label": "Enter the house through its real EVF",
+      "points": [
+        [
+          -570,
+          -650
+        ]
+      ],
+      "expectFunction": "func1001"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "walk",
+      "label": "Approach bow and sword",
+      "points": [
+        [
+          85,
+          -40
+        ]
+      ]
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "interact",
+      "target": "MO002"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "Q01",
+      "block": "Q01",
+      "progress": 10300,
+      "canWalk": true
+    },
+    {
+      "action": "teleport",
+      "label": "Approach the outdoor story exit",
+      "position": [
+        -2303,
+        -100,
+        -1400
+      ],
+      "reason": "Skip outdoor traversal to exercise the original exit volume on foot"
+    },
+    {
+      "action": "walk",
+      "points": [
+        [
+          -2303,
+          -1480
+        ]
+      ],
+      "expectFunction": "func1006"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "M01",
+      "block": "1",
+      "progress": 10400
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M01_1_6"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "progress": 10600
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-pig-chase",
+      "label": "序章 · 小猪追逐后"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M01_1_7",
+      "points": [
+        [
+          -34,
+          1216
+        ],
+        [
+          714,
+          270
+        ]
+      ]
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "progress": 11100
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-cave-return",
+      "label": "序章 · 石沉溪洞往返后"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M01_1_5"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "M01",
+      "block": "3",
+      "progress": 11400
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -679,
+        40,
+        2570
+      ],
+      "reason": "Skip revisiting the already traversed outdoor maze after the tomb"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M01_1_4"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -570,
+        62,
+        -530
+      ],
+      "reason": "Return to the house entrance without retraversing the courtyard"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q01_Q01_1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q01_N02_0"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "Q01",
+      "block": "Q01",
+      "progress": 11500
+    },
+    {
+      "action": "teleport",
+      "position": [
+        895,
+        959,
+        -1040
+      ],
+      "reason": "Reach the tree-house platform while its climbing mechanism is not implemented"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q01_Q01_6"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "M02",
+      "block": "1",
+      "progress": 20200
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1570.3,
+        -1160.4,
+        -1746.5
+      ],
+      "reason": "Reach the original cliff descent interaction without repeating the maze"
+    },
+    {
+      "action": "interact",
+      "target": "LinkObj01"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -390,
+        -638,
+        -1320
+      ],
+      "reason": "Skip the lower Ziyun maze while testing its actual exit event"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M02_3_1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "Q02",
+      "block": "Q02",
+      "progress": 20300
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-taiping-entry",
+      "label": "第一章 · 太平村初入后"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -726,
+        0,
+        -990
+      ],
+      "reason": "Approach the village main-story event from its north side"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q02_Q02_13"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "progress": 20600,
+      "maxFrames": 12000
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-taiping-exit",
+      "label": "第一章 · 太平村被赶出后"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q02_Q02_14"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "M03",
+      "block": "1",
+      "progress": 20800
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-lakeside-entry",
+      "label": "第一章 · 湖边树林初入后"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -580,
+        0,
+        -740
+      ],
+      "reason": "Approach the lakeside main-story event without simulating the entire maze"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M03_1_8"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "M03",
+      "block": "1Y",
+      "progress": 20900
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M03_1Y_6"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "M03",
+      "block": "1",
+      "progress": 21600
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-lakeside-night-complete",
+      "label": "第一章 · 湖边夜间剧情后"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1820,
+        -20,
+        -1950
+      ],
+      "reason": "Approach the original Shouyang exit without retraversing the forest"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M03_1_7"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "Q03",
+      "block": "Q03S",
+      "progress": 21700
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-shouyang-entry",
+      "label": "第一章 · 寿阳进城后"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q03_Q03S_23"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "Q03",
+      "block": "Q03S",
+      "progress": 21800
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -420,
+        -13,
+        1320
+      ],
+      "reason": "Approach the authored story object after the street event"
+    },
+    {
+      "action": "interact",
+      "target": "MO005"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "Q03",
+      "block": "Q03S",
+      "progress": 21900
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-shouyang-street-complete",
+      "label": "第一章 · 寿阳街头剧情后"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        410,
+        -13,
+        -1940
+      ],
+      "reason": "Approach the authored next plot doorway identified by script progress comparisons"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q03_Q03S_1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "Q03",
+      "block": "Q03X",
+      "progress": 21901
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q03_Q03X_3"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "expect",
+      "scene": "Q03",
+      "block": "XN03Y",
+      "progress": 22100
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-shouyang-guestroom",
+      "label": "第一章 · 寿阳客房休息前"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q03_XN03Y_1",
+      "reason": "The bed event lies behind furniture collision; explicitly activate its authored confirmation from the nearby room"
+    },
+    {
+      "action": "wait",
+      "until": "prompt"
+    },
+    {
+      "action": "choose",
+      "index": 0,
+      "expectChoices": [
+        "1.是",
+        "2.否"
+      ]
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q03_XN03_0"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "scene": "M04",
+      "block": "1",
+      "progress": 22300
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-liufu-maze-entry",
+      "label": "第一章 · 柳府迷宫入口"
+    },
+    {
+      "action": "auto",
+      "enabled": false
+    },
+    {
+      "action": "teleport",
+      "position": [
+        315,
+        100,
+        -1400
+      ],
+      "reason": "Skip maze route navigation; retain the authored first-meeting event and script conditions"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_M04_1_30"
+    },
+    {
+      "action": "wait",
+      "until": "dialog",
+      "scene": "M04",
+      "block": "1",
+      "progress": 22300,
+      "function": "func2002"
+    },
+    {
+      "action": "expect",
+      "scene": "M04",
+      "block": "1",
+      "progress": 22300,
+      "function": "func2002",
+      "canWalk": false
+    },
+    {
+      "action": "auto",
+      "enabled": true
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "morning-liufu",
+      "label": "第一章 · 柳府翌晨"
+    },
+    {
+      "action": "walk-trigger",
+      "trigger": "ev_Q03_XN03_0"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q03_Q03X_13",
+      "reason": "Skip courtyard route while executing its authored morning plot event"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q03_Q03X_3",
+      "reason": "Enter the authored guestroom doorway after morning dialogue"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q03_Q03S_0",
+      "reason": "Skip the town street route to the authored north exit"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "flow-bagongshan-entry",
+      "label": "第一章 · 八公山"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -2358,
+        367,
+        -2707
+      ],
+      "snapToFloor": false,
+      "reason": "Skip 八公山 paths and place at the authored vine interaction point"
+    },
+    {
+      "action": "interact",
+      "target": "tengman"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        211,
+        39,
+        -62
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the authored 女萝岩 opening mechanism"
+    },
+    {
+      "action": "interact",
+      "target": "light01_f"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M06_1_0",
+      "reason": "Use the authored exit after opening the mechanism"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M06_1_3",
+      "reason": "Trigger the authored 女萝岩 first plot after opening its entrance"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M06_1_0",
+      "reason": "Skip first-layer traversal to the authored downward exit"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M06_2_7",
+      "reason": "Execute the authored 女萝岩 second-layer story"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -633,
+        33,
+        338
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the authored left-side mechanism"
+    },
+    {
+      "action": "interact",
+      "target": "light1_f"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1392,
+        32,
+        -363
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the second authored 女萝岩 mechanism"
+    },
+    {
+      "action": "interact",
+      "target": "light2_f"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M06_2_2",
+      "reason": "Use the authored route toward 女萝岩深处"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M06_2_3",
+      "reason": "Use the authored deeper-maze exit"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        521.3237,
+        56.0092,
+        970.3381
+      ],
+      "snapToFloor": false,
+      "reason": "Skip maze walking to an authored mechanism"
+    },
+    {
+      "action": "interact",
+      "target": "light1_f"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        242.97899,
+        33.6,
+        -394.647
+      ],
+      "snapToFloor": false,
+      "reason": "Skip maze walking to an authored mechanism"
+    },
+    {
+      "action": "interact",
+      "target": "light2_f"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M06_1_0",
+      "reason": "Use the opened route to the lower maze"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1234.6938,
+        22.7,
+        -284.0034
+      ],
+      "snapToFloor": false,
+      "reason": "Skip maze walking to an authored mechanism"
+    },
+    {
+      "action": "interact",
+      "target": "light1_f"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -640.4949,
+        28.7,
+        334.687
+      ],
+      "snapToFloor": false,
+      "reason": "Skip maze walking to an authored mechanism"
+    },
+    {
+      "action": "interact",
+      "target": "light2_f"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1223.7819,
+        34.7,
+        653.5172
+      ],
+      "snapToFloor": false,
+      "reason": "Skip maze walking to an authored mechanism"
+    },
+    {
+      "action": "interact",
+      "target": "light3_f"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M06_2_5",
+      "reason": "Use the authored deepest-layer exit after all locks"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M06_4_1",
+      "reason": "Trigger the authored 女萝岩 resolution; battle is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "nvluoyan-cleared",
+      "label": "第一章 · 女萝平妖后"
+    },
+    {
+      "action": "earth-pearl"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M05_1_3",
+      "reason": "Skip walking via the authored exit toward q03/Q03S"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q03_Q03S_1",
+      "reason": "Skip walking via the authored exit toward q03/Q03X"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q03_Q03X_3",
+      "reason": "Enter the authored room for the 女萝岩 return plot"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q03_Q03X_14",
+      "reason": "Trigger the authored 柳府 return courtyard dialogue"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q03_Q03X_7",
+      "reason": "Skip walking via the authored exit toward q03/XN03"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q03_XN03_2",
+      "reason": "Use the authored rest event to advance the next day"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q03_XN03_0",
+      "reason": "Skip walking via the authored exit toward q03/Q03X"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q03_Q03X_0",
+      "reason": "Skip walking via the authored exit toward q03/Q03S"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q03_Q03S_0",
+      "reason": "Skip walking via the authored exit toward m05/1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M05_1_5",
+      "reason": "Trigger the authored 八公山 companion plot"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M05_1_6",
+      "reason": "Trigger the authored arrival at 淮南王陵"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "huainan-entry",
+      "label": "第一章 · 淮南王陵入口"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M07_1_4",
+      "reason": "Trigger the authored 淮南王陵 first plot"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "temp",
+      "reason": "Skip walking via the authored exit toward m07/2"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M07_2_8",
+      "reason": "Skip walking via the authored exit toward m07/3"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "temp2",
+      "reason": "Skip walking via the authored exit toward m07/4"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M07_4_4",
+      "reason": "Execute the authored 王陵中段剧情"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "temp11",
+      "reason": "Skip walking via the authored exit toward m07/5"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M07_5_3",
+      "reason": "Skip walking via the authored exit toward m07/6"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M07_6_1",
+      "reason": "Execute the authored 淮南王 plot; combat is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "huainan-cleared",
+      "label": "第一章 · 淮南王陵剧情后"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M07_6_3",
+      "reason": "Skip walking via the authored exit toward m07/7"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M07_7_1",
+      "reason": "Skip walking via the authored exit toward m07/8"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M07_8_6",
+      "reason": "Skip walking via the authored exit toward m07/9"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M07_9_2",
+      "reason": "Skip walking via the authored exit toward q04/Q04C"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q04_Q04C_24",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q04_Q04C_4",
+      "reason": "Skip walking via the authored exit toward q04/CN03"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q04_CN03_6",
+      "reason": "Skip walking via the authored exit toward q04/CN04"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q04_CN04_0",
+      "reason": "Skip walking via the authored exit toward q04/CN03"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "chenzhou-inn-before",
+      "label": "第一章 · 陈州客栈住宿前"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -142,
+        14,
+        -275
+      ],
+      "snapToFloor": false,
+      "reason": "Approach the 陈州 innkeeper"
+    },
+    {
+      "action": "interact",
+      "target": "4087"
+    },
+    {
+      "action": "wait",
+      "until": "prompt"
+    },
+    {
+      "action": "choose",
+      "index": 0,
+      "expectChoices": [
+        "住宿",
+        "交谈",
+        "离开"
+      ]
+    },
+    {
+      "action": "wait",
+      "until": "prompt"
+    },
+    {
+      "action": "choose",
+      "index": 0,
+      "expectChoices": [
+        "是",
+        "否"
+      ]
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q04_Q04CY_28",
+      "reason": "Skip walking via the authored exit toward q04/Q04HY"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q04_Q04HY_0",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M08_1_13",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M08_1_3",
+      "reason": "Skip walking via the authored exit toward m08/2"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M08_2_1",
+      "reason": "Skip walking via the authored exit toward m08/3"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M08_3_2",
+      "reason": "Skip walking via the authored exit toward m08/4"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M08_4_2",
+      "reason": "Skip walking via the authored exit toward m08/5"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M08_5_1",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q04_CN05_0",
+      "reason": "Skip walking via the authored exit toward q04/CN04"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q04_CN04_0",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q04_CN03_1",
+      "reason": "Skip walking via the authored exit toward q04/Q04C"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q04_Q04C_27",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q05_Q05_24",
+      "reason": "Skip walking via the authored exit toward m09/1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M09_1_2",
+      "reason": "Skip walking via the authored exit toward m09/2"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M09_2_2",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M09_2_0",
+      "reason": "Skip walking via the authored exit toward m09/1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M09_1_4",
+      "reason": "Skip walking via the authored exit toward q05/Q05"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q05_Q05_12",
+      "reason": "Skip walking via the authored exit toward q05/N02"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q05_N02_0",
+      "reason": "Skip walking via the authored exit toward q05/Q05P"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q05_Q05_24",
+      "reason": "Skip walking via the authored exit toward m09/1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M09_1_2",
+      "reason": "Skip walking via the authored exit toward m09/2"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M09_2_2",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M09_2_1",
+      "reason": "Skip walking via the authored exit toward m09/3"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M09_3_0",
+      "reason": "Skip walking via the authored exit toward q06/Q06Q"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_QN03_0",
+      "reason": "Skip walking via the authored exit toward q06/Q06Q"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -3.55,
+        40.55,
+        -189.49
+      ],
+      "snapToFloor": false,
+      "reason": "Approach the 琼华入门试炼 NPC"
+    },
+    {
+      "action": "interact",
+      "target": "MN001"
+    },
+    {
+      "action": "wait",
+      "until": "prompt"
+    },
+    {
+      "action": "choose",
+      "index": 0,
+      "expectChoices": [
+        "1.是",
+        "2.否"
+      ]
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "qionghua-trial",
+      "label": "第二章 · 琼华入门试炼"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        115,
+        3,
+        -39
+      ],
+      "snapToFloor": false,
+      "reason": "Approach the authored 须臾幻境考官"
+    },
+    {
+      "action": "interact",
+      "target": "MN001"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "wineIsAll",
+      "reason": "Probe the authored wine delivery event without changing flags"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        115,
+        3,
+        -39
+      ],
+      "snapToFloor": false,
+      "reason": "Approach the wine trial examiner"
+    },
+    {
+      "action": "interact",
+      "target": "MN001"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        542.8015,
+        211.5036,
+        -538.3237
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine001"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1169.4921,
+        352.4049,
+        -1176.206
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine002"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1206.7054,
+        393.4049,
+        -1212.3181
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine003"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        896.9063,
+        309.4049,
+        -736.50085
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine004"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        716.3788,
+        309.4049,
+        -918.426
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine005"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1289.9784,
+        415.4049,
+        -1293.8407
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine006"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1248.7316,
+        413.4049,
+        -1254.9829
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine007"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1726.7295,
+        495.4049,
+        -1529.4126
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine008"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1070.298,
+        447.4049,
+        -1629.392
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine009"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1019.2786,
+        447.4049,
+        -1629.6783
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine010"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        959.3252,
+        435.4049,
+        -1629.0442
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine011"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        615.20514,
+        395.4049,
+        -1641.2891
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine012"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        591.1179,
+        394.4049,
+        -1640.7386
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine013"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1645.4968,
+        447.4049,
+        -1103.8888
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine014"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1633.7823,
+        447.4049,
+        -996.07684
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine015"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1622.9579,
+        447.4049,
+        -809.2376
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine016"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        115.787926,
+        243.4049,
+        -1741.6473
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine017"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -91.14746,
+        301.4049,
+        -1524.379
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine018"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1540.4009,
+        256.4049,
+        127.401886
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine019"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1695.0144,
+        308.4049,
+        -64.27243
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine020"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1635.4257,
+        254.4049,
+        742.7466
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine021"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1643.3405,
+        220.4049,
+        873.8262
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine022"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1635.9331,
+        281.4049,
+        511.33127
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine023"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1635.82,
+        96.40491,
+        1623.9293
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine024"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1629.6012,
+        94.40491,
+        1642.8071
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine025"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1222.0413,
+        231.4049,
+        420.93042
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine026"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        411.88742,
+        232.4049,
+        1223.9072
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine027"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1127.335,
+        120.40491,
+        -528.6832
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine028"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1098.221,
+        120.40491,
+        -555.42865
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine029"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -401.13312,
+        313.4049,
+        -1630.3721
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine030"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -528.32465,
+        308.4049,
+        -1630.1097
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine031"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1533.5269,
+        226.4049,
+        -1569.1337
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine032"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1718.9526,
+        293.4049,
+        -1710.8307
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine033"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -493.68933,
+        182.4049,
+        -1163.6422
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine034"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -374.6017,
+        242.4049,
+        -1280.4243
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine035"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1637.1049,
+        217.4049,
+        -1200.6399
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine036"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1636.8612,
+        190.4049,
+        -1009.0906
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine037"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1633.5308,
+        168.4049,
+        -842.708
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine038"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1639.8665,
+        194.4049,
+        -611.7011
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine039"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -933.07605,
+        35.404907,
+        -917.4899
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine040"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -736.89166,
+        102.40491,
+        -729.2725
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine041"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        904.92456,
+        107.40491,
+        732.97107
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine042"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        744.9719,
+        116.40491,
+        909.5501
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine043"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1278.9424,
+        253.4049,
+        365.54358
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine044"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1179.06,
+        211.4049,
+        466.76184
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine045"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1193.391,
+        74.40491,
+        1636.8326
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine046"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        769.557,
+        216.4049,
+        1627.843
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine047"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        63.02078,
+        298.4049,
+        1561.0894
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine048"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -95.74123,
+        235.4049,
+        1637.8043
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine049"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -746.4585,
+        -97.59509,
+        715.8114
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine050"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1040.9111,
+        -112.59509,
+        1055.2393
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine051"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1353.8844,
+        -102.59509,
+        1349.8553
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine052"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1732.0393,
+        106.40491,
+        105.560684
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine053"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1634.3169,
+        57.404907,
+        609.4231
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine054"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1721.5039,
+        116.40491,
+        -112.24298
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine055"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        97.902855,
+        -552.5951,
+        -1166.4834
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine056"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1548.6041,
+        -90.59509,
+        1547.2445
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine057"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1639.6904,
+        -8.595093,
+        1030.182
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine058"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -980.8971,
+        -499.5951,
+        -100.71494
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine059"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        328.40662,
+        -414.5951,
+        -735.3931
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine060"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        456.12424,
+        -375.5951,
+        -599.21454
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine061"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        632.1756,
+        -426.5951,
+        -433.0245
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine062"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1137.4585,
+        -293.5951,
+        93.49077
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine063"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1090.1493,
+        -391.5951,
+        -145.2579
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine064"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -279.85342,
+        -488.5951,
+        -789.3159
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine065"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        84.47523,
+        -589.5951,
+        -984.5832
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine066"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -113.278175,
+        -522.5951,
+        -1182.6011
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine067"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -818.7683,
+        -459.5951,
+        252.78362
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine068"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -402.371,
+        -558.5951,
+        -626.37445
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine069"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -233.9693,
+        -501.5951,
+        -825.18353
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine070"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -498.86435,
+        -556.5951,
+        -605.7961
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine071"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -514.6822,
+        -556.5951,
+        -517.9501
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine072"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        449.32834,
+        -386.5951,
+        642.58014
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine073"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -701.419,
+        -573.5951,
+        -325.3008
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine074"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        715.1041,
+        -389.5951,
+        376.6222
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine075"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        531.9594,
+        -386.5951,
+        482.52917
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine076"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        41.495605,
+        -280.5951,
+        1209.3265
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine077"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -324.72568,
+        -500.5951,
+        -748.0396
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine078"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        110.36827,
+        -282.5951,
+        1134.3868
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine079"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -744.52814,
+        -477.5951,
+        331.7644
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine080"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        288.81757,
+        -386.5951,
+        729.84106
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine081"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -746.26776,
+        -527.5951,
+        332.14923
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine082"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        613.6306,
+        118.40491,
+        613.14435
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine083"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -593.20135,
+        210.4049,
+        1618.6567
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine084"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -94.857994,
+        -481.5951,
+        -980.34314
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine085"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -537.6794,
+        -399.5951,
+        536.47345
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine086"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -655.0719,
+        305.4049,
+        -1629.5122
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine087"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -614.0877,
+        -554.5951,
+        -488.69238
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine088"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        697.31824,
+        -433.5951,
+        -360.56735
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine089"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -680.4108,
+        -406.5951,
+        390.5029
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine090"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        771.6945,
+        -383.5951,
+        -281.9251
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine091"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -907.1599,
+        303.4049,
+        -1630.6345
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine092"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -489.7457,
+        -241.5951,
+        961.86597
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine093"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -784.9396,
+        305.4049,
+        -1627.8816
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine094"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1068.9111,
+        304.4049,
+        -1633.4247
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine095"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1136.9089,
+        35.404907,
+        1622.9862
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine096"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1633.8694,
+        15.404907,
+        607.378
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine097"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1134.0562,
+        -56.595093,
+        1623.9872
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine098"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1348.138,
+        109.40491,
+        -287.0058
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine099"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -1250.4408,
+        -147.5951,
+        1245.901
+      ],
+      "snapToFloor": false,
+      "reason": "Skip wine-trial jumping; keep each authored pickup and inventory reward"
+    },
+    {
+      "action": "touch",
+      "target": "wine100"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "wineIsAll",
+      "reason": "Deliver the genuinely collected wine through its authored event"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        115,
+        3,
+        -39
+      ],
+      "snapToFloor": false,
+      "reason": "Return to the trial examiner after completing wine delivery"
+    },
+    {
+      "action": "interact",
+      "target": "MN001"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M10_1_3",
+      "reason": "Use the authored exit after completing the wine trial"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -713.9085,
+        231.2562,
+        -539.8408
+      ],
+      "snapToFloor": false,
+      "reason": "Reach an authored 财试炼 pickup"
+    },
+    {
+      "action": "touch",
+      "target": "JA01"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "tip",
+      "reason": "Execute the authored 财试炼 respawn/position event"
+    },
+    {
+      "action": "wait",
+      "until": "prompt"
+    },
+    {
+      "action": "choose",
+      "index": 0,
+      "expectChoices": [
+        "确定"
+      ]
+    },
+    {
+      "action": "wait",
+      "until": "prompt"
+    },
+    {
+      "action": "choose",
+      "index": 0,
+      "expectChoices": [
+        "确定"
+      ]
+    },
+    {
+      "action": "wait",
+      "until": "prompt"
+    },
+    {
+      "action": "choose",
+      "index": 0,
+      "expectChoices": [
+        "确定"
+      ]
+    },
+    {
+      "action": "wait",
+      "until": "prompt"
+    },
+    {
+      "action": "choose",
+      "index": 0,
+      "expectChoices": [
+        "确定"
+      ]
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "fortune-trial",
+      "label": "第二章 · 须臾幻境财"
+    },
+    {
+      "action": "machine-script",
+      "target": "calTreasure",
+      "scriptIndex": 0,
+      "reason": "Fast-forward the authored ten-second stone-spawn machine task"
+    },
+    {
+      "action": "wait-object",
+      "target": "JA01",
+      "visible": true
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -713.9085,
+        231.2562,
+        -539.8408
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the falling stone while it is genuinely visible"
+    },
+    {
+      "action": "touch",
+      "target": "JA01"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "parallelRunning": false
+    },
+    {
+      "action": "machine-script",
+      "target": "calTreasure",
+      "scriptIndex": 0,
+      "reason": "Fast-forward the configured stone-spawn task; preserve pickup/count checks"
+    },
+    {
+      "action": "wait-object",
+      "target": "JA01",
+      "visible": true
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -713.9085,
+        231.2562,
+        -539.8408
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the actual visible falling stone without traversing the minigame"
+    },
+    {
+      "action": "touch",
+      "target": "JA01"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "parallelRunning": false
+    },
+    {
+      "action": "machine-script",
+      "target": "calTreasure",
+      "scriptIndex": 0,
+      "reason": "Fast-forward the configured stone-spawn task; preserve pickup/count checks"
+    },
+    {
+      "action": "wait-object",
+      "target": "JA01",
+      "visible": true
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -713.9085,
+        231.2562,
+        -539.8408
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the actual visible falling stone without traversing the minigame"
+    },
+    {
+      "action": "touch",
+      "target": "JA01"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "parallelRunning": false
+    },
+    {
+      "action": "machine-script",
+      "target": "calTreasure",
+      "scriptIndex": 0,
+      "reason": "Fast-forward the configured stone-spawn task; preserve pickup/count checks"
+    },
+    {
+      "action": "wait-object",
+      "target": "JA01",
+      "visible": true
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -713.9085,
+        231.2562,
+        -539.8408
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the actual visible falling stone without traversing the minigame"
+    },
+    {
+      "action": "touch",
+      "target": "JA01"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "parallelRunning": false
+    },
+    {
+      "action": "machine-script",
+      "target": "calTreasure",
+      "scriptIndex": 0,
+      "reason": "Fast-forward the configured stone-spawn task; preserve pickup/count checks"
+    },
+    {
+      "action": "wait-object",
+      "target": "JA01",
+      "visible": true
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -713.9085,
+        231.2562,
+        -539.8408
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the actual visible falling stone without traversing the minigame"
+    },
+    {
+      "action": "touch",
+      "target": "JA01"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "parallelRunning": false
+    },
+    {
+      "action": "machine-script",
+      "target": "calTreasure",
+      "scriptIndex": 0,
+      "reason": "Fast-forward the configured stone-spawn task; preserve pickup/count checks"
+    },
+    {
+      "action": "wait-object",
+      "target": "JA01",
+      "visible": true
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -713.9085,
+        231.2562,
+        -539.8408
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the actual visible falling stone without traversing the minigame"
+    },
+    {
+      "action": "touch",
+      "target": "JA01"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "parallelRunning": false
+    },
+    {
+      "action": "machine-script",
+      "target": "calTreasure",
+      "scriptIndex": 0,
+      "reason": "Fast-forward the configured stone-spawn task; preserve pickup/count checks"
+    },
+    {
+      "action": "wait-object",
+      "target": "JA01",
+      "visible": true
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -713.9085,
+        231.2562,
+        -539.8408
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the actual visible falling stone without traversing the minigame"
+    },
+    {
+      "action": "touch",
+      "target": "JA01"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "parallelRunning": false
+    },
+    {
+      "action": "machine-script",
+      "target": "calTreasure",
+      "scriptIndex": 0,
+      "reason": "Fast-forward the configured stone-spawn task; preserve pickup/count checks"
+    },
+    {
+      "action": "wait-object",
+      "target": "JA01",
+      "visible": true
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -713.9085,
+        231.2562,
+        -539.8408
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the actual visible falling stone without traversing the minigame"
+    },
+    {
+      "action": "touch",
+      "target": "JA01"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "parallelRunning": false
+    },
+    {
+      "action": "machine-script",
+      "target": "calTreasure",
+      "scriptIndex": 0,
+      "reason": "Fast-forward the configured stone-spawn task; preserve pickup/count checks"
+    },
+    {
+      "action": "wait-object",
+      "target": "JA01",
+      "visible": true
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -713.9085,
+        231.2562,
+        -539.8408
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the actual visible falling stone without traversing the minigame"
+    },
+    {
+      "action": "touch",
+      "target": "JA01"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "parallelRunning": false
+    },
+    {
+      "action": "machine-script",
+      "target": "calTreasure",
+      "scriptIndex": 0,
+      "reason": "Fast-forward the configured stone-spawn task; preserve pickup/count checks"
+    },
+    {
+      "action": "wait-object",
+      "target": "JA01",
+      "visible": true
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -713.9085,
+        231.2562,
+        -539.8408
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the actual visible falling stone without traversing the minigame"
+    },
+    {
+      "action": "touch",
+      "target": "JA01"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "parallelRunning": false
+    },
+    {
+      "action": "machine-script",
+      "target": "calTreasure",
+      "scriptIndex": 0,
+      "reason": "Fast-forward the configured stone-spawn task; preserve pickup/count checks"
+    },
+    {
+      "action": "wait-object",
+      "target": "JA01",
+      "visible": true
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -713.9085,
+        231.2562,
+        -539.8408
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the actual visible falling stone without traversing the minigame"
+    },
+    {
+      "action": "touch",
+      "target": "JA01"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "parallelRunning": false
+    },
+    {
+      "action": "machine-script",
+      "target": "calTreasure",
+      "scriptIndex": 0,
+      "reason": "Fast-forward the configured stone-spawn task; preserve pickup/count checks"
+    },
+    {
+      "action": "wait-object",
+      "target": "JA01",
+      "visible": true
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -713.9085,
+        231.2562,
+        -539.8408
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the actual visible falling stone without traversing the minigame"
+    },
+    {
+      "action": "touch",
+      "target": "JA01"
+    },
+    {
+      "action": "wait",
+      "until": "idle",
+      "parallelRunning": false
+    },
+    {
+      "action": "teleport",
+      "position": [
+        1,
+        95,
+        -1793
+      ],
+      "snapToFloor": false,
+      "reason": "Return the thirteen collected stones to the examiner"
+    },
+    {
+      "action": "interact",
+      "target": "MN001"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "qionghua-admitted",
+      "label": "第二章 · 琼华试炼完成"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_22",
+      "reason": "Skip walking via the authored exit toward q06/QN05"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_QN05_1",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_QN05_0",
+      "reason": "Skip walking via the authored exit toward q06/Q06Q"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_47",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_48",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_49",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "qionghua-before-desert",
+      "label": "第二章 · 初次御剑下山前"
+    },
+    {
+      "action": "travel",
+      "destination": "M11",
+      "reason": "Use the authored world-map landing for the 月牙河谷 main plot"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "moon-river",
+      "label": "第二章 · 月牙河谷"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M11_1_0",
+      "reason": "Skip walking via the authored exit toward q07/Q07"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q07_Q07_5",
+      "reason": "Skip walking via the authored exit toward q07/N03C"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        43.49531,
+        1.09,
+        -55.94657
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the authored main-plot NPC without traversing the map"
+    },
+    {
+      "action": "interact",
+      "target": "MN001"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "travel",
+      "destination": "Q06",
+      "reason": "Return through the authored world-map landing after 月牙村剧情"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_49",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_22",
+      "reason": "Skip walking via the authored exit toward q06/QN05"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_QN05_1",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_QN05_0",
+      "reason": "Skip walking via the authored exit toward q06/Q06QY"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_45",
+      "reason": "Skip walking via the authored exit toward m20/1Y"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M20_1Y_5",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06H_31",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06H_31",
+      "reason": "Skip walking via the authored exit toward q06/QN05Y"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06H_31",
+      "reason": "Skip walking via the authored exit toward q06/QN05Y"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06H_2",
+      "reason": "Skip walking via the authored exit toward m20/1Y"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M20_1_1",
+      "reason": "Skip walking via the authored exit toward q06/Q06H"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06H_31",
+      "reason": "Skip walking via the authored exit toward q06/QN05Y"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06H_2",
+      "reason": "Skip walking via the authored exit toward m20/1Y"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M20_1_3",
+      "reason": "Skip walking via the authored exit toward q06/Q06QY"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_22",
+      "reason": "Skip walking via the authored exit toward q06/QN05Y"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_QN05Y_2",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06S_2",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06QY_55",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_45",
+      "reason": "Skip walking via the authored exit toward m20/1Y"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M20_1_1",
+      "reason": "Skip walking via the authored exit toward q06/Q06H"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06H_31",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06H_31",
+      "reason": "Skip walking via the authored exit toward q06/Q06Q"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06H_2",
+      "reason": "Skip walking via the authored exit toward m20/1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M20_1_3",
+      "reason": "Skip walking via the authored exit toward q06/Q06Q"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_39",
+      "reason": "Skip walking via the authored exit toward m12/1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M12_1_2",
+      "reason": "Skip walking via the authored exit toward q08/Q08"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q08_Q08_0",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "three-cold-artifacts",
+      "label": "第二章 · 三寒器任务"
+    },
+    {
+      "action": "travel",
+      "destination": "Q09",
+      "reason": "Use the authored world-map landing for 即墨主线"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q09_Q09_16",
+      "reason": "Skip walking via the authored exit toward m13/1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M13_1_2",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M13_1_3",
+      "reason": "Skip walking via the authored exit toward q09/Q09"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q09_Q09_7",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q09_N10_1",
+      "reason": "Skip walking via the authored exit toward q09/Q09"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q09_Q09_9",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q09_N11_0",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "jimo-cleared",
+      "label": "第二章 · 即墨剧情后"
+    },
+    {
+      "action": "travel",
+      "destination": "Q06",
+      "reason": "Return to 琼华 through its authored world-map entry after 即墨"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_45",
+      "reason": "Skip walking via the authored exit toward m20/1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M20_1_1",
+      "reason": "Skip walking via the authored exit toward q06/Q06H"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06H_31",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06H_31",
+      "reason": "Skip walking via the authored exit toward q06/QN05Y"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06H_2",
+      "reason": "Skip walking via the authored exit toward m20/1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M20_1_3",
+      "reason": "Skip walking via the authored exit toward q06/Q06Q"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_22",
+      "reason": "Skip walking via the authored exit toward q06/QN05"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_QN05_1",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_QN05_0",
+      "reason": "Skip walking via the authored exit toward q06/Q06Q"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "travel",
+      "destination": "M14",
+      "reason": "Use the authored world-map route for 神农洞主线"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "shennong-entry",
+      "label": "第二章 · 神农洞入口"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M14_1_1",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M14_1_2",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        387.2876,
+        -225.6659,
+        -1205.5841
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the authored main-plot object"
+    },
+    {
+      "action": "interact",
+      "target": "MO001"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M14_3_1",
+      "reason": "Skip walking via the authored exit toward m14/2"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "earth-pearl"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "shennong-cleared",
+      "label": "第二章 · 神农洞剧情后"
+    },
+    {
+      "action": "travel",
+      "destination": "Q06",
+      "reason": "Return through the authored 琼华 entry after 神农洞"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_49",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "travel",
+      "destination": "M03",
+      "reason": "Use the original world-map route for 百翎洲主线"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M03_3_8",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M03_3_42",
+      "reason": "Skip walking via the authored exit toward q10/Q10"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q10_Q10_19",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q10_Q10_20",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q10_Q10_27",
+      "reason": "Skip walking via the authored exit toward m03/3"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M03_3_2",
+      "reason": "Skip walking via the authored exit toward m03/1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M03_1_7",
+      "reason": "Skip walking via the authored exit toward q03/Q03S"
+    },
+    {
+      "action": "wait",
+      "until": "prompt"
+    },
+    {
+      "action": "choose",
+      "index": 1,
+      "expectChoices": [
+        "1.去寿阳城  ",
+        "2.御剑飞行  ",
+        "3.什么都不做"
+      ]
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "nest-country-cleared",
+      "label": "第二章 · 居巢国剧情后"
+    },
+    {
+      "action": "travel",
+      "destination": "Q06",
+      "reason": "Return through the authored 琼华 route after 居巢国"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_45",
+      "reason": "Skip walking via the authored exit toward m20/1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M20_1_1",
+      "reason": "Skip walking via the authored exit toward q06/Q06H"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06H_31",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M20_1_3",
+      "reason": "Skip walking via the authored exit toward q06/Q06Q"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_22",
+      "reason": "Skip walking via the authored exit toward q06/QN05"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_QN05_1",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_QN05_0",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_45",
+      "reason": "Skip walking via the authored exit toward m20/1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M20_1_4",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M20_1_1",
+      "reason": "Use the authored 剑林 route for the current chapter"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M20_1_3",
+      "reason": "Skip walking via the authored exit toward q06/Q06Q"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_37",
+      "reason": "Skip walking via the authored exit toward q06/Q06J"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_45",
+      "reason": "Skip walking via the authored exit toward m20/1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M20_1_4",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M20_1_3",
+      "reason": "Skip walking via the authored exit toward q06/Q06Q"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_39",
+      "reason": "Skip walking via the authored exit toward m12/1"
+    },
+    {
+      "action": "wait",
+      "until": "prompt"
+    },
+    {
+      "action": "choose",
+      "index": 0,
+      "expectChoices": [
+        "1.去醉花荫  ",
+        "2.御剑飞行  ",
+        "3.什么都不做"
+      ]
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M12_1_2",
+      "reason": "Skip walking via the authored exit toward q08/Q08"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q08_Q08_0",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "buzhou-before",
+      "label": "第三章 · 前往不周山"
+    },
+    {
+      "action": "travel",
+      "destination": "M15",
+      "reason": "Use the authored world-map route to 不周山"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M15_1_161",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M15_1_3",
+      "reason": "Skip walking via the authored exit toward m15/2"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M15_2_21",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M15_2_35",
+      "reason": "Skip walking via the authored exit toward q11/Q11W"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q11_Q11W_19",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q11_Q11W_14",
+      "reason": "Skip walking via the authored exit toward q11/Q11Z"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q11_Q11Z_1",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q11_Q11Z_4",
+      "reason": "Skip walking via the authored exit toward m16/1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M16_1_0",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q13_Q13_15",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "ghost-realm-cleared",
+      "label": "第三章 · 鬼界剧情后"
+    },
+    {
+      "action": "travel",
+      "destination": "M17",
+      "reason": "Use the authored world-map route for 封神陵主线"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M17_1_2",
+      "reason": "Skip walking via the authored exit toward m17/2"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M17_2_4",
+      "reason": "Skip walking via the authored exit toward m17/5"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M17_5_11",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "fengshen-cleared",
+      "label": "第三章 · 封神陵剧情后"
+    },
+    {
+      "action": "travel",
+      "destination": "Q06",
+      "reason": "Return through the original 琼华 world-map landing after 封神陵"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06Q_37",
+      "reason": "Skip walking via the authored exit toward q06/Q06J"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06J_5",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q06_Q06J_4",
+      "reason": "Skip walking via the authored exit toward q14/Q14W"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_Q14W_3",
+      "reason": "Skip walking via the authored exit toward q14/Q14B"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_Q14B_16",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_BN06_1",
+      "reason": "Skip walking via the authored exit toward q14/Q14B"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_Q14B_20",
+      "reason": "Skip walking via the authored exit toward q14/Q14L"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_Q14L_2",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_Q14B_16",
+      "reason": "Skip walking via the authored exit toward q14/BN06"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "teleport",
+      "position": [
+        -101.04933,
+        110.3754,
+        -756.25604
+      ],
+      "snapToFloor": false,
+      "reason": "Reach the authored main-plot NPC without traversing the map"
+    },
+    {
+      "action": "interact",
+      "target": "MN001"
+    },
+    {
+      "action": "wait",
+      "until": "prompt"
+    },
+    {
+      "action": "choose",
+      "index": 0,
+      "expectChoices": [
+        "1.是",
+        "2.否"
+      ]
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "illusion-realm",
+      "label": "第三章 · 幻瞑界剧情"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_LN01_2",
+      "reason": "Skip walking via the authored exit toward q14/Q14L"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_Q14L_2",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_Q14B_20",
+      "reason": "Skip walking via the authored exit toward q14/Q14L"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_Q14L_3",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_LN01_2",
+      "reason": "Skip walking via the authored exit toward q14/Q14L"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_Q14L_2",
+      "reason": "Skip walking via the authored exit toward q14/Q14B"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_Q14B_19",
+      "reason": "Use the authored 幻瞑界 chapter exit after the palace plot"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M18_1_6",
+      "reason": "Skip walking via the authored exit toward q14/Q14B"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_Q14B_20",
+      "reason": "Skip walking via the authored exit toward q14/Q14L"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_Q14L_3",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_LN01_2",
+      "reason": "Skip walking via the authored exit toward q14/Q14L"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_Q14L_2",
+      "reason": "Skip walking via the authored exit toward q14/Q14B"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_Q14B_19",
+      "reason": "Skip walking via the authored exit toward m18/1"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M18_1_5",
+      "reason": "Skip walking via the authored exit toward q06/Q06JH"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_BN06_1",
+      "reason": "Skip walking via the authored exit toward q14/Q14B"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_Q14B_20",
+      "reason": "Skip walking via the authored exit toward q14/Q14L"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q14_Q14L_3",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "illusion-realm-cleared",
+      "label": "第三章 · 幻瞑界剧情后"
+    },
+    {
+      "action": "travel",
+      "destination": "Q08",
+      "reason": "Use the authored route to 清风涧 for the final chapter"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q08_Q08_0",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "travel",
+      "destination": "Q01",
+      "reason": "Use the authored 青鸾峰 landing for the final chapter"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "qingluan-final-return",
+      "label": "第四章 · 青鸾峰归来"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q01_Q01_1",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q01_Q01_1",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q01_N02Y_0",
+      "reason": "Skip walking via the authored exit toward q01/Q01Y"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_Q01_Q01_6",
+      "reason": "Execute the authored next main-plot event; maze walking is skipped"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "final-qionghua-before",
+      "label": "第四章 · 最终琼华剧情前"
+    },
+    {
+      "action": "travel",
+      "destination": "Q05",
+      "reason": "Execute the authored 播仙镇 departure plot before the finale"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "travel",
+      "destination": "M19",
+      "reason": "Use the original ascending 琼华 route after its departure plot"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "bookmark",
+      "id": "qionghua-finale-ready",
+      "label": "第四章 · 琼华终局剧情前"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M19_1_1",
+      "reason": "Skip walking via the authored exit toward m19/2"
+    },
+    {
+      "action": "wait",
+      "until": "idle"
+    },
+    {
+      "action": "fire",
+      "trigger": "ev_M19_2_2",
+      "reason": "Execute the authored 琼华结局; combat is skipped, videos convert without playback"
+    },
+    {
+      "action": "wait",
+      "until": "state",
+      "progress": 170000,
+      "function": "<none>",
+      "parallelRunning": false
+    },
+    {
+      "action": "expect",
+      "scene": "M19",
+      "block": "2",
+      "progress": 170000,
+      "function": "<none>"
+    }
+  ],
+  "description": "NewGame through the original Qionghua ending scripts. No combat; MP4 conversion without playback; explicit spatial/machine shortcuts and CLI balance mock."
+}

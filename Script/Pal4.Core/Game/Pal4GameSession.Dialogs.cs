@@ -30,6 +30,15 @@ public sealed partial class Pal4GameSession
     private AsHostResult ShowSelectDialog(AsVm vm, string name) =>
         BeginPrompt(vm, Pal4PromptKind.Selection, ResolveString(vm, vm.PopU32()), new Vector2(0.5f));
 
+    private AsHostResult ShowInnDialog(AsVm vm, string name)
+    {
+        vm.PopBool(); // Original inn mode; prices and plot gates remain in the script.
+        Prompts.AddChoice("住宿");
+        Prompts.AddChoice("交谈");
+        Prompts.AddChoice("离开");
+        return BeginPrompt(vm, Pal4PromptKind.Selection, "客栈", new Vector2(0.5f));
+    }
+
     private AsHostResult ShowCommonDialog(AsVm vm, string name)
     {
         string text = ResolveString(vm, vm.PopU32());

@@ -98,6 +98,7 @@ namespace Pal4.Core.Game
         public IReadOnlyList<string> Transitions => _transitions;
 
         public AsVm Vm => _vm;
+        public bool IsParallelScriptRunning => _periodicVm.IsRunning;
 
         public int FaultCount => _vm.FaultCount + _periodicVm.FaultCount;
         public int AbortCount => _vm.AbortCount + _periodicVm.AbortCount;
@@ -141,6 +142,7 @@ namespace Pal4.Core.Game
         public bool IsPlayerJumping => _leader.Jump != null;
 
         private float _playSeconds;
+        private Pal4StoryPoint? _pendingStoryStart;
 
         /// <summary>Accumulated play time of this session.</summary>
         public int PlaySeconds => (int)_playSeconds;
@@ -262,21 +264,31 @@ namespace Pal4.Core.Game
         /// </summary>
         public bool StartAtStoryPoint(Pal4StoryPoint point)
         {
+            if (point.Snapshot is { } seed && (!Pal4SaveSnapshot.IsUsable(seed) ||
+                seed.Scene!=point.Scene || seed.Block!=point.Block ||
+                (seed.DataBlock??seed.Block)!=(point.DataBlock??point.Block) ||
+                (seed.Globals.Count>0?seed.Globals[0]:0)!=point.Progress)) return false;
+            if (point.X.HasValue != point.Y.HasValue || point.X.HasValue != point.Z.HasValue ||
+                point.X is float px && (!float.IsFinite(px) || !float.IsFinite(point.Y!.Value) || !float.IsFinite(point.Z!.Value)) ||
+                point.Angle is float pa && !float.IsFinite(pa)) return false;
             // Enter the block first: a failed scene/module load must not
             // leave the shared progress global mutated. The init function is
             // only executed on the next Tick, so the value is still in place.
-            if (!StartScene(point.Scene, point.Block))
+            if (!(point.Snapshot is { } snapshot ? StartFromSaveSnapshot(snapshot) : StartScene(point.Scene, point.Block, point.DataBlock)))
             {
                 return false;
             }
 
-            SetSharedGlobal(0, point.Progress);
+            if (point.Snapshot == null) SetSharedGlobal(0, point.Progress);
             if (point.X is float x && point.Y is float y && point.Z is float z)
             {
                 _leader.Position = new Vector3(x, y, z);
                 _leader.Move = null;
                 if (point.Angle is float angle) _leader.Angle = angle;
             }
+
+            if (point.Snapshot != null || point.RestorePositionAfterInit)
+                _pendingStoryStart = point;
 
             return true;
         }
@@ -327,6 +339,7 @@ namespace Pal4.Core.Game
         /// probe is limited to ±30° so a perpendicular wall still blocks.
         /// </summary>
         private static readonly float[] WalkSlideAngles = [10f, -10f, 20f, -20f, 30f, -30f];
+        public const float TriggerProbeHeight = 10f;
 
         /// <summary>Moves the unlocked leader in PAL4's XZ plane and checks the travelled segment for events.</summary>
         public bool TryWalkPlayer(Vector2 delta)
@@ -368,13 +381,19 @@ namespace Pal4.Core.Game
             _leader.Position = to;
             _leader.Angle = MathF.Atan2(move.X, move.Y) * (180f / MathF.PI);
             IReadOnlyList<EvfEvent>? triggers = data.GetTriggers(scene, GetTriggerBlock(data, scene, block));
-            var probeHeight = Vector3.UnitY * 10f;
+            var probeHeight = Vector3.UnitY * TriggerProbeHeight;
             if (triggers != null &&
                 Pal4BlockCollision.FindCrossedTrigger(triggers, from + probeHeight, to + probeHeight) is { } trigger)
             {
                 Log?.Invoke($"[game] crossed {trigger.Name} on foot");
                 StartTrigger(trigger);
             }
+
+            if (CanWalk)
+                foreach (GobPlacement placement in Population.Objects)
+                    if (placement.Kind == GobKind.Touch && placement.InteractionDistance > 0 &&
+                        Vector3.DistanceSquared(PlayerPosition, placement.Position) <= placement.InteractionDistance * placement.InteractionDistance &&
+                        TryTouchObject(placement.Name)) break;
 
             return true;
         }
@@ -890,11 +909,33 @@ namespace Pal4.Core.Game
             return nearest;
         }
 
+        public NpcPlacement? GetNpcInteractionTarget()
+        {
+            if (!CanWalk) return null;
+            NpcPlacement? nearest = null;
+            float best = 50f * 50f;
+            foreach (NpcPlacement npc in Population.Npcs)
+            {
+                if (npc.TalkFunction.Length == 0 || !TryGetNpcPose(npc.Name, out var pose) || !pose.Visible) continue;
+                float dx = PlayerPosition.X - pose.Position.X, dz = PlayerPosition.Z - pose.Position.Z;
+                float distance = dx * dx + dz * dz;
+                if (!float.IsFinite(distance) || distance > best) continue;
+                best = distance;
+                nearest = npc;
+            }
+            return nearest;
+        }
+
         public bool TryInteract()
         {
-            if (Scene == null || GetInteractionTarget() is not { } target)
+            if (Scene == null) return false;
+            if (GetInteractionTarget() is not { } target)
             {
-                return false;
+                var npc = GetNpcInteractionTarget();
+                if (npc == null || _library.GetModule(Scene) is not { } npcModule || !_vm.SetFunctionByName(npcModule, npc.TalkFunction))
+                    return false;
+                Log?.Invoke($"[game] talk {npc.Name} -> {npc.TalkFunction}");
+                return true;
             }
 
             if (target.ExamineFunction.Length > 0)
@@ -917,6 +958,89 @@ namespace Pal4.Core.Game
             return false;
         }
 
+        /// <summary>Supported type-10 reward pickups dispatch their touch script
+        /// once on contact. Hazard/skill programs need their real obstacle runtime.</summary>
+        public bool TryTouchObject(string name)
+        {
+            if (!CanWalk || Scene == null || _library.GetModule(Scene) is not { } module) return false;
+            foreach (GobPlacement target in Population.Objects)
+            {
+                if (target.Name != name || target.Kind != GobKind.Touch || !float.IsFinite(target.InteractionDistance) || target.InteractionDistance <= 0 ||
+                    !_objectVisible.GetValueOrDefault(name, target.InitiallyVisible) ||
+                    Vector3.DistanceSquared(PlayerPosition, target.Position) > target.InteractionDistance * target.InteractionDistance)
+                    continue;
+                int function = module.FunctionIndex(target.ExamineFunction);
+                if (function < 0 || module.Functions[function].ParameterTypes.Count != 0 ||
+                    !IsTouchReward(module.Functions[function])) return false;
+                _vm.SetFunction(module, function);
+                _objectVisible[name] = false;
+                VisibilityRevision++;
+                Log?.Invoke($"[game] touch {name} -> {target.ExamineFunction}");
+                return true;
+            }
+            return false;
+        }
+
+        private bool IsTouchReward(AsFunction function)
+        {
+            // Tag 10 also describes recurring fire/knockback regions (Q06's
+            // burning01..04). Never hide or run those as one-shot pickups.
+            foreach (AsInstruction instruction in function.Instructions)
+            {
+                if ((AsOpcode)instruction.Opcode != AsOpcode.CallSys || instruction.Operands.Length != 4) continue;
+                int index = -BitConverter.ToInt32(instruction.Operands, 0) - 1;
+                if (index >= 0 && index < _context.Functions.Count && _context.Functions[index].Name == "giAddProperty") return true;
+            }
+            return false;
+        }
+
+        /// <summary>Diagnostic fast-forward of a configured script task. This
+        /// does not implement automatic machine scheduling or arbitrary eval.</summary>
+        public bool TryRunMachineScript(string name, int scriptIndex)
+        {
+            if (!CanWalk || _periodicVm.IsRunning || Scene == null || scriptIndex < 0 ||
+                _library.GetModule(Scene) is not { } module) return false;
+            foreach (GobPlacement machine in Population.Objects)
+            {
+                if (machine.Name != name || machine.Kind != GobKind.Machine || machine.Parameters == null ||
+                    !_objectVisible.GetValueOrDefault(name, machine.InitiallyVisible)) continue;
+                if (machine.Parameters.TryGetValue("PAL4_GameObject-machine-condition", out var conditions) &&
+                    conditions is IEnumerable<IReadOnlyDictionary<string, object?>> conditionRows)
+                    foreach (var row in conditionRows)
+                        if (row.GetValueOrDefault("PAL4_GameObject-machine-propid") is int property && property > 0)
+                            return false; // Conditional task chains need their real scheduler.
+                int index = 0;
+                foreach (var pair in machine.Parameters)
+                {
+                    if (!pair.Key.StartsWith("PAL4-GOMTask-[", StringComparison.Ordinal) ||
+                        pair.Value is not IEnumerable<IReadOnlyDictionary<string, object?>> rows) continue;
+                    foreach (var row in rows)
+                    {
+                        if (row.GetValueOrDefault("PAL4_GOMTask_type") is not int kind || kind != 2 ||
+                            row.GetValueOrDefault("PAL4_GOMTask_script_func") is not string function) continue;
+                        if (index++ != scriptIndex) continue;
+                        int entry = module.FunctionIndex(function);
+                        if (entry < 0 || module.Functions[entry].ParameterTypes.Count != 0) return false;
+                        _periodicVm.SetFunction(module, entry);
+                        Log?.Invoke($"[game:shortcut] machine {name} script {scriptIndex} -> {function}");
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Item 3067 invokes the scene's authored EarthBall continuation;
+        /// the script chooses the destination and checks story conditions.</summary>
+        public bool TryUseEarthPearl()
+        {
+            if (!CanWalk || Scene == null || GetItemCount(3067) <= 0 ||
+                _library.GetModule(Scene) is not { } module || module.FunctionIndex("EarthBall") < 0)
+                return false;
+            Log?.Invoke("[game] use earth pearl -> " + Scene + ".EarthBall");
+            return _vm.SetFunctionByName(module, "EarthBall");
+        }
+
         private bool GrantPickup(GobPlacement target)
         {
             int item = target.PickupPropertyId > 0 ? target.PickupPropertyId : target.PickupEquipmentId;
@@ -932,6 +1056,21 @@ namespace Pal4.Core.Game
         }
 
         public int GetItemCount(int item) => _inventory.GetValueOrDefault(item);
+
+        /// <summary>Runs an authored world-map destination, preserving the
+        /// current globals/inventory. UI unlocking is not implemented here.</summary>
+        public bool TryTravelByWorldMap(string destination)
+        {
+            if (!CanWalk || string.IsNullOrEmpty(destination)) return false;
+            destination = destination.ToUpperInvariant();
+            var module = _library.GetModule("worldMap");
+            int function = module?.FunctionIndex(destination) ?? -1;
+            if (module == null || function < 0 || module.Functions[function].ParameterTypes.Count != 0 ||
+                _library.GetModule(destination) == null) return false;
+            _vm.SetFunction(module, function);
+            Log?.Invoke("[game:shortcut] authored world-map destination " + destination);
+            return true;
+        }
 
         private string GetTriggerBlock(Pal4SceneData data, string scene, string block) =>
             DataBlock is { } subBlock && subBlock != block && data.GetTriggers(scene, subBlock) != null
@@ -1068,6 +1207,7 @@ namespace Pal4.Core.Game
         /// <summary>Starts the saved block; actor overrides follow after init completes.</summary>
         public bool StartFromSaveSnapshot(Pal4SaveSnapshot snapshot)
         {
+            if (!Pal4SaveSnapshot.IsUsable(snapshot)) return false;
             if (!StartScene(snapshot.Scene, snapshot.Block, snapshot.DataBlock)) return false;
             ApplySaveSnapshotBeforeInit(snapshot);
             _leader.Position = snapshot.Position;
@@ -1252,6 +1392,17 @@ namespace Pal4.Core.Game
                 return;
             }
 
+            if (_pendingStoryStart is { } start && CanWalk && FaultCount == 0 && AbortCount == 0)
+            {
+                _pendingStoryStart = null;
+                if (start.Snapshot is { } saved) ApplySaveSnapshotAfterReady(saved);
+                else if (start.RestorePositionAfterInit && start.X is float x && start.Y is float y && start.Z is float z)
+                {
+                    _leader.Position = new Vector3(x,y,z);
+                    if (start.Angle is float angle) _leader.Angle = angle;
+                }
+            }
+
             if (CanWalk && ScriptCameraPose != null && !DebugCameraPinned) ClearActiveCamera();
 
             if (_selectSceneMusic)
@@ -1329,6 +1480,9 @@ namespace Pal4.Core.Game
                     ["giShowSelectDialog"] = ShowSelectDialog,
                     ["giShowCommonDialog"] = ShowCommonDialog,
                     ["giShowCommonDialogInSelectMode"] = ShowCommonDialog,
+                    ["giShowInnDialog"] = ShowInnDialog,
+                    ["giGetInnDialogResult"] = (vm, name) =>
+                    { vm.SetReturnI32(Prompts.TakeInnResult()); return AsHostResult.Completed; },
                     ["giIMMBegin"] = NoOp,
                     ["giIMMEnd"] = NoOp,
                     ["giPlayerLock"] = PlayerLock,
@@ -1364,10 +1518,16 @@ namespace Pal4.Core.Game
                     ["giOBJBlendIn"] = ObjectBlend,
                     ["giGameObjectSetResearch"] = SetObjectResearch,
                     ["giAddProperty"] = AddProperty,
+                    ["giGetPropertyNumb"] = (vm, name) =>
+                    { vm.SetReturnI32(GetItemCount(vm.PopI32())); return AsHostResult.Completed; },
+                    ["giCheckPackProperty"] = (vm, name) =>
+                    { int item = vm.PopI32(), count = vm.PopI32(); vm.SetReturnI32(GetItemCount(item) >= count ? 1 : 0); return AsHostResult.Completed; },
+                    ["giDelProperty"] = DeleteProperty,
                     ["giUnknown"] = UnidentifiedHostCall,
                     ["giSetNpcVisible"] = SetNpcVisible,
                     ["giScriptMusicPlay"] = ScriptMusicPlay,
                     ["giPlayMovie"] = PlayMovie,
+                    ["giPlayMovieFinal"] = PlayMovie,
                     ["giShowPoetry"] = ShowPoetry,
                     ["giEffectPlay"] = EffectPlay,
                     ["giEffectPlayWithPlayer"] = EffectPlayWithPlayer,
@@ -1724,6 +1884,7 @@ namespace Pal4.Core.Game
             _scriptMusicActive = false;
             _selectSceneMusic = true;
             Population = population;
+            _pendingStoryStart = null;
             Prompts.Reset();
             _promptVm = null;
             _leader.Move = null;
@@ -2184,32 +2345,23 @@ namespace Pal4.Core.Game
             return AsHostResult.Completed;
         }
 
+        private AsHostResult DeleteProperty(AsVm vm, string name)
+        {
+            int item = vm.PopI32(), count = vm.PopI32();
+            vm.PopBool();
+            if (item > 0) _inventory[item] = (int)Math.Clamp((long)GetItemCount(item) - count, 0, int.MaxValue);
+            return AsHostResult.Completed;
+        }
+
         private AsHostResult UnidentifiedHostCall(AsVm vm, string name)
         {
-            // The Qingluan rope lift (Q01.func1012/func1013) calls slot 90
-            // without arguments between giPlayerCurrentSetAng and the
-            // flash-in/unlock. Their effect is still unknown; keep every
-            // other site guarded so an argument-bearing call cannot silently
-            // corrupt the VM stack.
-            bool knownNoArgSite =
-                (vm.CurrentFunctionName == "func2002" &&
-                 ReferenceEquals(vm.Module, _library.GetModule("Q01"))) ||
-                ((vm.CurrentFunctionName == "func1012" || vm.CurrentFunctionName == "func1013") &&
-                 ReferenceEquals(vm.Module, _library.GetModule("Q01"))) ||
-                (vm.CurrentFunctionName == "func2005" &&
-                 ReferenceEquals(vm.Module, _library.GetModule("M01"))) ||
-                // 柳府夜晚的十个光门（func7001..func7010）：传送/相机设置后
-                // 用无参槽位 90 做角色淡入，abort 会永久锁住玩家。
-                (ReferenceEquals(vm.Module, _library.GetModule("M04")) &&
-                 vm.CurrentFunctionName.Length == 8 &&
-                 vm.CurrentFunctionName.StartsWith("func70", StringComparison.Ordinal));
-            if (knownNoArgSite)
-            {
-                vm.LogHostStub(name);
-                return AsHostResult.Completed;
-            }
-
-            vm.AbortScript($"host function '{name}' has no known signature");
+            // All 136 slot-90 sites in the shipped Steam scripts are standalone
+            // no-argument statements (including M06/Q06 and the late chapters).
+            // There is one fixed ABI slot, so a per-scene/function whitelist
+            // only locks later plots. Preserve it as a counted no-arg stub;
+            // the original camera/alignment side effect is still unimplemented.
+            // Other unidentified ABI entries retain AsHostEntry's abort guard.
+            vm.LogHostStub(name);
             return AsHostResult.Completed;
         }
 

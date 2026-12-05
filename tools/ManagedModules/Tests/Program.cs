@@ -111,6 +111,17 @@ ManagedPackage.Verify(mobilePackage, false, GameCatalogReader.ReadGames(catalog,
 Check(File.Exists(Path.Combine(mobilePackage, "Pal4.Frontend.dll")), "Android and iOS packages include PAL4");
 
 var (package, names) = CreatePackage("EditorPackage", windowsGames, editor: true);
+string deployed = Path.Combine(fixture, "DeployedEditor");Directory.CreateDirectory(deployed);
+File.WriteAllText(Path.Combine(deployed, "SharpDemo.dll"), "owned glue");
+File.WriteAllText(Path.Combine(deployed, "GlueCode.LoadOrder.json"), "{\"LoadOrder\":[\"SharpDemo\"]}");
+File.WriteAllText(Path.Combine(package, "SharpDemo.dll"), "copied dependency must not replace glue");
+File.WriteAllText(Path.Combine(package, "RuntimeDependency.dll"), "new dependency");
+ManagedPackage.CopyEditorUserOutput(package, deployed);
+Check(File.ReadAllText(Path.Combine(deployed, "SharpDemo.dll")) == "owned glue" &&
+    File.Exists(Path.Combine(deployed, "Pal4.Frontend.dll")) && File.Exists(Path.Combine(deployed, "UserCode.LoadOrder.json")),
+    "staged user deployment preserves SDK glue and copies the complete user manifest");
+Check(File.ReadAllText(Path.Combine(deployed, "RuntimeDependency.dll")) == "new dependency",
+    "staged user deployment includes dependencies that are not startup modules");
 ManagedPackage.Verify(package, true, windowsGames);
 Check(true, "Win64 editor verifies all three games in the ordinary startup manifest");
 WriteManifest(package, false, names);

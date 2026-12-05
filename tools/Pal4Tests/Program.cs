@@ -120,6 +120,20 @@ Check(callFaultVm.FaultCount == 1 && !callFaultVm.IsRunning,
 Check(jumpFaultVm.FaultCount == 1 && !jumpFaultVm.IsRunning,
     "Jmp past the function faults");
 
+// Switch tables take their selector from the stack, not from the next opcode.
+for (int selector = 0; selector < 3; selector++)
+{
+    (AsVm switched, _) = Run(
+        (AsOpcode.Set4, I32(selector)), (AsOpcode.Jmpp, Array.Empty<byte>()),
+        (AsOpcode.Jmp, I32(16)), (AsOpcode.Jmp, I32(32)), (AsOpcode.Jmp, I32(48)),
+        (AsOpcode.Set4, I32(100)), (AsOpcode.Movga4, I32(-1)), (AsOpcode.Jmp, I32(48)),
+        (AsOpcode.Set4, I32(101)), (AsOpcode.Movga4, I32(-1)), (AsOpcode.Jmp, I32(24)),
+        (AsOpcode.Set4, I32(102)), (AsOpcode.Movga4, I32(-1)), (AsOpcode.Jmp, I32(0)),
+        (AsOpcode.Ret, U16(0)));
+    Check(switched.FaultCount == 0 && switched.Context.Vars[0] == 100 + selector && switched.Sp == AsVm.StackSize,
+        "JMPP consumes its selector and selects jump-table row " + selector);
+}
+
 // An unbounded backward jump is stopped by the instruction budget.
 AsModule loopModule = new();
 loopModule.Functions.Add(new AsFunction
@@ -267,6 +281,7 @@ Pal4DecisionChecks.Run(Check);
 Pal4GateDirectionChecks.Run(Check);
 Pal4GpuBillboardChecks.Run(Check);
 Pal4PartyAndPropChecks.Run(Check);
+Pal4MainlineChecks.Run(Check);
 
 Console.WriteLine(failures == 0
     ? $"all {checks} PAL4 checks passed"

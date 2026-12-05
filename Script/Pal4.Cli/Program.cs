@@ -55,6 +55,8 @@ namespace Pal4.Cli
                         return DumpEvf(args);
                     case "play":
                         return PlayFirstSegment(args);
+                    case "serve":
+                        return AutomationServer.Run(args);
                     case "rwbs":
                         return DumpRwbs(args);
                     case "dff":
@@ -132,6 +134,7 @@ namespace Pal4.Cli
             Console.WriteLine("  smoke <script.cpk> [frames] [--set-global slot=value]");
             Console.WriteLine("  evf <scenedata.cpk> <scene> <block>");
             Console.WriteLine("  play <script.cpk> <scenedata.cpk> [maxFramesPerStep] [--walk]");
+            Console.WriteLine("  serve <script.cpk> <scenedata.cpk> --directory <mailbox>  independent automation server");
             Console.WriteLine("  rwbs <cpk> <entryPath> [depth]");
             Console.WriteLine("  dff <cpk> <entryPath>");
             Console.WriteLine("  bsp <world.cpk> <entryPath> [--textures]");
@@ -1295,14 +1298,21 @@ namespace Pal4.Cli
             int p = 0;
             uint count = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(p, 4)); p += 4;
             Console.WriteLine($"# {args[2]}/{args[3]} paths={count} bytes={data.Length}");
-            for (int i = 0; i < count && p + 4 <= data.Length; i++)
+            if (count > 10000) throw new InvalidDataException("Too many PWY paths.");
+            for (int i = 0; i < count; i++)
             {
+                if (p + 4 > data.Length) throw new InvalidDataException("Truncated PWY name length.");
                 int len = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(p, 4)); p += 4;
-                string name = System.Text.Encoding.GetEncoding(936).GetString(data, p, Math.Max(0, len - 1)); p += len;
+                if (len <= 0 || len > 512 || p + len + 13 > data.Length) throw new InvalidDataException("Invalid PWY record.");
+                string name = System.Text.Encoding.GetEncoding(936).GetString(data, p, len).TrimEnd('\0'); p += len;
                 uint flag = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(p, 4)); p += 4;
-                uint u1 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(p, 4)); p += 4;
-                uint u2 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(p, 4)); p += 4;
+                float u1 = System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(p, 4)); p += 4;
+                // This field is ONE byte. Treating it as u32 misaligned all
+                // counts/coordinates. Semantic names remain unknown; the
+                // record layout consumes all 123 local PWY files exactly.
+                byte u2 = data[p++];
                 uint points = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(p, 4)); p += 4;
+                if (points > (data.Length - p) / 12) throw new InvalidDataException("Truncated PWY points.");
                 Console.WriteLine($"{name}	flag={flag} u1={u1} u2={u2} points={points}");
                 for (int k = 0; k < points && p + 12 <= data.Length; k++)
                 {
@@ -1314,6 +1324,7 @@ namespace Pal4.Cli
                 }
             }
 
+            if (p != data.Length) throw new InvalidDataException("Trailing PWY data.");
             return 0;
         }
 

@@ -20,10 +20,13 @@ public partial class AGameHostDriver : AActor
     private URuntimeJsonWidget? _launcher;
     private string? _error;
     private bool _awaitingStoragePermission;
+    private FileCommandServer? _fileCommands;
+    private long _automationLastPoll;
 
     public override void BeginPlay()
     {
         base.BeginPlay();
+        StartAutomation();
         try
         {
             // Re-read the ini for every PIE session so manual edits take effect.
@@ -168,6 +171,12 @@ public partial class AGameHostDriver : AActor
     public override void Tick(float deltaTime)
     {
         base.Tick(deltaTime);
+        // Diagnostic commands execute here on the game thread, including Android.
+        if (_fileCommands != null && System.Diagnostics.Stopwatch.GetElapsedTime(_automationLastPoll).TotalMilliseconds >= 100)
+        {
+            _automationLastPoll = System.Diagnostics.Stopwatch.GetTimestamp();
+            _fileCommands.Poll(ExecuteAutomationRequest);
+        }
         if (_session?.ReturnToLauncherRequested == true)
         {
             StopSession();
@@ -320,6 +329,9 @@ public partial class AGameHostDriver : AActor
 
     public override void EndPlay(EEndPlayReason endPlayReason)
     {
+        try { _fileCommands?.Dispose(); }
+        catch (Exception error) { UnrealSharp.Log.UnrealLogger.LogWarning("GameHost", error.Message); }
+        _fileCommands = null;
         StopSession();
         if (_launcher != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_launcher);
         _launcher = null;
