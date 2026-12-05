@@ -120,7 +120,20 @@ internal sealed class Pal4EffectView : IDisposable
         public readonly List<DrawBatch> Batches = new();
         public readonly Dictionary<UMaterialInterface, DrawBatch> AdditiveBatches = new();
         public int GpuBillboards;
+        // Per-instance update LOD: skipped frames accumulate their delta so
+        // particle/trail motion stays time-correct when the next update runs.
+        public float PendingDelta;
+        public int UpdateTick;
+        public float LastUpdateYaw;
     }
+
+    private const float EffectNearDistance = 700f;
+    private const float EffectNearDistanceSquared = EffectNearDistance * EffectNearDistance;
+    private const float EffectMidDistance = 1400f;
+    private const float EffectMidDistanceSquared = EffectMidDistance * EffectMidDistance;
+    private const int EffectMidInterval = 2;
+    private const int EffectFarInterval = 4;
+    private const float EffectForcedYawDelta = 2f;
 
     private readonly AActor _owner;
     private readonly FVector _ownerLocation;
@@ -371,10 +384,31 @@ internal sealed class Pal4EffectView : IDisposable
             RefreshAmbient(game);
         }
 
+        Vector3 player = game.PlayerPosition;
         for (int i = _instances.Count - 1; i >= 0; i--)
         {
             Instance instance = _instances[i];
-            instance.Age += deltaTime;
+            float dx = instance.Origin.X - player.X;
+            float dz = instance.Origin.Z - player.Z;
+            float distanceSquared = dx * dx + dz * dz;
+            int interval = distanceSquared <= EffectNearDistanceSquared ? 1
+                : distanceSquared <= EffectMidDistanceSquared ? EffectMidInterval
+                : EffectFarInterval;
+            instance.UpdateTick++;
+            float yawDelta = MathF.Abs(MathF.IEEERemainder(_cameraYaw - instance.LastUpdateYaw, 360f));
+            if (interval > 1 && instance.UpdateTick % interval != 0 &&
+                yawDelta <= EffectForcedYawDelta)
+            {
+                // Keep the accumulated delta so particles/trails do not slow
+                // down when the next update runs.
+                instance.PendingDelta += deltaTime;
+                continue;
+            }
+
+            float step = deltaTime + instance.PendingDelta;
+            instance.PendingDelta = 0f;
+            instance.LastUpdateYaw = _cameraYaw;
+            instance.Age += step;
             if (!instance.Loop && instance.Age >= instance.Duration)
             {
                 DestroyInstance(instance);
@@ -383,7 +417,7 @@ internal sealed class Pal4EffectView : IDisposable
             }
 
             UpdateAttachment(instance, game);
-            UpdateInstance(instance, deltaTime, profile);
+            UpdateInstance(instance, step, profile);
         }
         if (_clockPaused || _clockHitch) SetShaderClocks(paused:false);
     }

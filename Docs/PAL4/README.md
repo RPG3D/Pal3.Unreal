@@ -291,6 +291,31 @@ OpenPAL4 的 `flash_out_black`/`act_drop` 一致。
 - `tools/Pal4Tests` 增加 6 项插值/颜色/零时长断言；脚本转场（如柳府 `func1065` 的
   `giFlashOutBlack(0.1,1,1)`）现在会真正黑屏再进入，而不是瞬间切图。
 
+### 特效更新 LOD（2026-12-06）
+
+柳府迷宫（M04/1）真机 profile：45 个 ambient effect 实例、428 个对象、`AmbientRange=2600`，
+原来每个实例每帧都重建并 `UpdateMeshSection`。`Pal4EffectView.Tick` 现在按玩家水平距离做更新
+LOD：**≤700 每帧、700–1400 隔 1 帧（30Hz）、>1400 每 3 帧（15Hz）**；相机 yaw 变化超过 2°
+时强制刷新，跳过的帧累计 `PendingDelta`，下一次更新用累计时间推进粒子和 trail，避免慢放。
+
+同一场景静止采样（776 tick）对比：
+
+| 项目 | LOD 前 | LOD 后 |
+|---|---:|---:|
+| total | 9.95 ms | **6.44 ms** |
+| effects | 8.06 ms | **4.47 ms** |
+| fx.submit | 5.08 ms | **2.76 ms** |
+| fx.build | 2.85 ms | **1.61 ms** |
+| 更新次数/tick | 45 | **20.5** |
+
+诊断 overlay 从约 14 ms（Game）降到 **10.04 ms**（Frame 16.75 / Draw 8.94 / RHI 2.19 / GPU 12.69，
+60 FPS vsync 下 GPU 已接近上限）。逐帧 effect 构建**不读 CPK/磁盘**：定义、clump、贴图、材质都缓存，
+`fx.submit` 是 stock procedural mesh 的整段 RHI 缓冲重写（位置/颜色/切线/UV 都重写，即使只变一部分）。
+下一步若继续降 CPU：按 (texture, blend) 做跨实例合批（减少 20 次/tick 的 section 更新），或对
+`AmbientRange` 内远/背向实例做视锥剔除；把 EFT 几何构建搬到 native 收益有限（build 只有 1.6ms，
+瓶颈在 submit/引擎缓冲更新）。GPU 固定 billboard 目前覆盖 52/294 个 billboard，M04 火把/传送门的
+strip/particle/clump 混合效果仍走 CPU。
+
 ### 性能研究暂停
 
 2026-12-05 按用户要求暂停扩展优化，优先整理本地成果准备提交。已验证的固定 billboard GPU 模式保留，`effects-gpu on|off|stats` 可运行时对照，引擎优化开关保持默认；CPU 粒子、门圈、天气和 CPU 蒙皮继续沿用当前实现。研究起点、收益边界和原始证据见[材质化归档](PAL4_EFFECT_MATERIAL_ANIMATION_2026-12-05.md)与[Android RHI 记录](PAL4_ANDROID_RHI_2026-12-05.md)。
