@@ -164,6 +164,27 @@ namespace Pal4.Core.Game
         public IReadOnlyList<BspDrawSection>? ReadWaterSections() =>
             WaterOverlayPath is { } path ? ReadDffSections(path) : null;
 
+        /// <summary>
+        /// The separate still-water surface shipped by some blocks
+        /// (<c>&lt;block&gt;_shui.dff</c>, e.g. Q08's lake and Q06Q's lotus
+        /// pond). It is not listed in the water UVA dictionary; its w0001
+        /// texture carries graded alpha.
+        /// </summary>
+        public string? WaterSurfacePath
+        {
+            get
+            {
+                string candidate = Path[..^4] + "_shui.dff";
+                return _archive.FindByPath(candidate) is { IsFile: true, IsDeleted: false }
+                    ? candidate
+                    : null;
+            }
+        }
+
+        /// <summary>Still-water (lake/pond) sections beside the animated water DFF.</summary>
+        public IReadOnlyList<BspDrawSection>? ReadWaterSurfaceSections() =>
+            WaterSurfacePath is { } path ? ReadDffSections(path) : null;
+
         /// <summary>Optional UV animation dictionary beside the water DFF.</summary>
         public byte[]? ReadWaterUva() => ReadEntryBytes(Path[..^4] + "_water.uva");
 

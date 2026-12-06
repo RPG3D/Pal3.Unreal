@@ -13,6 +13,10 @@ internal static class Pal4SurfaceMaterial
     private static readonly FName LightmapIntensity = new("LightmapIntensity");
     private static readonly FName LightmapTint = new("LightmapTint");
 
+    /// <summary>Swaps the diffuse texture of a dynamic instance (PAL3-style water flipbook).</summary>
+    internal static void SetDiffuse(UMaterialInstanceDynamic material, UTexture2D texture) =>
+        material.SetTextureParameterValue(Diffuse, texture);
+
     public static UMaterialInstanceDynamic Create(bool masked, UTexture2D? diffuse, UTexture2D? lightmap = null,
         BspLightmapSettings lighting = default, bool translucent = false)
     {

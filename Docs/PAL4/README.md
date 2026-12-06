@@ -221,6 +221,21 @@ Android 设备已得到第一批真实事件，随后增加 `PAL4.Effects.Build/
 4. **效果挂点**：`giEffectAttachToPlayer`/`giEffectDetachFromPlayer` 已按原版语义（第三个参数是**左手标志**，不是 attach 开关）挂到 `attach:player:<slot>:L/R`；`giEffectAttachToCurrentPlayer`、`giEffectAttachToNpc/DetachFromNpc` 同理。当前手部位置由角色根节点 + 近似偏移推导，NPC 手部参考 `hook_ef_rhand/lhand` 也尚未取真实骨骼矩阵，待 `Pal4EffectView` 能拿到角色骨骼后再精确化。
 5. **DFF user-data 解析健壮性**：`ReadUserDataArrays` 现在对所有 DFF（角色/GOB/武器）严格解析，遇到未知格式、截断或尾随字节会抛错。这些是可选元数据，后续接入新数据源时应改为宽容解析（返回已成功解析的部分），避免一个无关插件导致整个模型加载失败。
 
+### 水体渲染（2026-12-06）
+
+PAL4 一个区块可能同时带两套水体：`<block>_water.dff` 是流动的溪流/瀑布（配套 `<block>_water.uva`），`<block>_shui.dff` 是静水湖面/荷花池。之前只渲染 `_water.dff`，所以清风涧（Q08）的湖、琼华前山（Q06Q/Q06QY）的荷花池整体缺失，只剩溪流细条。现在两者都按 DFF 材质渲染；`_shui` 通常不参与 UVA，使用 `w0001` 自带的 0.43 alpha。
+
+材质与动画对齐 OpenPAL3 的 PAL4 实现（`yaobow/shared/src/openpal4/uv_anim.rs` / `asset_loader.rs`）：
+
+- 直接使用 DDS 原始 RGB/alpha，不再统一乘冷色调和 0.75 不透明度；pb01/pb02/w0001 的 alpha 是作者调好的（0.19/0.69/0.43）。
+- 只有 `.uva` 里精确匹配材质 user-data 名的表面才做 `uv * scale + offset` 两关键帧动画。
+- 没有 UVA 的 `w0001` 静水改用 **PAL3 的 flipbook 方案兜底**：`Pal3.Unity` 的 `PolyModelRenderer` 以 20 fps 循环 30 帧 `w0001..w0030`（`w0001` 为首帧）；PAL4 的 `_shui.dff` 也带同一套 `w0001..w0030` 序列（Q08/Q06Q/m16 均确认 30 帧齐全，Q08 抽帧确认像素不同），所以 `Pal4WorldView` 每帧切材质 Diffuse 纹理，湖面/荷花池会动。
+- **性能**：30 帧纹理只在区块加载阶段解码并上传一次（30 × 128×128 DXT5 ≈ 0.5 MB），运行期 `TickFlipbooks` 只做 `UMaterialInstanceDynamic.SetTextureParameterValue`，**不重传纹理像素**；同纹理的水面共享一个 MID，20 Hz 参数更新每区块只发生一次。若以后要做到完全 GPU 侧动画，可把 30 帧烘成图集/Texture2DArray，在材质里用 Time 算 UV/切片，CPU 零更新。
+- 删除自加的 UV 匀速滚动和顶点法线波动：滚动会把 UV 推出纹理范围、把水面压成一条边色，波动会让水面穿出河岸。
+- `Q08_shui.dff`、`Q06Q_shui.dff`、`Q06QY_shui.dff`、`m16/1_shui.dff` 都会自动发现；`tools/Pal4Tests` 有 `_shui` 检测和 UVA 材质名匹配回归。
+
+仍待完善：水面没有反射/折射和泡沫贴图混合，瀑布仍是作者的单层贴图；`w0001` 静水已有 30 帧 flipbook，但非 w0001 且无 UVA 的水面仍是静止的。若后续要做更真实的水面，应在材质层加 UV 扰动/法线而不是再改几何。
+
 ### 主菜单 XML 驱动的收尾
 
 原版 `MainWindow.xml` 继续作为元素、矩形、贴图和按钮三态的唯一来源；C# 只保留锚点 patch 和项目逻辑。以下是把 patch 从“抄几何”变成“写约束”的收尾项：
