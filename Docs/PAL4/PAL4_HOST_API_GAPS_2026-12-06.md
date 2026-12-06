@@ -4,17 +4,17 @@
 
 ## 现状
 
-- 游戏侧注册 `gi*`：**264**；有 handler：**99**；无 handler：**165**；显式 NoOp：**5**。
+- 游戏侧注册 `gi*`：**264**；有 handler：**101**；无 handler：**163**；显式 NoOp：**5**。
 - 运行时 `stub-stats`（旧包）：`hosts=318 implemented=109 missing=209`；新增 NPC、世界地图与结局回标题实现后实现数应 +5。
 - Q08 现场实际触发的空桩：`giGOBReset` ×41、`giCloseWeather` ×2、`giSetMinimapLevel` ×1、`giShowTutorial` ×1。
-- **2026-12-06 已补**：`giWorldMapSetState`（`worldMap.init` 解锁表）、`giShowWorldMap`（原版大地图 UI + 选择后执行 `worldMap.<目的地>`；非迷宫场景可按 M / 触屏「御剑」主动打开）、`giGotoLogo`（M19 结局片尾后回原版主菜单并重置 BGM）。
+- **2026-12-06 已补**：`giEffectAttachToPlayer` / `giEffectDetachFromPlayer`（第三个参数按原版是左手标志；`attach:player:<slot>:L/R`，M14 的 H_TL03.2 等手部效果），并修正 `giEffectAttachToCurrentPlayer`/`giEffectAttachToNpc` 的同参数语义、`giWorldMapSetState`（`worldMap.init` 解锁表）、`giShowWorldMap`（原版大地图 UI + 选择后执行 `worldMap.<目的地>`；非迷宫场景可按 M / 触屏「御剑」主动打开）、`giGotoLogo`（M19 结局片尾后回原版主菜单并重置 BGM）。
 - 完整注册顺序以 `Script/Pal4.Core/AngelScript/AsHostTable.Generated.cs` 为准；handler 是否缺失可由 `Pal4GameSession` 的字典键静态比对，运行时可随时用 `stub-stats` 复核。
 
 ## 优先实施建议
 
 1. **过场/相机**：`giArenaReady` / `giArenaReadyRestore` / `giArenaHint`（NoOp）、`giArenaComeFromHere`、`giCameraCtrl*`、`giCameraSetCollide`、`giCameraSetDistOptEnable`。
 2. **NPC 行为**：`giNpcCreate` / `giNpcDelete`、`giNpcPauseBeh` / `giNpcResumeBeh`、`giNpcSetEmotion` / `giNpcResetEmotion`、`giNpcFaceTo*`、`giNpcAttachEffect` / `giNpcDetachEffect`、`giNPCFlyTo`。
-3. **GOB/特效**：`giGOBReset`、`giGOBScale`、`giGOBMovment`、`giGOBAttachToPlayer` / `giGOBDetachFromPlayer`、`giGOBSetPosition`、`giCGEffPlay` / `giCGEffStop`、`giMSTBlendIn` / `giMSTBlendOut`、`giEffectAttachToPlayer` / `giEffectDetachFromPlayer`。
+3. **GOB/特效**：`giGOBReset`、`giGOBScale`、`giGOBMovment`、`giGOBAttachToPlayer` / `giGOBDetachFromPlayer`、`giGOBSetPosition`、`giCGEffPlay` / `giCGEffStop`、`giMSTBlendIn` / `giMSTBlendOut`。
 4. **玩家/队伍/经济**：`giPlayerSetLeader`、`giPlayerInTeam` / `giPlayerOutTeam`、`giPlayerSetAttr`、`giSetPlayerLevel`、装备/技能/换装、`giAddMoney` / `giGetMoney` / `giPayMoney`。
 5. **UI/地图**：`giShowSignpost`、`giShowHint`、`giShowQuestDialog`、`giShowTutorial`、`giSetMinimapLevel` / `giSetMinimapExpmode`、`giStartUiTimer` 系列。
 6. **战斗**：`giStartCombat`、`giAddCombatMonster`、`giConfigCombat*`（整套战斗未接）。
@@ -25,7 +25,7 @@
 
 `giArenaReady`, `giArenaReadyRestore`, `giArenaHint`, `giIMMBegin`, `giIMMEnd`
 
-## 完整缺口清单（165）
+## 完整缺口清单（163）
 
 ### Other（63）
 
@@ -78,10 +78,6 @@
 ### GOB（10）
 
 `giGOBAttachToPlayer`, `giGOBAttachToCurrentPlayer`, `giGOBDetachFromPlayer`, `giGOBDetachFromCurrentPlayer`, `giGOBAttachToNpc`, `giGOBDetachFromNPC`, `giGOBSetPosition`, `giGOBReset`, `giGOBMovment`, `giGOBScale`
-
-### Effect（2）
-
-`giEffectAttachToPlayer`, `giEffectDetachFromPlayer`
 
 ### Pet（1）
 

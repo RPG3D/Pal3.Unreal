@@ -1751,6 +1751,37 @@ namespace Pal4.Core.Game
         public bool TryGetPlayerPose(int id, out Pal4CharacterPose pose) =>
             GetPose(id is 0 or -1 ? _leader : _otherPlayers.GetValueOrDefault(id), out pose);
 
+        /// <summary>
+        /// Diagnostics: lines the non-leader party up beside the leader so a
+        /// scene does not need to reach the authored cutscene to inspect their
+        /// models (weapons, garb, animations). Not part of the script ABI.
+        /// </summary>
+        public void DebugShowParty()
+        {
+            int index = 0;
+            foreach (Pal4PartyMember member in Pal4PartyMembers.All)
+            {
+                if (member.Slot == 0) continue;
+                PlayerState state = GetPlayer(member.Slot);
+                float side = (index % 2 == 0 ? 1f : -1f) * (55f * (index / 2 + 1));
+                float radians = _leader.Angle * (MathF.PI / 180f);
+                float cos = MathF.Cos(radians);
+                float sin = MathF.Sin(radians);
+                const float forward = 25f;
+                state.Position = _leader.Position + new Vector3(side * cos + forward * sin, 0f,
+                    -side * sin + forward * cos);
+                state.Angle = _leader.Angle;
+                state.Visible = true;
+                state.HideRemaining = null;
+                state.Move = null;
+                state.Jump = null;
+                state.Action = null;
+                index++;
+            }
+
+            Log?.Invoke("[game] debug party shown");
+        }
+
         private static bool GetPose(PlayerState? state, out Pal4CharacterPose pose)
         {
             pose = state == null ? default : new Pal4CharacterPose(
@@ -1843,6 +1874,8 @@ namespace Pal4.Core.Game
                     ["giEffectPlayWithNPC"] = EffectPlayWithNpc,
                     ["giEffectPlayWithOBJ"] = EffectPlayWithObj,
                     ["giEffectStopWithOBJ"] = EffectStopWithObj,
+                    ["giEffectAttachToPlayer"] = EffectAttachToPlayer,
+                    ["giEffectDetachFromPlayer"] = EffectDetachFromPlayer,
                     ["giEffectAttachToCurrentPlayer"] = EffectAttachToCurrentPlayer,
                     ["giEffectDetachFromCurrentPlayer"] = EffectDetachFromCurrentPlayer,
                     ["giEffectAttachToNpc"] = EffectAttachToNpc,
@@ -2012,25 +2045,58 @@ namespace Pal4.Core.Game
             return AsHostResult.Completed;
         }
 
-        private AsHostResult EffectAttachToCurrentPlayer(AsVm vm, string name)
+        private AsHostResult EffectAttachToPlayer(AsVm vm, string name)
         {
+            int player = vm.PopI32();
             string effect = ResolveString(vm, vm.PopU32());
-            bool attach = vm.PopBool();
-            if (attach)
+            // The original bool is the hand selector: true = left, false =
+            // right (ScriptPlayerGobAttachment::AttachEffect). Detaching is a
+            // separate call.
+            bool left = vm.PopBool();
+            string anchor = $"attach:player:{player}:{(left ? "L" : "R")}";
+            if (TryGetPlayerPose(player, out Pal4CharacterPose pose))
             {
-                RaiseEffect(effect, _leader.Position, _leader.Angle, -1, "attach:player");
+                RaiseEffect(effect, pose.Position, pose.Angle, -1, anchor);
             }
             else
             {
-                EffectStopRequested?.Invoke("attach:player");
+                // Slot data is only created when a script positions the
+                // character; until then the effect still belongs to the
+                // leader's current location rather than the map origin.
+                RaiseEffect(effect, _leader.Position, _leader.Angle, -1, anchor);
             }
 
+            Log?.Invoke($"[effect] attach '{effect}' to player {player} {(left ? "left" : "right")} hand");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult EffectDetachFromPlayer(AsVm vm, string name)
+        {
+            int player = vm.PopI32();
+            StopPlayerHandEffects(player);
+            Log?.Invoke($"[effect] detach player {player}");
+            return AsHostResult.Completed;
+        }
+
+        private void StopPlayerHandEffects(int player)
+        {
+            // The original DetachEffect clears both hand slots at once.
+            EffectStopRequested?.Invoke($"attach:player:{player}:L");
+            EffectStopRequested?.Invoke($"attach:player:{player}:R");
+        }
+
+        private AsHostResult EffectAttachToCurrentPlayer(AsVm vm, string name)
+        {
+            string effect = ResolveString(vm, vm.PopU32());
+            bool left = vm.PopBool();
+            RaiseEffect(effect, _leader.Position, _leader.Angle, -1,
+                $"attach:player:0:{(left ? "L" : "R")}");
             return AsHostResult.Completed;
         }
 
         private AsHostResult EffectDetachFromCurrentPlayer(AsVm vm, string name)
         {
-            EffectStopRequested?.Invoke("attach:player");
+            StopPlayerHandEffects(0);
             return AsHostResult.Completed;
         }
 
@@ -2038,14 +2104,13 @@ namespace Pal4.Core.Game
         {
             string npc = ResolveString(vm, vm.PopU32());
             string effect = ResolveString(vm, vm.PopU32());
-            bool attach = vm.PopBool();
-            if (attach && _npcs.TryGetValue(npc, out PlayerState? state))
+            // Declared as int in the host table; the original reads only the
+            // low byte as the left-hand flag.
+            bool left = vm.PopI32() != 0;
+            if (_npcs.TryGetValue(npc, out PlayerState? state))
             {
-                RaiseEffect(effect, state.Position, state.Angle, -1, $"attach:npc:{npc}");
-            }
-            else
-            {
-                EffectStopRequested?.Invoke($"attach:npc:{npc}");
+                RaiseEffect(effect, state.Position, state.Angle, -1,
+                    $"attach:npc:{npc}:{(left ? "L" : "R")}");
             }
 
             return AsHostResult.Completed;
@@ -2054,7 +2119,8 @@ namespace Pal4.Core.Game
         private AsHostResult EffectDetachFromNpc(AsVm vm, string name)
         {
             string npc = ResolveString(vm, vm.PopU32());
-            EffectStopRequested?.Invoke($"attach:npc:{npc}");
+            EffectStopRequested?.Invoke($"attach:npc:{npc}:L");
+            EffectStopRequested?.Invoke($"attach:npc:{npc}:R");
             return AsHostResult.Completed;
         }
 

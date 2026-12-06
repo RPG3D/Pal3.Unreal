@@ -793,6 +793,9 @@ public partial class APal4Driver : AActor
                 return int.TryParse(argument, out int item) ? game.GetItemCount(item).ToString() : "bad-item";
             case "party-state":
                 return System.Text.Json.JsonSerializer.Serialize(_sceneEntities?.PartySnapshot(game));
+            case "party-show":
+                game.DebugShowParty();
+                return "ok";
             case "menu-action":
                 return HandleGameMenuAction(game, argument);
             case "skip-movie":

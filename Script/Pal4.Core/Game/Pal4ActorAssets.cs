@@ -71,21 +71,26 @@ public sealed class Pal4ActorModel
     private readonly int[] _trackFrames;
     private readonly int[] _indexToFrame;
     private readonly Matrix4x4[] _inverseBind;
-    private readonly ActorVertex[][] _vertices;
+    private readonly List<ActorVertex[]> _vertices;
+    private readonly List<Pal4ActorSection> _sections;
+    private readonly List<WeldedMesh> _welded = new();
+    private readonly IReadOnlyList<(string Name, int Frame)> _hooks;
     private readonly Matrix4x4[] _local;
     private readonly Matrix4x4[] _world;
     private readonly Matrix4x4[] _skin;
     private readonly int[] _frameOrder;
 
     private Pal4ActorModel(DffFrame[] frames, int[] trackFrames, int[] indexToFrame, Matrix4x4[] inverseBind,
-        Pal4ActorSection[] sections, ActorVertex[][] vertices)
+        Pal4ActorSection[] sections, ActorVertex[][] vertices,
+        IReadOnlyList<(string Name, int Frame)> hooks)
     {
         _frames = frames;
         _trackFrames = trackFrames;
         _indexToFrame = indexToFrame;
         _inverseBind = inverseBind;
-        _vertices = vertices;
-        Sections = sections;
+        _vertices = new List<ActorVertex[]>(vertices);
+        _sections = new List<Pal4ActorSection>(sections);
+        _hooks = hooks;
         _local = new Matrix4x4[frames.Length];
         _world = new Matrix4x4[frames.Length];
         _skin = new Matrix4x4[inverseBind.Length];
@@ -94,7 +99,59 @@ public sealed class Pal4ActorModel
     }
 
     public int BoneCount => _trackFrames.Length;
-    public IReadOnlyList<Pal4ActorSection> Sections { get; }
+    public IReadOnlyList<Pal4ActorSection> Sections => _sections;
+
+    /// <summary>
+    /// Finds an attachment hook by geometry user data ("hook_RHWeapon",
+    /// "hook_LHWeapon", ...). Shipped names carry a "Shape" suffix, so this is
+    /// a prefix match.
+    /// </summary>
+    public bool TryGetHookFrame(string name, out int frame)
+    {
+        foreach ((string hook, int value) in _hooks)
+        {
+            if (hook.StartsWith(name, StringComparison.OrdinalIgnoreCase))
+            {
+                frame = value;
+                return true;
+            }
+        }
+
+        frame = -1;
+        return false;
+    }
+
+    /// <summary>Current posed matrix of any frame, in actor/model space.</summary>
+    public Matrix4x4 GetFrameWorld(int frame)
+    {
+        if (frame < 0 || frame >= _world.Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(frame));
+        }
+
+        return _world[frame];
+    }
+
+    /// <summary>
+    /// Adds a rigid section that follows one frame (the hand hook). Positions
+    /// and normals are in that frame's local space and are re-transformed by
+    /// <see cref="Sample"/>; the source mesh is not skinned.
+    /// </summary>
+    public void AddWeldedSection(Pal4ActorSection section, Vector3[] positions, Vector3[] normals, int frame)
+    {
+        if (frame < 0 || frame >= _frames.Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(frame));
+        }
+
+        if (positions.Length != section.Positions.Length || normals.Length != section.Positions.Length)
+        {
+            throw new ArgumentException("Welded section sources must match the section vertex count.");
+        }
+
+        _welded.Add(new WeldedMesh(section, positions, normals, frame));
+        _sections.Add(section);
+    }
 
     private static int[] BuildFrameOrder(DffFrame[] frames)
     {
@@ -157,10 +214,10 @@ public sealed class Pal4ActorModel
             _skin[i] = _inverseBind[i] * _world[_indexToFrame[i]];
         }
 
-        for (int section = 0; section < Sections.Count; section++)
+        for (int section = 0; section < _vertices.Count; section++)
         {
-            Vector3[] positions = Sections[section].Positions;
-            Vector3[] normals = Sections[section].Normals;
+            Vector3[] positions = _sections[section].Positions;
+            Vector3[] normals = _sections[section].Normals;
             ActorVertex[] source = _vertices[section];
             for (int v = 0; v < source.Length; v++)
             {
@@ -189,6 +246,19 @@ public sealed class Pal4ActorModel
 
                 positions[v] = position;
                 normals[v] = normal.LengthSquared() > 1e-8f ? Vector3.Normalize(normal) : vertex.Normal;
+            }
+        }
+
+        foreach (WeldedMesh mesh in _welded)
+        {
+            Matrix4x4 matrix = _world[mesh.Frame];
+            Vector3[] positions = mesh.Section.Positions;
+            Vector3[] normals = mesh.Section.Normals;
+            for (int v = 0; v < positions.Length; v++)
+            {
+                positions[v] = Vector3.Transform(mesh.Positions[v], matrix);
+                Vector3 normal = Vector3.TransformNormal(mesh.Normals[v], matrix);
+                normals[v] = normal.LengthSquared() > 1e-8f ? Vector3.Normalize(normal) : mesh.Normals[v];
             }
         }
     }
@@ -265,9 +335,22 @@ public sealed class Pal4ActorModel
             throw new InvalidDataException("PAL4 actor contains no visible skinned atomics");
         }
 
+        var hooks = new List<(string Name, int Frame)>();
+        foreach (DffAtomic atomic in clump.Atomics)
+        {
+            foreach (DffUserDataArray userData in clump.Geometries[atomic.Geometry].UserData)
+            {
+                if (userData.Format != 3) continue;
+                foreach (string name in userData.Strings)
+                {
+                    if (name.Length > 0) hooks.Add((name, atomic.Frame));
+                }
+            }
+        }
+
         return new Pal4ActorModel(clump.Frames.ToArray(), trackFrames, indexToFrame, inverseBind,
             sections.Values.Select(section => section.Build()).ToArray(),
-            sections.Values.Select(section => section.Vertices.ToArray()).ToArray());
+            sections.Values.Select(section => section.Vertices.ToArray()).ToArray(), hooks);
     }
 
     private static (int[] TrackFrames, int[] IndexToFrame) ReadSkeleton(byte[] data, IReadOnlyList<DffFrame> frames)
@@ -390,6 +473,9 @@ public sealed class Pal4ActorModel
     }
 
     private readonly record struct ActorVertex(Vector3 Position, Vector3 Normal, uint Indices, Vector4 Weights);
+
+    private sealed record WeldedMesh(
+        Pal4ActorSection Section, Vector3[] Positions, Vector3[] Normals, int Frame);
 
     private sealed class SectionBuilder(DffMaterial material)
     {

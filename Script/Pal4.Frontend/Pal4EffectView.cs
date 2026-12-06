@@ -438,18 +438,10 @@ internal sealed class Pal4EffectView : IDisposable
                     if (renderable.Particles is { } particles)
                         foreach (var particle in particles) particle.Position -= movement;
         }
-        else if (instance.Anchor == "attach:player")
+        else if (!TryResolveAttachedAnchor(instance.Anchor, game, out position, out angle))
         {
-            position = game.PlayerPosition;
-            angle = game.PlayerAngle;
+            return;
         }
-        else if (instance.Anchor?.StartsWith("attach:npc:", StringComparison.Ordinal) == true &&
-            game.TryGetNpcPose(instance.Anchor[11..], out Pal4CharacterPose npc))
-        {
-            position = npc.Position;
-            angle = npc.Angle;
-        }
-        else return;
         bool moved = instance.Origin != position;
         Vector3 rotation = new(0, angle, 0);
         if (!moved && instance.Rotation == rotation) return;
@@ -461,6 +453,82 @@ internal sealed class Pal4EffectView : IDisposable
             instance.Mesh?.SetWorldLocation(instance.OriginWorld, false, out _, true);
             if (instance.GpuBillboards > 0) SetShaderOrigin(instance);
         }
+    }
+
+    /// <summary>
+    /// Resolves attach anchors. <c>attach:player:&lt;id&gt;[:L|R]</c> and
+    /// <c>attach:npc:&lt;name&gt;[:L|R]</c> follow the character; the optional
+    /// hand suffix approximates the hand bone from the character root because
+    /// this view does not own the character meshes. A later step can replace
+    /// the offset with the actual hook frame matrix.
+    /// </summary>
+    private static bool TryResolveAttachedAnchor(string? anchor, Pal4GameSession game,
+        out Vector3 position, out float angle)
+    {
+        position = default;
+        angle = 0;
+        if (string.IsNullOrEmpty(anchor)) return false;
+        if (anchor == "attach:player")
+        {
+            position = game.PlayerPosition;
+            angle = game.PlayerAngle;
+            return true;
+        }
+
+        if (anchor.StartsWith("attach:player:", StringComparison.OrdinalIgnoreCase))
+        {
+            string rest = anchor[14..];
+            bool? left = ReadHandSuffix(ref rest);
+            if (!int.TryParse(rest, out int player)) player = 0;
+            if (!game.TryGetPlayerPose(player, out Pal4CharacterPose pose)) return false;
+            position = left.HasValue ? HandPosition(pose.Position, pose.Angle, left.Value) : pose.Position;
+            angle = pose.Angle;
+            return true;
+        }
+
+        if (anchor.StartsWith("attach:npc:", StringComparison.OrdinalIgnoreCase))
+        {
+            string rest = anchor[11..];
+            bool? left = ReadHandSuffix(ref rest);
+            if (!game.TryGetNpcPose(rest, out Pal4CharacterPose pose)) return false;
+            position = left.HasValue ? HandPosition(pose.Position, pose.Angle, left.Value) : pose.Position;
+            angle = pose.Angle;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool? ReadHandSuffix(ref string value)
+    {
+        if (value.EndsWith(":L", StringComparison.OrdinalIgnoreCase))
+        {
+            value = value[..^2];
+            return true;
+        }
+
+        if (value.EndsWith(":R", StringComparison.OrdinalIgnoreCase))
+        {
+            value = value[..^2];
+            return false;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Approximate PAL4 hand position from the character root. Actor model +X
+    /// is the left hand and -X the right hand (verified against the RH/LH hook
+    /// frames of 101/105); yaw uses the session's atan2(x,z) convention.
+    /// </summary>
+    private static Vector3 HandPosition(Vector3 origin, float angleDegrees, bool left)
+    {
+        float radians = angleDegrees * (MathF.PI / 180f);
+        float x = left ? 10f : -10f;
+        const float z = 2f;
+        float cos = MathF.Cos(radians);
+        float sin = MathF.Sin(radians);
+        return origin + new Vector3(x * cos + z * sin, 40f, -x * sin + z * cos);
     }
 
     private void UpdateWeather(Pal4GameSession game)

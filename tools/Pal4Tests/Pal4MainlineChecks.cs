@@ -117,6 +117,34 @@ internal static class Pal4MainlineChecks
         ending.AcknowledgeGotoLogo();
         check(!ending.GotoLogoRequested, "The title request is consumed once");
 
+        var lineup = Start("Q06", "Q06Q", 70500);
+        lineup.DebugShowParty();
+        check(Pal4PartyMembers.All.Where(member => member.Slot != 0).All(member =>
+                lineup.TryGetPlayerPose(member.Slot, out Pal4CharacterPose pose) && pose.Visible),
+            "The party-show diagnostic exposes all non-leader models for inspection");
+
+        // giEffectAttachToPlayer/DetachFromPlayer: the original uses these for
+        // player-bound auras (M14 H_TL03.2 on Mengli). The handler must consume
+        // (int, string&, bool) and keep the effect following that party slot.
+        var aura = Start("Q06", "Q06Q", 70500);
+        Pal4EffectPlay? attachedAura = null;
+        var stoppedAnchors = new HashSet<string>();
+        aura.EffectPlayRequested += request => attachedAura = request;
+        aura.EffectStopRequested += anchor => stoppedAnchors.Add(anchor);
+        var attachEffect = aura.Vm.Context.Functions.Single(entry => entry.Name == "giEffectAttachToPlayer");
+        aura.Vm.PushU32(1);
+        aura.Vm.PushU32((uint)aura.Vm.PushObject("H_TL03.2"));
+        aura.Vm.PushU32(0);
+        attachEffect.Invoke(aura.Vm);
+        check(attachedAura is { Name: "H_TL03.2", Anchor: "attach:player:0:L", Loop: true },
+            "giEffectAttachToPlayer binds the authored aura to the requested party slot");
+        var detachEffect = aura.Vm.Context.Functions.Single(entry => entry.Name == "giEffectDetachFromPlayer");
+        aura.Vm.PushU32(0);
+        detachEffect.Invoke(aura.Vm);
+        check(stoppedAnchors.Contains("attach:player:0:L") &&
+            stoppedAnchors.Contains("attach:player:0:R"),
+            "giEffectDetachFromPlayer stops both hand slots");
+
         check(Pal4WorldMapLayout.TitleForDestination("Q02") == "太平村",
             "The world map names Q02 as 太平村");
         check(Pal4WorldMapLayout.TitleForButton("taipingcun") == "太平村",

@@ -198,7 +198,7 @@ internal static class Pal4RegressionChecks
         uint npc = (uint)npcGame.Vm.PushObject("MN001");
         uint fx = (uint)npcGame.Vm.PushObject("H_TL01_1");
         Call(npcGame, "giEffectAttachToNpc", npc, fx, 1);
-        check(emitted is { Name: "H_TL01_1", Anchor: "attach:npc:MN001" },
+        check(emitted is { Name: "H_TL01_1", Anchor: "attach:npc:MN001:L" },
             "EffectAttachToNpc consumes NPC name before effect name");
 
         // Q08's two 琼华 elders start hidden in scenedata and the plot uses

@@ -16,6 +16,8 @@ internal sealed class Pal4PlayerView : IDisposable
     private readonly string _idleAnimation;
     private readonly Dictionary<string, Pal4DiffuseTexture> _textures = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _badClips = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _weaponTextures = new(StringComparer.OrdinalIgnoreCase);
+    private Pal4WeaponAssets? _weapons;
     private readonly List<PoseUpload> _sections = new();
     private UProceduralMeshComponent? _mesh;
     private Pal4PlayerAction? _action;
@@ -36,6 +38,7 @@ internal sealed class Pal4PlayerView : IDisposable
             _mesh = owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
             _mesh.CastShadow = false; // Character diffuse/tint is evaluated by the unlit PAL4 material.
             Pal4ActorModel model = _assets.Model;
+            AttachWeapon(actorCpk, model);
             model.Sample(LoadClip(_idleAnimation), 0);
             for (int i = 0; i < model.Sections.Count; i++)
             {
@@ -134,6 +137,62 @@ internal sealed class Pal4PlayerView : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Held weapons are not part of the actor DFF: the original engine welds an
+    /// equipped palweapon clump to hook_RHWeapon / hook_LHWeapon. Until the
+    /// inventory is ported, use each role's starting weapon so story scenes
+    /// still show them armed.
+    /// </summary>
+    private void AttachWeapon(string actorCpk, Pal4ActorModel model)
+    {
+        IReadOnlyList<Pal4HoldWeapon> slots = Pal4DefaultEquipment.WeaponsFor(_actorId);
+        if (slots.Count == 0) return;
+
+        string? directory = Path.GetDirectoryName(actorCpk);
+        if (string.IsNullOrEmpty(directory)) return;
+        string archive = Path.Combine(directory, "palweapon.cpk");
+        if (!File.Exists(archive))
+        {
+            UnrealSharp.Log.UnrealLogger.LogError("Pal4", $"[pal4] actor {_actorId} weapon archive missing: {archive}");
+            return;
+        }
+
+        try
+        {
+            var assets = new Pal4WeaponAssets(archive, slots[0].Model);
+            _weapons = assets;
+            bool linsha = Pal4DefaultEquipment.IsLinsha(_actorId);
+            var sections = new List<Pal4WeaponSection>();
+            foreach (Pal4HoldWeapon slot in slots)
+            {
+                sections.AddRange(assets.Weapon.Attach(model, slot.Hook, slot.RightHand, linsha));
+            }
+
+            if (sections.Count == 0)
+            {
+                UnrealSharp.Log.UnrealLogger.LogError("Pal4",
+                    $"[pal4] actor {_actorId} has no weapon hook for {slots[0].Model}");
+                return;
+            }
+
+            foreach (Pal4WeaponSection section in sections)
+            {
+                if (section.Texture.Length > 0) _weaponTextures.Add(section.Texture);
+            }
+
+            UnrealSharp.Log.UnrealLogger.Log("Pal4",
+                $"[pal4] actor {_actorId} weapon {slots[0].Model} attached, {sections.Count} sections");
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException)
+        {
+            UnrealSharp.Log.UnrealLogger.LogError("Pal4",
+                $"[pal4] actor {_actorId} weapon {slots[0].Model}: {error.Message}");
+            _weapons?.Dispose();
+            _weapons = null;
+            _weaponTextures.Clear();
+        }
+    }
+
     private Pal4Animation? LoadClip(string name)
     {
         if (_badClips.Contains(name))
@@ -174,8 +233,8 @@ internal sealed class Pal4PlayerView : IDisposable
         string name = section.Material.TextureName;
         if (!_textures.TryGetValue(name, out Pal4DiffuseTexture texture))
         {
-            byte[] pixels = _assets.ReadTexture(name) ??
-                throw new InvalidDataException($"Missing PAL4 actor {_actorId} texture {name}");
+            byte[] pixels = (_weaponTextures.Contains(name) ? _weapons?.ReadTexture(name) : null) ??
+                _assets.ReadTexture(name) ?? throw new InvalidDataException($"Missing PAL4 actor {_actorId} texture {name}");
             texture = Pal4DiffuseTexture.Upload(pixels);
             _textures.Add(name, texture);
         }
@@ -199,6 +258,8 @@ internal sealed class Pal4PlayerView : IDisposable
         _mesh = null;
         _textures.Clear();
         _assets.Dispose();
+        _weapons?.Dispose();
+        _weapons = null;
     }
 
     private sealed class PoseUpload(Pal4ActorSection section)

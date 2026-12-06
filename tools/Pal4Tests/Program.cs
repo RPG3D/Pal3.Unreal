@@ -282,6 +282,7 @@ Pal4GateDirectionChecks.Run(Check);
 Pal4GpuBillboardChecks.Run(Check);
 Pal4SavePointEffectChecks.Run(Check);
 Pal4PartyAndPropChecks.Run(Check);
+Pal4WeaponChecks.Run(Check);
 Pal4MainlineChecks.Run(Check);
 
 Console.WriteLine(failures == 0

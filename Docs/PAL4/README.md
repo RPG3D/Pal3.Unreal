@@ -207,6 +207,20 @@ Android 设备已得到第一批真实事件，随后增加 `PAL4.Effects.Build/
 
 - **M02/1 天空盒黑色区域**。现象：进入 M02/1 后天空出现大片黑块，双面半透明 `M_Pal4Surface_Trans` 未消除。已确认 `yj01`/`yun` 贴图 alpha 全 255，因此不是透明裁切；背面剔除只是最初假设，实机已否定。下一步需要逐 section 打印天空球材质/顶点包围盒，并和 BSP 天空面一起比对，定位是几何缺口、UV 越界还是光照通道。按用户决定本轮不修，只记录。
 
+### 武器挂接（2026-12-06）
+
+原版队伍角色不把武器烘焙在角色 DFF 里：`PALActor.cpk` 的角色只有 `hook_RHWeapon` / `hook_LHWeapon` 几何 user-data 标记，武器来自 `palweapon.cpk`，由装备表 `Equip.EA_MODEL/EA_TEXTURE` 决定。挂接算法（OpenPAL4 反编译 0x443050/0x4432f0）：武器 DFF 的 `hook_hand` 帧对齐角色手部 hook，右手再绕 X +90°、Z 180°，菱纱左手 -90°；挂接后隐藏 `hook_*` 标记几何。NPC（如 485Z/488z 琼华弟子）的武器是烘焙进蒙皮网格的，不经过此路径。
+
+已实现：`Pal4ActorModel` 解析几何 user-data 并提供 `TryGetHookFrame`，`Pal4WeaponAssets` 把 `palweapon.cpk` 武器焊接到手部帧（`AddWeldedSection`，随骨骼每帧变换）。**当前按角色使用初始武器**（天河 WTA/木剑左手、菱纱 WL01 双持、紫英 WT05 右手、梦璃 WM01 左手），因为装备/背包系统尚未移植；`tools/Pal4Tests` 有 101/103/105/106 的 hook 与武器落点回归。
+
+后续待办：
+
+1. **真实装备驱动**：实现 `giAddEquipment`/`giAddPlayerEquip`/`giRemoveEquipment`、装备槽与原始存档装备段读取（OpenPAL4 `equipment_inventory` / `PlayerManagerSlotEquipment`），让武器随装备和读档变化；换装（衣服/头饰）同理。
+2. **架构债**：`Pal4PlayerView` 每个角色实例都各自打开一份 `PALActor.cpk`（现在队伍角色还会再开 `palweapon.cpk`）。角色数量增加后应改为按 CPK 路径共享 `Pal4CpkArchive`/DFF 缓存；NPC 与队伍实例都走同一缓存键（model + clip）。
+3. **武器特效**：`palweapon.cpk` 每把武器带 `*_WTxx.eff`（反光/拖尾），尚未接入；等 `Pal4EffectView` 支持挂在手部帧后一并处理。
+4. **效果挂点**：`giEffectAttachToPlayer`/`giEffectDetachFromPlayer` 已按原版语义（第三个参数是**左手标志**，不是 attach 开关）挂到 `attach:player:<slot>:L/R`；`giEffectAttachToCurrentPlayer`、`giEffectAttachToNpc/DetachFromNpc` 同理。当前手部位置由角色根节点 + 近似偏移推导，NPC 手部参考 `hook_ef_rhand/lhand` 也尚未取真实骨骼矩阵，待 `Pal4EffectView` 能拿到角色骨骼后再精确化。
+5. **DFF user-data 解析健壮性**：`ReadUserDataArrays` 现在对所有 DFF（角色/GOB/武器）严格解析，遇到未知格式、截断或尾随字节会抛错。这些是可选元数据，后续接入新数据源时应改为宽容解析（返回已成功解析的部分），避免一个无关插件导致整个模型加载失败。
+
 ### 主菜单 XML 驱动的收尾
 
 原版 `MainWindow.xml` 继续作为元素、矩形、贴图和按钮三态的唯一来源；C# 只保留锚点 patch 和项目逻辑。以下是把 patch 从“抄几何”变成“写约束”的收尾项：

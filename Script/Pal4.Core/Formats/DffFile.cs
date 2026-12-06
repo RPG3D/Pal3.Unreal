@@ -13,6 +13,14 @@ namespace Pal4.Core.Formats
 
     public sealed record DffAtomic(int Frame, int Geometry, uint Flags, IReadOnlyList<RwbsChunk> Extensions);
 
+    /// <summary>
+    /// One PLUGIN_USERDATA entry (chunk 0x11f). PAL4 stores hook names in
+    /// <see cref="Strings"/> ("hook_RHWeaponShape") and animation keys in
+    /// <see cref="Words"/>; both encodings occur on shipped geometry.
+    /// </summary>
+    public sealed record DffUserDataArray(
+        string Name, uint Format, IReadOnlyList<string> Strings, IReadOnlyList<uint> Words);
+
     public sealed record DffClump(
         IReadOnlyList<DffFrame> Frames, IReadOnlyList<DffGeometry> Geometries, IReadOnlyList<DffAtomic> Atomics,
         IReadOnlyList<int>? BoneFrames = null);
@@ -29,6 +37,9 @@ namespace Pal4.Core.Formats
         public List<Vector2[]> TexCoords { get; } = new();
         public IReadOnlyList<DffMaterial> Materials { get; init; } = Array.Empty<DffMaterial>();
         public IReadOnlyList<RwbsChunk> Extensions { get; init; } = Array.Empty<RwbsChunk>();
+
+        /// <summary>Geometry PLUGIN_USERDATA arrays (hook markers, shadow flags).</summary>
+        public IReadOnlyList<DffUserDataArray> UserData { get; init; } = Array.Empty<DffUserDataArray>();
     }
 
     public sealed record DffMaterial(uint Color, string TextureName, string AlphaTextureName,
@@ -249,13 +260,15 @@ namespace Pal4.Core.Formats
                 throw new InvalidDataException($"Platform-native geometry is unsupported in {chunk}");
             }
 
+            IReadOnlyList<RwbsChunk> extensions = ReadExtensions(data, chunk, materials.EndOffset);
             var geometry = new DffGeometry
             {
                 Flags = flags,
                 TriangleCount = triangleCount,
                 VertexCount = vertexCount,
                 Materials = RwbsMaterials.ReadList(data, materials),
-                Extensions = ReadExtensions(data, chunk, materials.EndOffset),
+                Extensions = extensions,
+                UserData = RwbsMaterials.ReadUserDataArrays(data, extensions),
             };
 
             if ((flags & 8) != 0)
@@ -455,6 +468,90 @@ namespace Pal4.Core.Formats
             }
 
             return string.Empty;
+        }
+
+        /// <summary>
+        /// Decodes the geometry PLUGIN_USERDATA payload. The layout matches the
+        /// material "name" link: count, then per entry a length-prefixed key,
+        /// a format word and a value count (format 3 = strings, 1/2 = words).
+        /// </summary>
+        internal static IReadOnlyList<DffUserDataArray> ReadUserDataArrays(
+            byte[] data, IReadOnlyList<RwbsChunk> extensions)
+        {
+            foreach (RwbsChunk extension in extensions)
+            {
+                if (extension.Type != 0x11F) continue;
+                ReadOnlySpan<byte> payload = data.AsSpan(extension.PayloadOffset, extension.PayloadLength);
+                if (payload.Length < 4)
+                {
+                    throw new InvalidDataException("Truncated DFF user data header.");
+                }
+
+                int position = 0;
+                uint entries = BinaryPrimitives.ReadUInt32LittleEndian(payload);
+                position += 4;
+                var arrays = new List<DffUserDataArray>((int)Math.Min(entries, 1024u));
+                for (uint i = 0; i < entries; i++)
+                {
+                    if (!TryReadString(payload, ref position, out string key) ||
+                        position + 8 > payload.Length)
+                    {
+                        throw new InvalidDataException("Truncated DFF user data entry.");
+                    }
+
+                    uint format = BinaryPrimitives.ReadUInt32LittleEndian(payload[position..]);
+                    position += 4;
+                    uint count = BinaryPrimitives.ReadUInt32LittleEndian(payload[position..]);
+                    position += 4;
+                    if (count > 65536)
+                    {
+                        throw new InvalidDataException("DFF user data value count is out of range.");
+                    }
+
+                    var strings = new List<string>();
+                    var words = new List<uint>();
+                    if (format == 3)
+                    {
+                        for (uint j = 0; j < count; j++)
+                        {
+                            if (!TryReadString(payload, ref position, out string value))
+                            {
+                                throw new InvalidDataException("Truncated DFF user data string.");
+                            }
+
+                            strings.Add(value);
+                        }
+                    }
+                    else if (format is 1 or 2)
+                    {
+                        if (position + (long)count * 4 > payload.Length)
+                        {
+                            throw new InvalidDataException("Truncated DFF user data words.");
+                        }
+
+                        for (uint j = 0; j < count; j++)
+                        {
+                            words.Add(BinaryPrimitives.ReadUInt32LittleEndian(payload[position..]));
+                            position += 4;
+                        }
+                    }
+                    else
+                    {
+                        throw new InvalidDataException($"Unsupported DFF user data format {format}.");
+                    }
+
+                    arrays.Add(new DffUserDataArray(key, format, strings, words));
+                }
+
+                if (position != payload.Length)
+                {
+                    throw new InvalidDataException("Unexpected data after DFF user data arrays.");
+                }
+
+                return arrays;
+            }
+
+            return Array.Empty<DffUserDataArray>();
         }
 
         private static bool TryReadString(ReadOnlySpan<byte> payload, ref int position, out string value)
