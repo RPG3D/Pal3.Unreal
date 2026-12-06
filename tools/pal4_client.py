@@ -55,11 +55,18 @@ class FileCommandClient:
     def _read(self, name):
         if self.adb:
             p = subprocess.run(self.adb + ["exec-out", "cat", self._path(name)], capture_output=True, timeout=self._remaining())
-            if p.returncode:
-                if b"No such file or directory" in p.stderr:
+            # Android toybox cat prints "cat: ...: No such file or directory"
+            # on stdout, unlike desktop cat (stderr). Treat both as absence.
+            stdout = p.stdout or b""
+            stderr = p.stderr or b""
+            missing = (b"No such file or directory" in stderr or
+                       (b"No such file or directory" in stdout and
+                        stdout.lstrip().startswith(b"cat:")))
+            if p.returncode or missing:
+                if missing:
                     return None
-                raise RuntimeError("adb command read failed: " + p.stderr.decode("utf-8", errors="replace").strip())
-            data = p.stdout.decode("utf-8-sig")
+                raise RuntimeError("adb command read failed: " + stderr.decode("utf-8", errors="replace").strip())
+            data = stdout.decode("utf-8-sig")
         else:
             while True:
                 try:

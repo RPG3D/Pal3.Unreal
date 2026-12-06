@@ -26,6 +26,7 @@
 #include "Styling/SlateColor.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Components/Button.h"
+#include "Components/ButtonSlot.h"
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
 
@@ -940,6 +941,23 @@ UWidget* URuntimeJsonWidget::BuildElement(const TSharedPtr<FJsonObject>& Element
 
 		UTextBlock* Label = MakeText(Tree, Element, TEXT("Button"));
 		Button->AddChild(Label);
+
+		// Auto-wrapped labels must fill the button, otherwise the Slate
+		// button slot centers the text block at its own desired width. That
+		// width is stale after SetElementText: a slot that showed the short
+		// "empty" text first re-wraps a newly saved title at the old width,
+		// adding line breaks that disappear when the menu is rebuilt.
+		bool bWrapLabel = false;
+		Element->TryGetBoolField(TEXT("wrap"), bWrapLabel);
+		if (bWrapLabel)
+		{
+			if (UButtonSlot* ButtonSlot = Cast<UButtonSlot>(Button->GetContentSlot()))
+			{
+				ButtonSlot->SetHorizontalAlignment(HAlign_Fill);
+				ButtonSlot->SetVerticalAlignment(VAlign_Center);
+				ButtonSlot->SetPadding(FMargin(16.0f, 0.0f));
+			}
+		}
 
 		Result = Button;
 	}

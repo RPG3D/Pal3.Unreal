@@ -4,6 +4,8 @@
     "children": [
       { "type": "button", "id": "touch_menu", "text": "Menu", "anchor": "top_right", "position": [-38, 80],
         "size": [174, 90], "fontSize": 35, "normalColor": [0.17, 0.24, 0.34, 0.94] },
+      { "type": "button", "id": "touch_worldmap", "text": "御剑", "anchor": "top_right", "position": [-38, 190],
+        "size": [174, 80], "fontSize": 34, "normalColor": [0.14, 0.30, 0.38, 0.94] },
       { "type": "button", "id": "touch_action", "text": "交互", "anchor": "bottom_right", "position": [-42, -62],
         "size": [174, 105], "fontSize": 38, "normalColor": [0.17, 0.24, 0.34, 0.94] },
       { "type": "button", "id": "touch_jump", "text": "跳跃", "anchor": "bottom_right", "position": [-42, -190],

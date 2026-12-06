@@ -16,11 +16,11 @@ namespace Pal4.Core.UI
         double X, double Y, double Width, double Height,
         int AtlasX, int AtlasY, int AtlasWidth, int AtlasHeight);
 
-    /// <summary>An original CEGUI layout button with its three state images.</summary>
+    /// <summary>An original CEGUI layout button with its state images.</summary>
     public sealed record Pal4MenuButtonPlacement(
         string Id, double X, double Y, double Width, double Height,
         Pal4MenuImageRef Normal, Pal4MenuImageRef? Hover, Pal4MenuImageRef? Pressed,
-        string? Text = null);
+        string? Text = null, Pal4MenuImageRef? Disabled = null);
 
     /// <summary>The extra story-point button in the original 800x600 layout space.</summary>
     public sealed record Pal4MenuStoryButtonPlacement(

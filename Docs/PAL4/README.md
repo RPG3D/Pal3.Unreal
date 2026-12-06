@@ -180,7 +180,7 @@ Android 设备已得到第一批真实事件，随后增加 `PAL4.Effects.Build/
 | [Pal4StoryPoint](../../Script/Pal4.Core/Game/Pal4StoryPoint.cs) | 菜单仅列扫描原版存档得到的 77 个常规入口；开发者、旧手动点和流程快照仅供内部诊断 |
 | [GameDataPaths](../../Script/GameHost.Contracts/GameDataPaths.cs) | `Saved/GameHost/GamePaths.ini` 的每游戏数据目录 |
 | [Pal4ScriptDialogs](../../Script/Pal4.Core/Game/Pal4ScriptDialogs.cs) / [Pal4PromptScreen](../../Script/Pal4.Frontend/Pal4PromptScreen.cs) | 独立于引擎的决策状态、静态 JSON UMG 与共用 RC 操作入口；提示/确认/选择和防过期请求 |
-| [Pal4.Cli](../../Script/Pal4.Cli) + [Pal4Tests](../../tools/Pal4Tests) | 无编辑器验证：CSB、剧情、EVF、格式、独立 server 与仅转码媒体；当前带原版数据共 194 项 Core 检查 |
+| [Pal4.Cli](../../Script/Pal4.Cli) + [Pal4Tests](../../tools/Pal4Tests) | 无编辑器验证：CSB、剧情、EVF、格式、独立 server 与仅转码媒体；当前带原版数据共 211 项 Core 检查 |
 
 `AsVm` 按 ABI 槽调用宿主并检查弹栈字节数。`giArenaLoad` 保留数据子块，切换前解析目标入口，换块时清理旧周期任务、移动、对白和可见性状态。场景入口按 `scene_dataBlock_init` → `scene_block_init` → 房间基块约定（N02/N03→N01）→ `scene_1_init` 分层解析；没有 init 的块按 data-only 加载，不再 abort。UE 里 `giArenaLoad` 通过 `PendingArenaLoad` 先给 loading 0.25s，CLI 不等待。
 
@@ -263,6 +263,8 @@ GPU 蒙皮的研究、必要性评估、自定义 vertex factory 设计与实施
 
 原版 `.dat` 存档格式解析与剧情点存档生成工具见 [原版存档生成工具（2026-12-05）](PAL4_ORIGINAL_SAVE_TOOL_2026-12-05.md)。
 
+已注册但未实现的脚本宿主 API（168 个无 handler + 5 个显式 NoOp）见 [宿主 API 缺口清单（2026-12-06）](PAL4_HOST_API_GAPS_2026-12-06.md)，按过场/相机、NPC、GOB/特效、玩家/经济、UI、战斗、音频分级，供后续补桩。
+
 ### 动画 GOB（2026-12-05）
 
 原版 `Animated` 类型 GOB（城门/客栈门口的黄色传送箭头 OT01/OT02、悬挂招牌 OT03 等）由 `<model>.dff` + `<model>.anm` 组成：DFF 的 0x11E 扩展带 HAnim 骨骼表，ANM 是 1.53–2.33 秒的循环关键帧（OT01 的箭片沿局部 Z 前后波动，OT03 招牌沿 Y 上下浮动）。`PAL4_GameObject-action=3`/`default-play=1`/`play-times=-1` 表示进块即循环播放。
@@ -290,6 +292,45 @@ OpenPAL4 的 `flash_out_black`/`act_drop` 一致。
 - 调试命令：`flash out|in[,seconds][,white]`（例如 `flash out,1`、`flash in,0.5`）。
 - `tools/Pal4Tests` 增加 6 项插值/颜色/零时长断言；脚本转场（如柳府 `func1065` 的
   `giFlashOutBlack(0.1,1,1)`）现在会真正黑屏再进入，而不是瞬间切图。
+
+### 世界地图与御剑（2026-12-06）
+
+原版 `worldMap.csb` 有 21 个零参数目的地函数（`Q01`…`M19`）和 `init`。`init` 按当前剧情
+进度调用 `giWorldMapSetState(目的地, 1)`，把已解锁地点写进大地图；目的地函数自身执行
+`giArenaLoad`、`giPlayerCurrentSetPos/Ang`、`giCameraSetMode`、`giArenaReady` 等原版到达流程。
+
+实现：
+
+- `Pal4GameSession`：`giWorldMapSetState` 记录解锁表；`giShowWorldMap` 在独立 VM 里跑
+  `worldMap.init`，然后 `Yield` 直到玩家选择/关闭。选择已解锁目的地后，等脚本返回空闲，
+  再执行 `TryTravelByWorldMap(目的地)`（`worldMap.<目的地>`），不会把场景函数当目的地执行。
+- `Pal4WorldMapLayout` / `Pal4WorldMapMenu`：直接读 `ui.cpk` 的 `layouts/WorldMap.xml`、
+  `imagesets/8000.png`（地图底图）和 `imagesets/zhujiemian0.png`（21 个地点按钮的三态/禁用图），
+  用 `Pal4CeguiLayoutWalker` 输出 JSON-UMG；未解锁地点显示 `olDisabledImage`，点击忽略。
+- 地点可读性：每个按钮叠加中文地名（`DestinationTitles`：青鸾峰、太平村、寿阳城、陈州、
+  播仙镇、琼华派、太一仙径、清风涧、即墨、居巢国、酆都、紫云架、巢湖、八公山、神农洞、
+  月牙河谷、狐仙居、烈焰洞、不周山、封神陵、卷云台），字体较小、带黑色阴影，不再靠猜。
+- 确认框：点已解锁地点后先弹出「是否御剑前往【太平村】？ 是 / 否」；否返回地图，是才
+  执行 `worldMap.<目的地>`。确认层是地图 JSON 的最后几个子元素（暗色遮罩、面板、文字、
+  两个按钮），确认期间地图按钮点击被忽略，Escape/M 等于“否”。
+- Loading：`Pal4LoadingScreen.SetDestination` 把目的地放到 `loading_phase` 行，只显示
+  「前往太平村」，与右侧百分比同一行且不会互相挤压；「正在准备场景 / 场景网格 / 角色」等
+  阶段和明细移到下一行 `loading_detail`（较小的字体）。普通剧情转场回退到 `Pal4AreaNames`。
+- 主动御剑：`CanOpenWorldMap` 在**非迷宫**场景（`Q*` 以及 `M02/M05/M11`）、剧情进度 ≥ 70500
+  时显示触屏「御剑」按钮；桌面按 `M` 同样打开。打开时 `CanWalk=false`，关闭/选择后恢复。
+- Q08 清风涧的蓝色传送点 `ev_Q08_Q08_2 → func1001` 先弹选择框（去醉花荫 / 御剑飞行 /
+  什么都不做）；选「御剑飞行」现在会真正打开大地图，而不是空桩挂起。
+- 与 OpenPAL3 仓库里的 OpenPAL4 对比：它只实现了 `giShowWorldMap` 的阻塞等待和
+  `POST /v1/world_map/choose` 外部选择，`giWorldMapSetState` 是空桩，也没有渲染界面和主动御剑；
+  本实现补齐了原版 UI、解锁表和目的地函数执行。PAL3 这边原本已有同类功能
+  （`WorldMapEnableRegionCommand` 的 0/1/2 状态、`WorldMapManager` 非迷宫限制、
+  `Pal3WorldMapMenu` 目的地列表），本轮未改动。
+- `tools/Pal4Tests` 新增 11 项：非迷宫开门、`worldMap.init` 解锁、锁定目的地拒绝、选择后执行
+  `worldMap.M11`、关闭恢复控制、中文地点名/确认层 JSON 等；当前带原版数据 **211** 项通过。
+- 结局：M19 `func2002` 在 `giPlayMovieFinal` + 10/11/12 电影标志 + `giScriptMusicResume` 后调用
+  `giGotoLogo`。该宿主函数现在置 `GotoLogoRequested`，驱动在下一帧 `ReturnToPal4Title()`：
+  释放 M19 会话/视频/世界、重建标题菜单、重新创建音乐播放器并切到 `p01-1`，不再停在黑屏和
+  终局卷云台 BGM。`giGotoLogoWait`（M09/Q06 的章节 logo）参数与语义未确认，仍保持空桩。
 
 ### 特效更新 LOD（2026-12-06）
 

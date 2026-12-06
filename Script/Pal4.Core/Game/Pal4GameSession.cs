@@ -2,6 +2,7 @@ namespace Pal4.Core.Game
 {
     using System;
     using System.Collections.Generic;
+    using System.Linq;
     using System.Numerics;
     using System.Text;
     using Pal4.Core.AngelScript;
@@ -42,6 +43,7 @@ namespace Pal4.Core.Game
         private readonly AsGlobalContext _context = new AsGlobalContext();
         private readonly AsVm _vm;
         private readonly AsVm _periodicVm;
+        private readonly AsVm _worldMapVm;
         private AsVm? _promptVm;
         public Pal4ScriptDialogs Prompts { get; } = new();
         private bool _arenaLoadReady;
@@ -82,6 +84,25 @@ namespace Pal4.Core.Game
         private bool _mazeExitsCached;
         private List<Pal4MazeExit> _mazeExitsCache = new();
 
+        // World map (giShowWorldMap / giWorldMapSetState): the script blocks
+        // until the player picks an unlocked destination or closes the map.
+        private readonly Dictionary<string, int> _worldMapStates =
+            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private bool _worldMapOpen;
+        private string? _worldMapChoice;
+        private bool _gotoLogoRequested;
+
+        public bool WorldMapOpen => _worldMapOpen;
+        public int WorldMapRevision { get; private set; }
+        public IReadOnlyDictionary<string, int> WorldMapStates => _worldMapStates;
+        public uint StoryProgress => GetSharedGlobal(0);
+
+        /// <summary>giGotoLogo: the frontend must release the ending scene and
+        /// rebuild the original title menu (giGotoLogoWait stays a stub).</summary>
+        public bool GotoLogoRequested => _gotoLogoRequested;
+
+        public void AcknowledgeGotoLogo() => _gotoLogoRequested = false;
+
         public Pal4GameSession(Pal4ScriptLibrary library, float dialogSeconds = 2f / 60f)
         {
             _library = library;
@@ -91,6 +112,10 @@ namespace Pal4.Core.Game
                 Log = message => Log?.Invoke(message),
             };
             _periodicVm = new AsVm(_context)
+            {
+                Log = message => Log?.Invoke(message),
+            };
+            _worldMapVm = new AsVm(_context)
             {
                 Log = message => Log?.Invoke(message),
             };
@@ -112,9 +137,10 @@ namespace Pal4.Core.Game
         public AsVm Vm => _vm;
         public bool IsParallelScriptRunning => _periodicVm.IsRunning;
 
-        public int FaultCount => _vm.FaultCount + _periodicVm.FaultCount;
-        public int AbortCount => _vm.AbortCount + _periodicVm.AbortCount;
-        public int StubbedHostCalls => _vm.StubbedHostCalls + _periodicVm.StubbedHostCalls;
+        public int FaultCount => _vm.FaultCount + _periodicVm.FaultCount + _worldMapVm.FaultCount;
+        public int AbortCount => _vm.AbortCount + _periodicVm.AbortCount + _worldMapVm.AbortCount;
+        public int StubbedHostCalls =>
+            _vm.StubbedHostCalls + _periodicVm.StubbedHostCalls + _worldMapVm.StubbedHostCalls;
 
         public int HostFunctionCount => _context.Functions.Count;
 
@@ -138,7 +164,7 @@ namespace Pal4.Core.Game
             get
             {
                 Dictionary<string, int> merged = new(StringComparer.Ordinal);
-                foreach (AsVm vm in new[] { _vm, _periodicVm })
+                foreach (AsVm vm in new[] { _vm, _periodicVm, _worldMapVm })
                 {
                     foreach (KeyValuePair<string, int> pair in vm.StubCallCounts)
                     {
@@ -233,6 +259,7 @@ namespace Pal4.Core.Game
         public bool CanWalk => !IsPlayerLocked && !_vm.IsRunning && !IsPlayerMoving &&
                                _leader.Jump == null && PendingMovie == null &&
                                !IsPoetryVisible && _cameraMotion == null &&
+                               !_worldMapOpen &&
                                Prompts.Current == null && _promptVm == null;
 
         public Pal4CameraPose? ScriptCameraPose { get; private set; }
@@ -1186,17 +1213,146 @@ namespace Pal4.Core.Game
 
         /// <summary>Runs an authored world-map destination, preserving the
         /// current globals/inventory. UI unlocking is not implemented here.</summary>
-        public bool TryTravelByWorldMap(string destination)
+        public bool TryTravelByWorldMap(string destination, bool fromWorldMap = false)
         {
-            if (!CanWalk || string.IsNullOrEmpty(destination)) return false;
+            if ((!CanWalk && !fromWorldMap) || string.IsNullOrEmpty(destination)) return false;
+            if (_vm.IsRunning || _worldMapOpen) return false;
             destination = destination.ToUpperInvariant();
             var module = _library.GetModule("worldMap");
             int function = module?.FunctionIndex(destination) ?? -1;
             if (module == null || function < 0 || module.Functions[function].ParameterTypes.Count != 0 ||
                 _library.GetModule(destination) == null) return false;
             _vm.SetFunction(module, function);
-            Log?.Invoke("[game:shortcut] authored world-map destination " + destination);
+            Log?.Invoke("[game] authored world-map destination " + destination +
+                        (fromWorldMap ? " (map selection)" : " (shortcut)"));
             return true;
+        }
+
+        /// <summary>The original map can be opened on foot once 御剑 is
+        /// available; dungeons keep the scripted exits instead.</summary>
+        public bool CanOpenWorldMap =>
+            CanWalk && Scene is { } scene && StoryProgress >= 70500 && IsWorldMapScene(scene) &&
+            _library.GetModule("worldMap") != null;
+
+        private static bool IsWorldMapScene(string scene) =>
+            scene.StartsWith("Q", StringComparison.OrdinalIgnoreCase) ||
+            scene.Equals("M02", StringComparison.OrdinalIgnoreCase) ||
+            scene.Equals("M05", StringComparison.OrdinalIgnoreCase) ||
+            scene.Equals("M11", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Opens the map from the HUD (no script is waiting).</summary>
+        public bool RequestWorldMap()
+        {
+            if (_worldMapOpen) return true;
+            if (!CanOpenWorldMap) return false;
+            return OpenWorldMap(manual: true);
+        }
+
+        /// <summary>Closes the map without travelling (Escape / 返回).</summary>
+        public void CloseWorldMap()
+        {
+            if (!_worldMapOpen) return;
+            _worldMapOpen = false;
+            _worldMapChoice = null;
+            WorldMapRevision++;
+            Log?.Invoke("[game] world map closed");
+        }
+
+        /// <summary>Player picked an unlocked destination. The script waiting
+        /// in giShowWorldMap resumes and the authored travel starts after it
+        /// returns to idle.</summary>
+        public bool SelectWorldMapDestination(string destination)
+        {
+            if (!_worldMapOpen || string.IsNullOrEmpty(destination)) return false;
+            destination = destination.ToUpperInvariant();
+            if (!_worldMapStates.TryGetValue(destination, out int state) || state <= 0) return false;
+            _worldMapOpen = false;
+            WorldMapRevision++;
+            Log?.Invoke("[game] world map destination selected: " + destination);
+            if (_vm.IsRunning)
+            {
+                // A giShowWorldMap continuation is waiting; let it resume
+                // and start the travel once the surrounding script returns.
+                _worldMapChoice = destination;
+            }
+            else if (!TryTravelByWorldMap(destination, fromWorldMap: true))
+            {
+                Log?.Invoke("[game] world map destination failed: " + destination);
+            }
+
+            return true;
+        }
+
+        private bool OpenWorldMap(bool manual)
+        {
+            if (_worldMapOpen) return true;
+            if (manual && !CanOpenWorldMap) return false;
+            if (!RunWorldMapInit()) return false;
+            _worldMapOpen = true;
+            _worldMapChoice = null;
+            WorldMapRevision++;
+            Log?.Invoke("[game] world map opened" + (manual ? " from HUD" : " by script"));
+            return true;
+        }
+
+        /// <summary>Runs worldMap.init in its own VM so the shared globals
+        /// stay untouched and the foreground script keeps its stack. The
+        /// init function only reports unlock states through
+        /// giWorldMapSetState.</summary>
+        private bool RunWorldMapInit()
+        {
+            if (_library.GetModule("worldMap") is not { } module) return false;
+            int index = module.FunctionIndex("init");
+            if (index < 0) return false;
+            _worldMapStates.Clear();
+            _worldMapVm.Reset();
+            _worldMapVm.SetFunction(module, index);
+            for (int frame = 0; frame < 256 && _worldMapVm.IsRunning; frame++)
+            {
+                _worldMapVm.Execute(1f / 60f);
+            }
+
+            if (_worldMapVm.IsRunning)
+            {
+                Log?.Invoke("[game] worldMap.init did not finish; keeping partial state");
+                _worldMapVm.Reset();
+            }
+
+            Log?.Invoke("[game] world map unlocked: " +
+                        string.Join(",", _worldMapStates.Where(pair => pair.Value > 0).Select(pair => pair.Key)));
+            return true;
+        }
+
+        private AsHostResult WorldMapSetState(AsVm vm, string name)
+        {
+            string destination = ResolveString(vm, vm.PopU32());
+            int state = vm.PopI32();
+            if (!string.IsNullOrEmpty(destination))
+            {
+                _worldMapStates[destination] = state;
+            }
+
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult ShowWorldMap(AsVm vm, string name)
+        {
+            if (!OpenWorldMap(manual: false))
+            {
+                Log?.Invoke("[game] giShowWorldMap: worldMap module unavailable");
+                return AsHostResult.Completed;
+            }
+
+            return AsHostResult.Yield((_, _) => _worldMapOpen
+                ? AsContinuationState.Loop
+                : AsContinuationState.Completed);
+        }
+
+        private AsHostResult GotoLogo(AsVm vm, string name)
+        {
+            _gotoLogoRequested = true;
+            Log?.Invoke("[game] giGotoLogo -> title menu");
+            return AsHostResult.Completed;
         }
 
         private string GetTriggerBlock(Pal4SceneData data, string scene, string block) =>
@@ -1522,6 +1678,17 @@ namespace Pal4.Core.Game
                 if (Prompts.Current == null) _promptVm = null;
                 return;
             }
+            if (_worldMapChoice is { } worldMapDestination && !_vm.IsRunning)
+            {
+                // giShowWorldMap yielded until the player picked. Let the
+                // waiting script return first, then start the authored
+                // worldMap.<destination> function on the now-free stack.
+                _worldMapChoice = null;
+                if (!TryTravelByWorldMap(worldMapDestination, fromWorldMap: true))
+                {
+                    Log?.Invoke("[game] world map destination failed: " + worldMapDestination);
+                }
+            }
             _vm.Execute(deltaSeconds);
             if (_vm.IsRunning)
             {
@@ -1646,10 +1813,12 @@ namespace Pal4.Core.Game
                     ["giNpcResetDir"] = NpcResetDir,
                     ["giNpcSetPos"] = NpcSetPos,
                     ["giNpcSetDir"] = NpcSetDir,
+                    ["giNpcSetAng"] = NpcSetAng,
                     ["giNpcWalkTo"] = NpcMoveTo,
                     ["giNpcRunTo"] = NpcMoveTo,
                     ["giNpcDoAction"] = NpcDoAction,
                     ["giNpcEndAction"] = NpcEndAction,
+                    ["giNpcBlendIn"] = NpcBlendIn,
                     ["giNpcBlendOut"] = NpcBlendOut,
                     ["giSetObjectVisible"] = SetObjectVisible,
                     ["giGetVisibleObject"] = GetVisibleObject,
@@ -1699,6 +1868,9 @@ namespace Pal4.Core.Game
                     ["giCheckMagicMastered"] = SkipMagicTutorial,
                     ["giTimeScript"] = TimeScript,
                     ["giTimeScriptTerminate"] = TimeScriptTerminate,
+                    ["giWorldMapSetState"] = WorldMapSetState,
+                    ["giShowWorldMap"] = ShowWorldMap,
+                    ["giGotoLogo"] = GotoLogo,
                 };
 
             foreach (AsHostEntry entry in _context.Functions)
@@ -2424,6 +2596,18 @@ namespace Pal4.Core.Game
             return AsHostResult.Completed;
         }
 
+        private AsHostResult NpcSetAng(AsVm vm, string name)
+        {
+            string npc = ResolveString(vm, vm.PopU32());
+            float angle = vm.PopF32();
+            if (_npcs.TryGetValue(npc, out PlayerState? state))
+            {
+                state.Angle = angle;
+            }
+
+            return AsHostResult.Completed;
+        }
+
         private AsHostResult NpcMoveTo(AsVm vm, string name)
         {
             string npc = ResolveString(vm, vm.PopU32());
@@ -2487,6 +2671,34 @@ namespace Pal4.Core.Game
             return sync
                 ? AsHostResult.Yield((v, delta) => state.HideRemaining.HasValue ? AsContinuationState.Loop : AsContinuationState.Completed)
                 : AsHostResult.Completed;
+        }
+
+        private AsHostResult NpcBlendIn(AsVm vm, string name)
+        {
+            string npc = ResolveString(vm, vm.PopU32());
+            float seconds = vm.PopF32();
+            bool sync = vm.PopBool();
+            if (!_npcs.TryGetValue(npc, out PlayerState? state))
+            {
+                return AsHostResult.Completed;
+            }
+
+            // Scene NPCs can start invisible (e.g. the two 琼华 elders in
+            // Q08); the plot fades them in instead of toggling visibility.
+            state.Visible = true;
+            state.HideRemaining = null;
+            Log?.Invoke($"[game] npc '{npc}' blend-in {seconds:0.##}s sync={sync}");
+            if (!sync || !float.IsFinite(seconds) || seconds <= 0)
+            {
+                return AsHostResult.Completed;
+            }
+
+            float remaining = seconds;
+            return AsHostResult.Yield((_, delta) =>
+            {
+                remaining -= delta;
+                return remaining > 0f ? AsContinuationState.Loop : AsContinuationState.Completed;
+            });
         }
 
         private AsHostResult SetObjectVisible(AsVm vm, string name)

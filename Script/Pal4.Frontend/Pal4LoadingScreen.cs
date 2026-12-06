@@ -32,6 +32,7 @@ internal sealed class Pal4LoadingScreen : IDisposable
     private bool _hasProgress;
     private string _phase = string.Empty;
     private string _detail = string.Empty;
+    private string _destination = string.Empty;
     private int _percent = -1;
 
     private Pal4LoadingScreen(Pal4CpkArchive archive, Pal4LoadingLayout layout, URuntimeJsonWidget widget)
@@ -107,19 +108,33 @@ internal sealed class Pal4LoadingScreen : IDisposable
         }
     }
 
-    /// <summary>Current phase and item detail, mirroring PAL3's loading text.</summary>
+    /// <summary>Names the destination shown on the same row as the phase
+    /// and percentage (e.g. 前往太平村 · 正在准备场景 … 42%).</summary>
+    public void SetDestination(string? title)
+    {
+        _destination = title?.Trim() ?? string.Empty;
+    }
+
+    /// <summary>Current phase and item detail, mirroring PAL3's loading text.
+    /// With a destination, the upper row is only "前往&lt;map&gt;" so the
+    /// right-hand percentage never overlaps it; the actual phase moves to
+    /// the smaller detail row underneath.</summary>
     public void SetTask(string phase, string detail)
     {
-        if (!string.Equals(phase, _phase, StringComparison.Ordinal))
+        string shownPhase = _destination.Length > 0 ? $"前往{_destination}" : phase;
+        string shownDetail = _destination.Length > 0
+            ? (detail.Length > 0 ? $"{phase} · {detail}" : phase)
+            : detail;
+        if (!string.Equals(shownPhase, _phase, StringComparison.Ordinal))
         {
-            _phase = phase;
-            Widget.SetElementText("loading_phase", phase);
+            _phase = shownPhase;
+            Widget.SetElementText("loading_phase", shownPhase);
         }
 
-        if (!string.Equals(detail, _detail, StringComparison.Ordinal))
+        if (!string.Equals(shownDetail, _detail, StringComparison.Ordinal))
         {
-            _detail = detail;
-            Widget.SetElementText("loading_detail", detail);
+            _detail = shownDetail;
+            Widget.SetElementText("loading_detail", shownDetail);
         }
     }
 

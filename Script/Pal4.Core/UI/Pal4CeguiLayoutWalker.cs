@@ -70,8 +70,13 @@ namespace Pal4.Core.UI
                 {
                     Pal4MenuImageRef? hover = ReadImageRef(window, "olHighlightImage");
                     Pal4MenuImageRef? pressed = ReadImageRef(window, "olPushedImage");
+                    // The disabled slice is only used by the world map. Other
+                    // original windows (title/load) may reference a disabled
+                    // image that the atlas does not need; do not fail their
+                    // layout just because the slice is absent.
+                    Pal4MenuImageRef? disabled = ReadImageRef(window, "olDisabledImage", required: false);
                     buttons.Add(new Pal4MenuButtonPlacement(name, absoluteX, absoluteY, width, height,
-                        normal, hover, pressed, ReadProperty(window, "Text")));
+                        normal, hover, pressed, ReadProperty(window, "Text"), disabled));
                 }
             }
 
@@ -80,19 +85,21 @@ namespace Pal4.Core.UI
                 Walk(child, absoluteX, absoluteY, width, height, imagesets, images, buttons);
             }
 
-            Pal4MenuImageRef? ReadImageRef(XElement element, string property)
+            Pal4MenuImageRef? ReadImageRef(XElement element, string property, bool required = true)
             {
                 string? value = ReadProperty(element, property);
                 if (value == null) return null;
                 (string Set, string Image)? parsed = ParseImageRef(value);
                 if (parsed == null)
                 {
+                    if (!required) return null;
                     throw new InvalidDataException($"'{name}' has an invalid {property}: '{value}'.");
                 }
 
                 if (!imagesets.TryGetValue(parsed.Value.Set, out Imageset? imageset) ||
                     !imageset.Images.TryGetValue(parsed.Value.Image, out (int X, int Y, int Width, int Height) rect))
                 {
+                    if (!required) return null;
                     throw new InvalidDataException(
                         $"The layout references missing image '{parsed.Value.Set}/{parsed.Value.Image}'.");
                 }

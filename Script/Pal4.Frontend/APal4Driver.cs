@@ -84,6 +84,8 @@ public partial class APal4Driver : AActor
     private int _storyPage;
     private readonly List<(string Label, Pal4StoryPoint? Point, Pal4MazeExit? Exit)> _storyEntries = new();
     private Pal4LoadMenu? _loadMenu;
+    private Pal4WorldMapMenu? _worldMap;
+    private bool _worldMapCursorShown;
     private Pal4LoadingScreen? _sceneLoading;
     private URuntimeJsonWidget? _screenFade;
 
@@ -292,6 +294,8 @@ public partial class APal4Driver : AActor
         _music = null;
         _touchStick.Dispose();
         _touchButtons.Dispose();
+        _worldMap?.Dispose();
+        _worldMap = null;
         CloseStoryMenu();
         CloseLoadMenu(restoreTitle: false);
         RemoveTitleMenu();
@@ -362,6 +366,18 @@ public partial class APal4Driver : AActor
             // delta; without a cap the scripted moves jump to their targets
             // in one tick and the characters appear to teleport.
             float simulationDelta = Math.Min(deltaTime, 0.05f);
+            if (game.GotoLogoRequested)
+            {
+                // M19's ending calls giGotoLogo after the final movie and the
+                // 10/11/12 movie flags. Without this the script returns while
+                // the scene is still black and the final battle BGM keeps
+                // playing. Tear down the session and rebuild the title menu,
+                // which also recreates the music player / p01-1 theme.
+                game.AcknowledgeGotoLogo();
+                UnrealSharp.Log.UnrealLogger.Log("Pal4", "[pal4] ending -> title menu");
+                ReturnToPal4Title();
+                return;
+            }
             UpdateScreenFade(game);
             UpdateDiagnostics(game, deltaTime);
             // Keep the HUD in sync before the menu/save/loading early returns
@@ -376,6 +392,29 @@ public partial class APal4Driver : AActor
                 _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false,
                     movie: false, jumpAvailable: false, interactionAvailable: false);
                 if (UGameplayStatics.GetPlayerController(0) is { } savePc) _touchStick.Tick(savePc, false, false);
+                HideInteractionHint();
+                _music?.Tick(game.CurrentMusic, game.MusicRevision, muted: false);
+                return;
+            }
+            if (!game.WorldMapOpen && _worldMapCursorShown)
+            {
+                _worldMap?.Tick(game, null);
+                RestoreGameplayInput();
+                _worldMapCursorShown = false;
+            }
+            if (game.WorldMapOpen)
+            {
+                APlayerController? mapPc = UGameplayStatics.GetPlayerController(0);
+                _worldMap ??= new Pal4WorldMapMenu(ResolveDataRoot());
+                _worldMap.Tick(game, mapPc);
+                if (!_worldMapCursorShown && mapPc != null)
+                {
+                    mapPc.ShowMouseCursor = true;
+                    _worldMapCursorShown = true;
+                }
+                _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false,
+                    movie: false, jumpAvailable: false, interactionAvailable: false);
+                if (mapPc != null) _touchStick.Tick(mapPc, false, false);
                 HideInteractionHint();
                 _music?.Tick(game.CurrentMusic, game.MusicRevision, muted: false);
                 return;
@@ -467,8 +506,18 @@ public partial class APal4Driver : AActor
                 dialogVisible: game.IsDialogVisible && !moviePending,
                 movie: moviePending,
                 jumpAvailable: game.CanWalk && _jumpSpot,
-                interactionAvailable: game.CanWalk && (game.GetInteractionTarget() != null || game.GetNpcInteractionTarget() != null));
+                interactionAvailable: game.CanWalk && (game.GetInteractionTarget() != null || game.GetNpcInteractionTarget() != null),
+                worldMapAvailable: game.CanOpenWorldMap && !moviePending);
             string touchClick = _touchButtons.ConsumeClick();
+
+            if (touchClick == Pal4TouchButtons.WorldMap && game.RequestWorldMap())
+            {
+                _touchButtons.Tick(inputBlocked: true, canWalk: false, dialogVisible: false,
+                    movie: false, jumpAvailable: false, interactionAvailable: false);
+                if (UGameplayStatics.GetPlayerController(0) is { } worldMapPc) _touchStick.Tick(worldMapPc, false, false);
+                HideInteractionHint();
+                return;
+            }
 
             if (TickMovie(game, deltaTime, readSkipInput: true,
                     skipFromTouch: touchClick == Pal4TouchButtons.Continue))
@@ -493,6 +542,11 @@ public partial class APal4Driver : AActor
 
             APlayerController? controller = UGameplayStatics.GetPlayerController(0);
             UpdateJump(game, controller, touchClick, deltaTime);
+            if (game.CanOpenWorldMap && controller != null && controller.WasInputKeyJustPressed(Keys.M))
+            {
+                game.RequestWorldMap();
+                return;
+            }
             if (game.CanWalk && controller != null &&
                 (controller.WasInputKeyJustPressed(Keys.E) || touchClick == Pal4TouchButtons.Interact))
             {
@@ -1234,6 +1288,7 @@ public partial class APal4Driver : AActor
                     return;
                 }
 
+                _sceneLoading.SetDestination(DescribeLoadingDestination(game, pending.Scene, pending.Block));
                 _sceneLoading.SetTask("正在准备场景", $"{pending.Scene}/{pending.Block}");
             }
 
@@ -1279,6 +1334,19 @@ public partial class APal4Driver : AActor
             _sceneLoading.Dispose();
             _sceneLoading = null;
         }
+    }
+
+    /// <summary>Human-readable destination for the loading row: world-map
+    /// titles first, then the area table, then the raw scene id.</summary>
+    private static string DescribeLoadingDestination(Pal4GameSession game, string scene, string block)
+    {
+        if (Pal4WorldMapLayout.TitleForDestination(scene) is { Length: > 0 } title)
+        {
+            return title;
+        }
+
+        string area = Pal4AreaNames.Resolve(scene, block, game.StoryProgress);
+        return area.Length > 0 ? area : scene;
     }
 
     private void UpdateScreenFade(Pal4GameSession game)
@@ -1554,8 +1622,10 @@ public partial class APal4Driver : AActor
                 if (map.Length == 0) map = entry.Scene + "/" + entry.Block;
                 string date = entry.SavedAtUtc.ToLocalTime().ToString("yyyy.MM.dd HH:mm");
                 string label = slot == Pal4SaveStore.AutoSlot ? "自动存档" : $"存档 {slot:00}";
-                // Keep the metadata together; let the available row width wrap
-                // naturally instead of forcing a separate map/date line.
+                // The selected-row marker is safe now that JsonWidget gives
+                // auto-wrapped labels the full button width: the text block
+                // no longer re-wraps at the width of the previous short text
+                // (e.g. "槽位 5 · 空") right after a save.
                 text = $"{selection}{label} · {story} · {map} · {date}";
             }
             else
@@ -2330,6 +2400,9 @@ public partial class APal4Driver : AActor
         _diagnosticsVisible = false;
         _diagnosticsTimer = 0f;
         CloseNativeSaveMenu();
+        _worldMap?.Dispose();
+        _worldMap = null;
+        _worldMapCursorShown = false;
         _saveReturnToGameMenu = false;
         _saveOverwriteSlot = -1;
         _pendingSaveSnapshot = null;

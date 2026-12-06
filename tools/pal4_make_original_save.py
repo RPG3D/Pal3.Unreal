@@ -309,7 +309,8 @@ def choose_base(point: dict, saves: list[SaveInfo], explicit: int | None) -> Sav
 # ---------------------------------------------------------------------------
 # Save generation
 
-def build_save(point: dict, base: SaveInfo, title: str, slot: int) -> tuple[bytes, list[str]]:
+def build_save(point: dict, base: SaveInfo, title: str, slot: int,
+               keep_area: bool = False) -> tuple[bytes, list[str]]:
     notes: list[str] = []
     data = bytearray(base.data)
     scene = str(point["scene"])
@@ -362,6 +363,9 @@ def build_save(point: dict, base: SaveInfo, title: str, slot: int) -> tuple[byte
             continue
         if old == value:
             continue
+        if keep_area and name in ("area", "diff"):
+            notes.append(f"kept base {name}: '{old}' (port block '{value}' has no original slot)")
+            continue
         if not write_string_same_length(data, name, value, search_start):
             raise SystemExit(
                 f"cannot patch {name}: '{old}' -> '{value}' changes GBK length; "
@@ -412,6 +416,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--point", help="story point id (e.g. bagongshan, save-009)")
     parser.add_argument("--slot", type=int, default=90, help="output slot (default 90)")
     parser.add_argument("--base", type=int, help="force a base original save slot")
+    parser.add_argument("--keep-area", action="store_true",
+                        help="keep the base area/diff when the port block has no original slot")
     parser.add_argument("--title", help="save title (default: point label)")
     parser.add_argument("--out", type=Path, help="output directory (default Saved/PAL4OriginalSaves)")
     parser.add_argument("--install", action="store_true", help="write into the game save folder (backs up target)")
@@ -453,7 +459,7 @@ def main(argv: list[str]) -> int:
 
     base = choose_base(point, saves, args.base)
     title = truncate_gbk(args.title or str(point.get("label") or point["id"]))
-    payload, notes = build_save(point, base, title, args.slot)
+    payload, notes = build_save(point, base, title, args.slot, keep_area=args.keep_area)
 
     print(f"point: {point['id']} {point['label']} {point['scene']}/{point['block']} progress={point['progress']}")
     print(f"base : slot {base.index} {base.title} {base.world}/{base.block} progress={base.progress}")

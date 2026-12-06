@@ -201,6 +201,15 @@ internal static class Pal4RegressionChecks
         check(emitted is { Name: "H_TL01_1", Anchor: "attach:npc:MN001" },
             "EffectAttachToNpc consumes NPC name before effect name");
 
+        // Q08's two 琼华 elders start hidden in scenedata and the plot uses
+        // giNpcBlendIn instead of giSetNpcVisible to reveal them.
+        var elderGame = new Pal4GameSession(library) { SceneData = sceneData };
+        check(elderGame.StartScene("Q08", "Q08"), "Q08/Q08 elder scene starts");
+        uint elder = (uint)elderGame.Vm.PushObject("MN001");
+        Call(elderGame, "giNpcBlendIn", elder, F(0), 0);
+        check(elderGame.TryGetNpcPose("MN001", out var elderPose) && elderPose.Visible,
+            "giNpcBlendIn reveals a scene NPC that starts hidden");
+
         using var archive = Pal4CpkArchive.Open(Path.Combine(root, "Effect.cpk"));
         int parsed = 0;
         foreach (var entry in archive.Entries)

@@ -1,5 +1,9 @@
 using System.Numerics;
+using System.Text.Json;
+using Pal4.Core.Archive;
 using Pal4.Core.Game;
+using Pal4.Core.UI;
+using System.Linq;
 
 internal static class Pal4MainlineChecks
 {
@@ -83,5 +87,54 @@ internal static class Pal4MainlineChecks
         check(travel.TryTravelByWorldMap("M11"), "An authored world-map destination starts without reseeding progress");
         travel.RunUntilIdle(20000);
         check(travel.Scene == "M11" && travel.GetSharedGlobal(0) == 70700, "World-map entry executes the actual M11 arrival plot");
+
+        // giWorldMapSetState + giShowWorldMap: worldMap.init unlocks the
+        // authored destinations for the current story progress, the map
+        // blocks until a pick, and the queued function performs the travel.
+        var map = Start("Q06", "Q06Q", 90100);
+        check(map.CanOpenWorldMap, "御剑 opens the map on foot in a non-maze scene");
+        check(map.RequestWorldMap() && map.WorldMapOpen, "world map request opens the interactive map");
+        check(map.WorldMapStates.TryGetValue("M11", out int m11State) && m11State > 0,
+            "worldMap.init unlocks M11 through giWorldMapSetState");
+        check(!map.SelectWorldMapDestination("M19") && map.WorldMapOpen,
+            "A locked destination is rejected without closing the map");
+        check(map.SelectWorldMapDestination("M11") && !map.WorldMapOpen,
+            "An unlocked destination closes the map and queues its authored travel");
+        map.RunUntilIdle(20000);
+        check(map.Scene == "M11" && map.GetSharedGlobal(0) >= 90100,
+            $"The queued world-map destination executes worldMap.M11 (scene={map.Scene} " +
+            $"progress={map.GetSharedGlobal(0)} open={map.WorldMapOpen} walk={map.CanWalk} " +
+            $"aborts={map.AbortCount} faults={map.FaultCount})");
+
+        var mapCancel = Start("Q06", "Q06Q", 90100);
+        check(mapCancel.RequestWorldMap(), "world map opens for cancellation");
+        mapCancel.CloseWorldMap();
+        check(!mapCancel.WorldMapOpen && mapCancel.CanWalk, "Closing the world map restores player control");
+
+        var ending = Start("Q06", "Q06Q", 70500);
+        ending.Vm.Context.Functions.Single(entry => entry.Name == "giGotoLogo").Invoke(ending.Vm);
+        check(ending.GotoLogoRequested, "giGotoLogo asks the frontend to rebuild the title menu");
+        ending.AcknowledgeGotoLogo();
+        check(!ending.GotoLogoRequested, "The title request is consumed once");
+
+        check(Pal4WorldMapLayout.TitleForDestination("Q02") == "太平村",
+            "The world map names Q02 as 太平村");
+        check(Pal4WorldMapLayout.TitleForButton("taipingcun") == "太平村",
+            "The Taiping village map button carries its Chinese name");
+        check(Pal4WorldMapLayout.TitleForDestination("M11") == "月牙河谷",
+            "The world map names M11 as 月牙河谷");
+
+        using (var ui = Pal4CpkArchive.Open(Path.Combine(data, "ui.cpk")))
+        {
+            Pal4WorldMapLayout layout = Pal4WorldMapLayout.Build(ui, 1280, 720);
+            check(layout.Json.Contains("wm_confirm_yes"),
+                "The map layout carries the yes/no confirmation overlay");
+            using var layoutJson = JsonDocument.Parse(layout.Json);
+            bool named = layoutJson.RootElement.GetProperty("root").GetProperty("children")
+                .EnumerateArray()
+                .Any(element => element.TryGetProperty("text", out var text) &&
+                                text.GetString() == "太平村");
+            check(named, "The map layout draws the Chinese Taiping village label");
+        }
     }
 }
