@@ -18,12 +18,42 @@ internal static class Pal4RegressionChecks
         string label = Pal4StoryProgress.Describe(22300, "M04", "1");
         check(label.Contains("第一章") && label.Contains("礼请天河") && label.Contains("柳府"),
             "HUD/save label includes chapter, quest and map");
-        check(Pal4CameraPose.SmoothFollowDistance(500, 100, 1f / 60) == 100,
-            "Camera retracts within this frame's collision bound");
-        check(Pal4CameraPose.SmoothFollowDistance(500, 100, 0) == 100,
-            "Camera collision remains safe even with a zero delta");
-        float distance = Pal4CameraPose.SmoothFollowDistance(100, 500, 1f / 60);
-        check(distance > 100 && distance < 500, "Camera extends smoothly after the wall clears");
+        // The free-follow boom eases both directions; scripted camera shots
+        // never call this path. A collision far shorter than the boom must not
+        // snap the camera onto the character in one frame.
+        float retract = Pal4CameraPose.SmoothFollowDistance(500, 100, 1f / 60);
+        check(retract > 100 && retract < 500, "Camera eases in when a wall occludes the boom");
+        check(Pal4CameraPose.SmoothFollowDistance(500, 100, 0) == 500,
+            "A zero-delta frame holds the current boom instead of teleporting");
+        float extend = Pal4CameraPose.SmoothFollowDistance(100, 500, 1f / 60);
+        check(extend > 100 && extend < 500, "Camera extends smoothly after the wall clears");
+        check(500 - retract > extend - 100, "Retraction is faster than extension");
+        float floored = 500;
+        for (int i = 0; i < 240; i++)
+            floored = Pal4CameraPose.SmoothFollowDistance(floored, 20, 1f / 60, 90);
+        check(floored >= 90 && floored < 95,
+            "The minimum follow distance keeps the boom off the character");
+        check(Pal4CameraPose.SmoothFollowDistance(148f, 150f, 1f / 60, 150f) >= 150f,
+            "The deadband never preserves a boom below the minimum");
+
+        var raised = new Pal4FollowCameraDistance();
+        raised.Tick(122f, 1f / 60, 120f);
+        for (int i = 0; i < 240; i++) raised.Tick(122f, 1f / 60, 150f);
+        check(raised.Distance >= 150f,
+            "Raising the minimum on a camera-mode change reaches the new floor");
+
+        var follow = new Pal4FollowCameraDistance();
+        check(follow.Tick(500, 1f / 60) == 500, "The first follow sample snaps to the safe distance");
+        follow.Tick(60, 1f / 60, 90);
+        float retracted = follow.Distance;
+        check(retracted < 500 && retracted > 90, "An occluder eases the boom in");
+        for (int i = 0; i < 10; i++) follow.Tick(500, 1f / 60, 90);
+        check(follow.Distance == retracted, "The occlusion hold suppresses an immediate push-out");
+        for (int i = 0; i < 90; i++) follow.Tick(500, 1f / 60, 90);
+        check(follow.Distance > retracted + 1, "The boom extends after the hold expires");
+        for (int i = 0; i < 240; i++) follow.Tick(20, 1f / 60, 90);
+        check(follow.Distance >= 90 && follow.Distance < 95,
+            "A sustained occluder never moves the boom below the minimum");
 
         // An alpha byte of 100 is ASCII 'd': the former name scanner consumed
         // it as part of 'Alpha' and silently used the wrong default colour.
@@ -57,6 +87,57 @@ internal static class Pal4RegressionChecks
         if (Directory.Exists(Path.Combine(root, "gamedata"))) root = Path.Combine(root, "gamedata");
         using var library = new Pal4ScriptLibrary(Path.Combine(root, "script.cpk"));
         using var sceneData = new Pal4SceneData(Path.Combine(root, "scenedata.cpk"));
+
+        // EVF trigger diagnostics: the 韩菱纱 volume is a prism, and the
+        // point test must agree with the geometry the crossing path uses.
+        var hanTrigger = sceneData.GetTriggers("M01", "1")?
+            .FirstOrDefault(trigger => trigger.Name == "ev_M01_1_6");
+        check(hanTrigger != null, "M01/1 exposes the 韩菱纱 trigger volume");
+        var insideHan = new Vector3(-1070f, 45f, 1980f);
+        check(hanTrigger != null && Pal4BlockCollision.IsInsideTriggerBounds(hanTrigger, insideHan),
+            "The 韩菱纱 trigger quad reports points within its bounds");
+        check(hanTrigger != null && !Pal4BlockCollision.IsInsideTriggerBounds(hanTrigger, new Vector3(0f, 45f, 0f)),
+            "The trigger bounds test rejects points outside the quad");
+        var triggerGame = new Pal4GameSession(library) { SceneData = sceneData };
+        check(triggerGame.StartScene("M01", "1"), "M01/1 starts for trigger diagnostics");
+        triggerGame.DebugSetPlayerPosition(insideHan - new Vector3(0f, 5f, 0f));
+        string triggerState = triggerGame.DebugTriggerState();
+        check(triggerState.Contains("ev_M01_1_6") && triggerState.Contains("global0="),
+            "trigger-state lists the volume containing the player and the story global");
+
+        // A trigger face can be crossed twice in consecutive frames. The first
+        // script owns the lane; the duplicate must not queue a replay.
+        var dedup = new Pal4GameSession(library) { SceneData = sceneData };
+        dedup.StartAtStoryPoint(Pal4StoryPoints.Find("qingluan-after-opening")!);
+        Settle(dedup);
+        check(dedup.FireTrigger("ev_M01_1_6"), "The 韩菱纱 trigger starts");
+        check(dedup.FireTrigger("ev_M01_1_6"), "A duplicate crossing is accepted as a no-op");
+        check(dedup.DebugTriggerState().Contains("queue=0"),
+            "The duplicate trigger never enters the event queue");
+        check(dedup.StartScene("Q03", "Q03S"), "An explicit scene jump starts");
+        string resetState = dedup.DebugTriggerState();
+        check(resetState.Contains("eventVm=False") && resetState.Contains("queue=0"),
+            "An explicit scene jump resets the old EVF lane");
+
+        // Weapons are driven by script equipment events, not by action clips.
+        var equipment = new Pal4GameSession(library);
+        check(!equipment.IsWeaponEquippedForModel("101"),
+            "Party weapons start hidden until a script equips one");
+        Call(equipment, "giAddPlayerEquip", 0, 3501);
+        check(equipment.IsWeaponEquippedForModel("101"),
+            "giAddPlayerEquip makes the script-equipped weapon visible");
+        Call(equipment, "giRemoveEquipment", 3501, 0);
+        check(!equipment.IsWeaponEquippedForModel("101"),
+            "giRemoveEquipment hides the weapon again");
+        Call(equipment, "giAddPlayerEquip", uint.MaxValue, 3600);
+        check(equipment.IsWeaponEquippedForModel("101") &&
+              equipment.IsWeaponEquippedForModel("103") &&
+              equipment.IsWeaponEquippedForModel("106") &&
+              equipment.IsWeaponEquippedForModel("105"),
+            "giAddPlayerEquip(-1) equips every party slot");
+        Call(equipment, "giRemoveEquipment", 3600, 0);
+        check(!equipment.IsWeaponEquippedForModel("223"),
+            "Non-party NPC models never use the party weapon slots");
 
         // Q03S entrance arrows are Animated GOBs: OT01.dff + OT01.anm. The
         // original oscillates its pieces along local Z for ~1.53 s, looping.
@@ -141,6 +222,39 @@ internal static class Pal4RegressionChecks
         fade.SetScreenFade(0f, 1f, 0f, white: false);
         check(Math.Abs(fade.ScreenFadeAlpha - 1f) < 0.001f,
             "Zero-duration flash snaps to its target");
+
+        // giCGEffPlay keeps at most one full-screen effect; giCGEffStop clears
+        // it. The 石沉溪洞 father memory uses 11 (old TV, the sepia look).
+        var cg = new Pal4GameSession(library);
+        check(cg.CgEffect == -1 && cg.CgEffectRevision == 0,
+            "No full-screen CG effect is active by default");
+        Call(cg, "giCGEffPlay", 11);
+        check(cg.CgEffect == Pal4CgEffects.OldTelevision && cg.CgEffectRevision == 1,
+            "giCGEffPlay(11) starts the old-TV memory grade");
+        Call(cg, "giCGEffPlay", 5);
+        check(cg.CgEffect == Pal4CgEffects.MotionBlur && cg.CgEffectRevision == 2,
+            "A new CG effect replaces the active one");
+        Call(cg, "giCGEffStop");
+        check(cg.CgEffect == -1 && cg.CgEffectRevision == 3,
+            "giCGEffStop clears the active CG effect");
+        Call(cg, "giCGEffStop");
+        check(cg.CgEffect == -1 && cg.CgEffectRevision == 3,
+            "Repeated giCGEffStop is a no-op");
+        check(Pal4CgEffects.IsKnown(11) && !Pal4CgEffects.IsKnown(15) &&
+              Pal4CgEffects.Name(11) == "old-tv",
+            "CG effect ids document the shipped 0..14 table");
+
+        // Q01/Q01 init runs the father memory when story global 0 is 10601;
+        // the cutscene brackets itself with giCGEffPlay(11)/giCGEffStop.
+        var memory = new Pal4GameSession(library) { SceneData = sceneData };
+        memory.SetSharedGlobal(0, 10601);
+        check(memory.StartScene("Q01", "Q01"), "The father-memory block starts");
+        for (int frame = 0; frame < 400 && memory.CgEffect != Pal4CgEffects.OldTelevision; frame++)
+        {
+            memory.Tick(0.05f);
+        }
+        check(memory.CgEffect == Pal4CgEffects.OldTelevision,
+            "The 石沉溪洞 father memory raises giCGEffPlay(11)");
 
         var game = new Pal4GameSession(library) { SceneData = sceneData };
         check(game.StartNewGame() && game.GetSharedGlobal(0) == 0 &&

@@ -25,6 +25,7 @@ internal sealed class Pal4SoundPlayback : IDisposable
     private long _tick;
     private int _played;
     private int _failed;
+    private float _volume = 1f;
 
     /// <summary>Diagnostics for the <c>sound-stats</c> automation command.</summary>
     public string Summary =>
@@ -90,7 +91,7 @@ internal sealed class Pal4SoundPlayback : IDisposable
         // mode 0 is an infinite current-slot loop; positive modes repeat that
         // many times. Detached requests (mode < 0) always loop.
         int loopCount = mode <= 0 ? -1 : mode;
-        int handle = UPal3AudioHelper.PlayAudio(data, WavAudioType, SfxVolume, loopCount);
+        int handle = UPal3AudioHelper.PlayAudio(data, WavAudioType, SfxVolume * _volume, loopCount);
         if (handle == 0)
         {
             _failed++;
@@ -109,7 +110,7 @@ internal sealed class Pal4SoundPlayback : IDisposable
     {
         byte[]? data = Read(file);
         if (data == null) return 0;
-        int handle = UPal3AudioHelper.PlayAudio(data, WavAudioType, SfxVolume, loop ? -1 : 1);
+        int handle = UPal3AudioHelper.PlayAudio(data, WavAudioType, SfxVolume * _volume, loop ? -1 : 1);
         if (handle == 0)
         {
             _failed++;
@@ -124,6 +125,16 @@ internal sealed class Pal4SoundPlayback : IDisposable
         }
 
         return handle;
+    }
+
+    /// <summary>Applies the non-voice volume to live one-shots and loops.</summary>
+    public void SetVolume(float volume)
+    {
+        _volume = float.IsFinite(volume) ? Math.Clamp(volume, 0f, 1f) : 1f;
+        float effective = SfxVolume * _volume;
+        if (_current != 0) UPal3AudioHelper.SetAudioVolume(_current, effective);
+        foreach (int handle in _detached.Values) UPal3AudioHelper.SetAudioVolume(handle, effective);
+        foreach (int handle in _effectHandles) UPal3AudioHelper.SetAudioVolume(handle, effective);
     }
 
     public void StopEffect(int handle)

@@ -164,7 +164,14 @@ namespace Pal4.Core.Game
         /// prisms around fence segments. These volumes are the only authored
         /// marker; the original does not derive jumping from obstacle height.
         /// </summary>
-        public static bool IsInsideJumpZone(EvfEvent ev, Vector3 position)
+        public static bool IsInsideJumpZone(EvfEvent ev, Vector3 position) =>
+            IsInsideVolume(ev, position);
+
+        /// <summary>
+        /// Point-in-volume test for EVF prisms and flat polygons. Script
+        /// trigger volumes use the same bottom/top ring layout as jump markers.
+        /// </summary>
+        public static bool IsInsideVolume(EvfEvent ev, Vector3 position)
         {
             int count = ev.Vertices.Count;
             if (count < 3) return false;
@@ -279,6 +286,31 @@ namespace Pal4.Core.Game
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Coarse bounding-box test for EVF diagnostics. Four-corner events
+        /// are trigger quads rather than closed prisms, so the strict
+        /// point-in-volume test does not apply to them; this keeps
+        /// <c>trigger-state</c> useful for both layouts.
+        /// </summary>
+        public static bool IsInsideTriggerBounds(EvfEvent ev, Vector3 position, float margin = 20f)
+        {
+            if (ev.Vertices.Count == 0) return false;
+            float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
+            float minY = float.PositiveInfinity, maxY = float.NegativeInfinity;
+            float minZ = float.PositiveInfinity, maxZ = float.NegativeInfinity;
+            foreach (EvfTriggerVertex vertex in ev.Vertices)
+            {
+                Vec3f p = vertex.Center;
+                minX = MathF.Min(minX, p.X); maxX = MathF.Max(maxX, p.X);
+                minY = MathF.Min(minY, p.Y); maxY = MathF.Max(maxY, p.Y);
+                minZ = MathF.Min(minZ, p.Z); maxZ = MathF.Max(maxZ, p.Z);
+            }
+
+            return position.X >= minX - margin && position.X <= maxX + margin &&
+                   position.Y >= minY - margin && position.Y <= maxY + margin &&
+                   position.Z >= minZ - margin && position.Z <= maxZ + margin;
         }
 
         /// <summary>CLI diagnostic wrapper around the floor ray.</summary>

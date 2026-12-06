@@ -63,6 +63,26 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
 
     public bool BuildActive => _building;
 
+    /// <summary>
+    /// World-space point just above an NPC's current mesh bounds. PAL4
+    /// characters are roughly 65-77 units tall, so the old fixed +105 offset
+    /// floated about half a body above the head.
+    /// </summary>
+    public bool TryGetNpcHintPosition(string name, out FVector position)
+    {
+        foreach (CharacterView npc in _npcs)
+        {
+            if (!string.Equals(npc.Name, name, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!npc.Actor.IsValid()) break;
+            npc.Actor.GetActorBounds(false, out FVector origin, out FVector extent, false);
+            position = new FVector(origin.X, origin.Y, origin.Z + extent.Z + 8f);
+            return true;
+        }
+
+        position = default;
+        return false;
+    }
+
     public bool TryGetPropHintPosition(string name, out FVector position)
     {
         foreach (PropView prop in _props)
@@ -83,6 +103,12 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         // change Population during Tick; never turn that into an unbounded
         // synchronous load (or render the previous block against new poses).
         if (_building || !ReferenceEquals(_population, game.Population)) return;
+
+        // Full-screen ActDrop hides the scene; PAL4 cutscenes place their
+        // actions before the flash and rely on the action clock starting once
+        // the screen is visible (the father-memory J01 sword practice is
+        // otherwise over before the 3 s white fade clears).
+        float animationDelta = game.ScreenFadeActive ? 0f : deltaTime;
 
         // Static GOB visibility only changes when a script flips an override;
         // do not walk every prop every frame (village scenes have dozens).
@@ -123,6 +149,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         // characters beyond the mid ring are frozen. Moving/action actors keep
         // a low rate while on screen so distant cutscene shots still animate.
         Vector3 player = game.PlayerPosition;
+        Pal4CameraPose? scriptCamera = game.ScriptCameraPose;
         _samplesThisFrame = 0;
         foreach (CharacterView npc in _npcs)
         {
@@ -133,11 +160,46 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
             bool near = distanceSquared <= NearAnimationDistance * NearAnimationDistance;
             bool mid = distanceSquared <= MidAnimationDistance * MidAnimationDistance;
             bool important = pose.Moving || pose.Action != null;
+            // The free-follow LOD uses the player as its origin, but a script
+            // camera can frame a memory scene far away from the player. The
+            // father-memory idle actor (MN004/J01) is visible in camera 002
+            // yet was frozen because it sat outside the player's view cone;
+            // animate characters near the active script camera as well.
+            // Distance is measured from the camera, not the player, and keeps
+            // the existing near/mid buckets so a crowded town cutscene cannot
+            // turn every visible NPC into a 30 Hz full-budget skin upload.
+            bool cameraNear = false;
+            bool cameraMid = false;
+            if (scriptCamera is { } camera &&
+                IsFramedByScriptCamera(camera, pose.Position))
+            {
+                // Use the nearest of the camera eye and its look-at target:
+                // a wide/telephoto cutscene can frame an actor close to the
+                // target while the eye itself is far away.
+                float cameraDistanceSquared = MathF.Min(
+                    Vector3.DistanceSquared(camera.Eye, pose.Position),
+                    Vector3.DistanceSquared(camera.Target, pose.Position));
+                cameraNear = cameraDistanceSquared <= NearAnimationDistance * NearAnimationDistance;
+                cameraMid = cameraDistanceSquared <= MidAnimationDistance * MidAnimationDistance;
+            }
             bool inView = near || IsInView(player, pose, cameraYaw);
-            bool animate = pose.Visible && inView && (near || important || mid);
-            float sampleInterval = near ? 1f / 30f : mid ? 1f / 15f : 1f / 8f;
-            bool allowSample = _samplesThisFrame < MaxCharacterSamplesPerFrame;
-            if (UpdateCharacter(npc, pose, deltaTime, animate, sampleInterval, allowSample))
+            // Script actions are authoritative: sample them even when the
+            // cheap view cone rejects the actor. The camera can frame an actor
+            // outside the LOD cone during a cutscene; skipping the sample left
+            // the father-memory J01 at its stale idle pose until a later cut,
+            // when the action clock had already passed the end.
+            bool animate = pose.Visible &&
+                (pose.Action != null || cameraNear || cameraMid ||
+                 (inView && (near || important || mid)));
+            float sampleInterval = cameraNear || near ? 1f / 30f
+                : cameraMid || mid ? 1f / 15f : 1f / 8f;
+            // Script actions are correctness-critical: never let the shared
+            // per-frame sample budget starve them behind idle NPCs. Camera-near
+            // actors are the cutscene focus and get the same exemption; camera
+            // mid/far actors stay in the shared budget.
+            bool allowSample = pose.Action != null || cameraNear ||
+                _samplesThisFrame < MaxCharacterSamplesPerFrame;
+            if (UpdateCharacter(game, npc, pose, animationDelta, animate, sampleInterval, allowSample))
             {
                 _samplesThisFrame++;
             }
@@ -147,7 +209,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         {
             if (game.TryGetPlayerPose(pair.Key, out Pal4CharacterPose pose))
             {
-                UpdateCharacter(pair.Value, pose, deltaTime, animate: true,
+                UpdateCharacter(game, pair.Value, pose, animationDelta, animate: true,
                     sampleInterval: 1f / 30f, allowSample: true);
             }
             else if (pair.Value.Visible)
@@ -180,6 +242,23 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         float unrealY = -(pose.Position.X - player.X);
         float dot = unrealX * forwardX + unrealY * forwardY;
         return dot >= -0.2f * MathF.Sqrt(distanceSquared);
+    }
+
+    /// <summary>
+    /// Whether a character lies in front of the active script camera. This is
+    /// deliberately a loose cone: cutscenes may use wide shots, and an actor
+    /// just outside the frame edge should not snap back to its frozen pose.
+    /// </summary>
+    private static bool IsFramedByScriptCamera(Pal4CameraPose camera, Vector3 position)
+    {
+        Vector3 toActor = position - camera.Eye;
+        Vector3 forward = camera.Target - camera.Eye;
+        float distance = toActor.Length();
+        if (distance > 5000f) return false;
+        if (distance < 1f) return true;
+        if (forward.LengthSquared() < 1f) return true;
+        float dot = Vector3.Dot(Vector3.Normalize(toActor), Vector3.Normalize(forward));
+        return dot >= -0.1f;
     }
 
     /// <summary>Queues every GOB/NPC model of the new block for staged loading.</summary>
@@ -471,7 +550,8 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         spawnMethod: ESpawnActorCollisionHandlingMethod.AlwaysSpawn)
         ?? throw new InvalidOperationException("Cannot spawn PAL4 scene actor");
 
-    private static bool UpdateCharacter(CharacterView view, Pal4CharacterPose pose, float deltaTime,
+    private static bool UpdateCharacter(Pal4GameSession game, CharacterView view,
+        Pal4CharacterPose pose, float deltaTime,
         bool animate, float sampleInterval = 1f / 30f, bool allowSample = true)
     {
         if (view.Visible != pose.Visible)
@@ -500,8 +580,15 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
             view.HasTransform = true;
         }
 
-        return animate && view.Model.Tick(deltaTime, pose.Moving, pose.Running,
-            pose.Moving ? null : pose.Action, sampleInterval, allowSample);
+        view.Model.SetWeaponDrawn(game.IsWeaponEquippedForModel(view.Model.ActorId));
+        // Script actions must keep their clock even while the actor is outside
+        // the animation LOD. Otherwise a cutscene action set before a camera
+        // cut starts from time zero only when it becomes visible, and can miss
+        // the dialogue it belongs to (the father-memory J01 practice).
+        bool clock = animate || pose.Action != null;
+        if (!clock) return false;
+        return view.Model.Tick(deltaTime, pose.Moving, pose.Running,
+            pose.Moving ? null : pose.Action, sampleInterval, allowSample && animate);
     }
 
     private void ClearScene()

@@ -48,6 +48,9 @@ public partial class APal4Driver : AActor
     private Pal4MoviePlayback? _movies;
     private Pal4MusicPlayback? _music;
     private Pal4SoundPlayback? _sounds;
+    private Pal4AudioSettings? _audioSettings;
+    private Pal4AudioMenu? _audioMenu;
+    private float _voiceVolume = 1f;
     private Pal4DialogPortraits? _portraits;
     private AActor? _player;
     private AActor? _camera;
@@ -71,8 +74,10 @@ public partial class APal4Driver : AActor
     private Pal4ScenePopulation? _shownPopulation;
     private (string? Scene, string? Block) _cameraBlock;
     private float? _freeCameraYaw;
-    private float _cameraDistance = -1f;
+    private readonly Pal4FollowCameraDistance _followDistance = new();
     private bool _nightMode;
+    private int _cgEffect = -1;
+    private int _cgEffectRevision = -1;
     private int _shownDialogCount;
     private string? _voiceDirectory;
     private int _dialogVoiceHandle;
@@ -170,6 +175,7 @@ public partial class APal4Driver : AActor
         _music = new Pal4MusicPlayback(dataRoot);
         _sounds?.Dispose();
         _sounds = new Pal4SoundPlayback(dataRoot);
+        ApplyAudioSettings(save: false);
 
         FVector2D viewport = UWidgetLayoutLibrary.ViewportSize;
         double viewportScale = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
@@ -392,7 +398,7 @@ public partial class APal4Driver : AActor
             // below; menus collapse it instead of dimming it under a backdrop.
             UpdateStoryProgress(game);
             UpdateCompass(game);
-            UpdateNightMode(game);
+            UpdateDisplayGrade(game);
             _autoSaveCooldown = Math.Max(0f, _autoSaveCooldown - deltaTime);
             if (_saveMenu != null)
             {
@@ -628,7 +634,12 @@ public partial class APal4Driver : AActor
         // actor slides to the target in an idle/gesture pose.
         using (_tickProfile.Trace("PAL4.Leader.Update"))
         {
-            _playerView?.Tick(simulationDelta, moving, running, moving ? null : game.PlayerAction);
+            _playerView?.Tick(game.ScreenFadeActive ? 0f : simulationDelta,
+                moving, running, moving ? null : game.PlayerAction);
+            if (_playerView != null)
+            {
+                _playerView.SetWeaponDrawn(game.IsWeaponEquippedForModel(_playerView.ActorId));
+            }
         }
         _tickProfile.Step("leader", ref start);
         UpdatePlayerAndCamera(game, simulationDelta);
@@ -648,6 +659,33 @@ public partial class APal4Driver : AActor
         // frame so cutscene hits stay on their authored cue.
         _sounds?.Tick(game);
         _tickProfile.End("simulation", start);
+    }
+
+    private static string AudioSettingsPath =>
+        Path.Combine(UProjectFileLibrary.SavedDirectory, "PAL4Audio.json");
+
+    private Pal4AudioSettings AudioSettings =>
+        _audioSettings ??= Pal4AudioSettings.Load(AudioSettingsPath);
+
+    /// <summary>The BGM slider also scales 2D/EFT effects; voice is separate.</summary>
+    private void ApplyAudioSettings(bool save)
+    {
+        Pal4AudioSettings settings = AudioSettings;
+        _music?.SetVolume(settings.BgmVolume);
+        _sounds?.SetVolume(settings.BgmVolume);
+        _voiceVolume = settings.VoiceVolume;
+        if (_dialogVoiceHandle != 0)
+        {
+            UPal3AudioHelper.SetAudioVolume(_dialogVoiceHandle, _voiceVolume);
+        }
+
+        if (save) settings.Save(AudioSettingsPath);
+    }
+
+    private void CloseAudioMenu()
+    {
+        _audioMenu?.Dispose();
+        _audioMenu = null;
     }
 
     public string ExecutePal4Command(string command, string argument)
@@ -702,7 +740,11 @@ public partial class APal4Driver : AActor
                 ? "ok" : "bad-args";
         }
 
-        if (command == "sound-stats") return _sounds?.Summary ?? "no-session";
+        if (command == "sound-stats")
+        {
+            string summary = _sounds?.Summary ?? "no-session";
+            return $"{summary} bgm={AudioSettings.BgmVolume:0.##} voice={AudioSettings.VoiceVolume:0.##}";
+        }
 
         if (command == "start-story")
         {
@@ -821,6 +863,7 @@ public partial class APal4Driver : AActor
                        $"menuOpen={_gameMenu != null} autoDialogue={game.AutoDialogueEnabled} dialogVisible={game.IsDialogVisible} " +
                        $"bgm={game.CurrentMusic ?? "-"} facingYaw={_player?.ActorRotation.Yaw:F1} cameraYaw={_camera?.ActorRotation.Yaw:F1} " +
                        $"cameraShot={game.ScriptCameraShot ?? "-"} cameraMoving={game.IsCameraMoving} cameraEye={_camera?.ActorLocation} " +
+                       $"cameraDist={_followDistance.Distance:0.#} " +
                        $"interaction={game.GetNpcInteractionTarget()?.Name ?? game.GetInteractionTarget()?.Name ?? "-"}";
             case "stub-stats":
             {
@@ -1119,11 +1162,14 @@ public partial class APal4Driver : AActor
                 return $"canWalk={game.CanWalk} locked={game.IsPlayerLocked} vm={game.Vm.IsRunning} " +
                        $"moving={game.IsPlayerMoving} pending={game.PendingArenaLoad != null} " +
                        $"worldLoad={_worldLoadActive} pinned={_loadingPinned} screen={_sceneLoading != null} " +
-                       $"stick={_touchStick.Visible} visible={game.PlayerVisible} night={game.IsNight}";
+                       $"stick={_touchStick.Visible} visible={game.PlayerVisible} night={game.IsNight} " +
+                       $"cg={game.CgEffect}";
             case "script-fn":
                 return game.Scene is { } scriptScene && game.StartFunction(scriptScene, argument)
                     ? "ok"
                     : "failed";
+            case "trigger-state":
+                return game.DebugTriggerState();
             case "jump-info":
             {
                 Vector3 landing = default;
@@ -1193,6 +1239,18 @@ public partial class APal4Driver : AActor
 
     private bool TickGameMenu(Pal4GameSession game, bool openFromTouch)
     {
+        if (_audioMenu is { } audio)
+        {
+            // The game menu stays behind the panel; drop any clicks/Tab action
+            // it captured so closing the panel cannot replay a stale command.
+            if (_gameMenu is { } behind)
+            {
+                while (behind.ConsumeClickedButton(out _)) { }
+            }
+
+            if (!audio.Tick()) CloseAudioMenu();
+            return true;
+        }
         if (_gameMenu is { } menu)
         {
             if (menu.ConsumeClickedButton(out var action)) HandleGameMenuAction(game, action.ToString());
@@ -1255,6 +1313,19 @@ public partial class APal4Driver : AActor
                 RemoveGameMenu();
                 OpenStoryMenu(withMazeExits: true);
                 return "ok";
+            case "pal4_menu_audio" when _gameMenu != null:
+                if (_audioMenu != null) return "ok";
+                _audioMenu = Pal4AudioMenu.TryCreate(AudioSettings,
+                    () => ApplyAudioSettings(save: true));
+                return _audioMenu != null ? "ok" : "unavailable";
+            case "pal4_audio_close" when _audioMenu != null:
+                CloseAudioMenu();
+                return "ok";
+            case "pal4_audio_bgm_minus" when _audioMenu != null:
+            case "pal4_audio_bgm_plus" when _audioMenu != null:
+            case "pal4_audio_voice_minus" when _audioMenu != null:
+            case "pal4_audio_voice_plus" when _audioMenu != null:
+                return _audioMenu.HandleAction(action) ? "ok" : "unavailable";
             case "pal4_menu_resume" when _gameMenu != null:
                 RemoveGameMenu();
                 RestoreGameplayInput();
@@ -1292,6 +1363,7 @@ public partial class APal4Driver : AActor
 
     private void RemoveGameMenu()
     {
+        CloseAudioMenu();
         if (_gameMenu == null) return;
         URuntimeJsonWidgetLibrary.RemoveJsonWidget(_gameMenu);
         _gameMenu = null;
@@ -2355,6 +2427,7 @@ public partial class APal4Driver : AActor
         _music = new Pal4MusicPlayback(dataRoot);
         _sounds?.Dispose();
         _sounds = new Pal4SoundPlayback(dataRoot);
+        ApplyAudioSettings(save: false);
 
         // Remember the folder the game actually started from so the next
         // launch does not need the environment variable.
@@ -2399,6 +2472,17 @@ public partial class APal4Driver : AActor
                 : point != null
                     ? $"Cannot start story point '{point.Id}'."
                     : "Cannot start the PAL4 NewGame script.");
+        }
+
+        // Direct session starts (title story points / load-save) never pass
+        // through giArenaLoad, so TickSceneLoading cannot fill the
+        // "前往<map>" row. Seed it from the requested block here.
+        string? initialScene = point?.Scene ?? restore?.Scene;
+        string? initialBlock = point?.Block ?? restore?.Block;
+        if (_sceneLoading != null && initialScene != null && initialBlock != null)
+        {
+            _sceneLoading.SetDestination(DescribeLoadingDestination(game, initialScene, initialBlock));
+            _sceneLoading.SetTask("正在准备场景", $"{initialScene}/{initialBlock}");
         }
 
         string cachePath = Path.GetFullPath(Path.Combine(UProjectFileLibrary.SavedDirectory, "Movies", "PAL4"));
@@ -2458,6 +2542,8 @@ public partial class APal4Driver : AActor
         _autoSaveWaitForWalk = false;
         _autoSaveCooldown = 0f;
         _nightMode = false;
+        _cgEffect = -1;
+        _cgEffectRevision = -1;
         _worldAssets?.Dispose();
         _worldAssets = null;
         _worldLoadActive = false;
@@ -2792,7 +2878,9 @@ public partial class APal4Driver : AActor
         _cameraLens.AspectRatioAxisConstraint = EAspectRatioAxisConstraint.AspectRatio_MaintainXFOV;
         _cameraLens.FieldOfView = GetCameraFieldOfView();
         ConfigureCameraLens(_cameraLens);
-        ApplyNightMode(_nightMode);
+        _cgEffect = -1;
+        _cgEffectRevision = -1;
+        ApplyDisplayGrade();
         UGameplayStatics.GetPlayerController(0)?.SetViewTargetWithBlend(_camera, 0f);
     }
 
@@ -2854,7 +2942,7 @@ public partial class APal4Driver : AActor
         {
             _cameraBlock = block;
             _freeCameraYaw = null;
-            _cameraDistance = -1f;
+            _followDistance.Reset();
         }
 
         if ((game.DebugCameraPose ?? game.ScriptCameraPose) is { } scripted)
@@ -2862,7 +2950,7 @@ public partial class APal4Driver : AActor
             ApplyCamera(scripted);
             // Returning from a scripted shot re-initializes the follow
             // distance instead of easing from a completely different pose.
-            _cameraDistance = -1f;
+            _followDistance.Reset();
             return;
         }
 
@@ -2877,17 +2965,19 @@ public partial class APal4Driver : AActor
             ? _sceneData?.ConstrainCamera(scene, sceneBlock, focus, desiredEye) ?? desiredEye
             : desiredEye;
 
-        // The occlusion probe can shorten the boom instantly; ease the boom
-        // length so a wall does not snap the camera into the player. Pulling
-        // in is fast (avoid seeing through the wall), extending is slower.
+        // The collision probe can shorten the boom abruptly. Ease both
+        // directions (retract faster than extend) and hold the retracted
+        // length briefly so a wall edge cannot pump the camera. The floor
+        // keeps the boom off the character's body in tight corners.
         Vector3 desiredOffset = desiredEye - focus;
         Vector3 constrainedOffset = eye - focus;
         float targetDistance = constrainedOffset.Length();
-        _cameraDistance = Pal4CameraPose.SmoothFollowDistance(_cameraDistance, targetDistance, deltaTime);
+        float minimumDistance = closeFollow ? 120f : 150f;
+        _followDistance.Tick(targetDistance, deltaTime, minimumDistance);
 
         if (desiredOffset.LengthSquared() > 1e-6f)
         {
-            eye = focus + Vector3.Normalize(desiredOffset) * _cameraDistance;
+            eye = focus + Vector3.Normalize(desiredOffset) * _followDistance.Distance;
         }
 
         var follow = new Pal4CameraPose(eye, focus, 0);
@@ -3061,7 +3151,12 @@ public partial class APal4Driver : AActor
         // Pal4GameSession.TryInteract: an NPC first, then a nearby GOB.
         if (game.GetNpcInteractionTarget() is { } npc && game.TryGetNpcPose(npc.Name, out var npcPose))
         {
-            position = Pal4WorldView.ToUnreal(npcPose.Position.X, npcPose.Position.Y + 105f, npcPose.Position.Z);
+            // Follow the character's actual mesh top (65-77 units tall) instead
+            // of the old fixed +105, which floated half a body above the head.
+            position = _sceneEntities != null &&
+                _sceneEntities.TryGetNpcHintPosition(npc.Name, out FVector aboveNpc)
+                ? aboveNpc
+                : Pal4WorldView.ToUnreal(npcPose.Position.X, npcPose.Position.Y + 82f, npcPose.Position.Z);
             prompt = Pal4TouchStick.IsSupported ? "对话" : "E  对话";
         }
         else if (game.GetInteractionTarget() is { } target)
@@ -3257,31 +3352,84 @@ public partial class APal4Driver : AActor
         _compass.Update(heading, !menuOpen);
     }
 
-    private void UpdateNightMode(Pal4GameSession game)
+    private void UpdateDisplayGrade(Pal4GameSession game)
     {
-        if (game.IsNight == _nightMode) return;
-        _nightMode = game.IsNight;
-        ApplyNightMode(_nightMode);
-        AddDiagnosticLog($"[light] night={_nightMode}");
+        bool night = game.IsNight;
+        if (night == _nightMode && game.CgEffectRevision == _cgEffectRevision) return;
+        bool nightChanged = night != _nightMode;
+        _nightMode = night;
+        _cgEffect = game.CgEffect;
+        _cgEffectRevision = game.CgEffectRevision;
+        ApplyDisplayGrade();
+        if (nightChanged) AddDiagnosticLog($"[light] night={_nightMode}");
+        AddDiagnosticLog(_cgEffect >= 0
+            ? $"[cg] effect={_cgEffect} ({Pal4CgEffects.Name(_cgEffect)})"
+            : "[cg] effect=off");
     }
 
     /// <summary>
-    /// Port-side approximation for giSetTempGameState(1). This display grade
-    /// is separate from the original EFT weather restored by Pal4EffectView;
-    /// the original D3D9 capture does not establish these gain coefficients.
+    /// Composes the base night grade with the active giCGEffPlay full-screen
+    /// effect. Type 11 is the engine's 老电视 look used by the 石沉溪洞 father
+    /// memory: desaturated warm tint with a vignette and light film grain.
+    /// Types the scripts do not reach are recorded in the session but leave
+    /// the display grade neutral instead of guessing.
     /// </summary>
-    private void ApplyNightMode(bool night)
+    private void ApplyDisplayGrade()
     {
         if (_cameraLens == null) return;
-        FPostProcessSettings settings = _cameraLens.PostProcessSettings;
-        settings.Override_ColorGain = night;
-        settings.Override_ColorSaturation = night;
-        if (night)
+        bool night = _nightMode;
+        FVector4 gain = night ? new FVector4(0.40, 0.47, 0.78, 1.0) : new FVector4(1, 1, 1, 1);
+        FVector4 saturation = night ? new FVector4(0.82, 0.82, 0.82, 1.0) : new FVector4(1, 1, 1, 1);
+        float vignette = 0f;
+        float grain = 0f;
+        float bloom = 0f;
+        float motionBlur = 0f;
+        bool overrideBloom = false;
+        switch (_cgEffect)
         {
-            settings.ColorGain = new FVector4(0.40, 0.47, 0.78, 1.0);
-            settings.ColorSaturation = new FVector4(0.82, 0.82, 0.82, 1.0);
+            case Pal4CgEffects.Grayscale:
+                saturation = new FVector4(0, 0, 0, 1);
+                break;
+            case Pal4CgEffects.SoftBright:
+                gain = new FVector4(gain.X * 1.18, gain.Y * 1.18, gain.Z * 1.18, 1);
+                bloom = 2.5f;
+                overrideBloom = true;
+                break;
+            case Pal4CgEffects.Bright:
+                gain = new FVector4(gain.X * 1.45, gain.Y * 1.45, gain.Z * 1.45, 1);
+                break;
+            case Pal4CgEffects.MotionBlur:
+                motionBlur = 1f;
+                break;
+            case Pal4CgEffects.Frame:
+                vignette = 0.85f;
+                break;
+            case Pal4CgEffects.OldTelevision:
+                saturation = new FVector4(saturation.X * 0.18, saturation.Y * 0.18, saturation.Z * 0.18, 1);
+                gain = new FVector4(gain.X * 1.35, gain.Y * 1.12, gain.Z * 0.68, 1);
+                vignette = 0.5f;
+                grain = 0.12f;
+                break;
+            case Pal4CgEffects.RedScreen:
+                gain = new FVector4(gain.X * 1.35, gain.Y * 0.60, gain.Z * 0.60, 1);
+                saturation = new FVector4(saturation.X * 0.85, saturation.Y * 0.85, saturation.Z * 0.85, 1);
+                vignette = 0.25f;
+                break;
         }
 
+        FPostProcessSettings settings = _cameraLens.PostProcessSettings;
+        settings.Override_ColorGain = true;
+        settings.ColorGain = gain;
+        settings.Override_ColorSaturation = true;
+        settings.ColorSaturation = saturation;
+        settings.Override_VignetteIntensity = true;
+        settings.VignetteIntensity = vignette;
+        settings.Override_FilmGrainIntensity = grain > 0f;
+        settings.FilmGrainIntensity = grain;
+        settings.Override_BloomIntensity = overrideBloom;
+        if (overrideBloom) settings.BloomIntensity = bloom;
+        settings.Override_MotionBlurAmount = motionBlur > 0f;
+        if (motionBlur > 0f) settings.Amount = motionBlur;
         _cameraLens.PostProcessSettings = settings;
     }
 
@@ -3382,7 +3530,8 @@ public partial class APal4Driver : AActor
             string path = Path.Combine(_voiceDirectory, voice + ".mp3");
             if (!File.Exists(path)) return false;
 
-            _dialogVoiceHandle = UPal3AudioHelper.PlayAudio(File.ReadAllBytes(path), MpegAudioType, 1f, 1);
+            _dialogVoiceHandle = UPal3AudioHelper.PlayAudio(File.ReadAllBytes(path),
+                MpegAudioType, _voiceVolume, 1);
             if (_dialogVoiceHandle != 0)
             {
                 UnrealSharp.Log.UnrealLogger.Log("Pal4", $"[pal4] playing dialogue voice '{voice}'");

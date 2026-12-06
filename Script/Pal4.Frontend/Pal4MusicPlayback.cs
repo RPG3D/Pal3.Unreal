@@ -13,6 +13,7 @@ internal sealed class Pal4MusicPlayback : IDisposable
     private int _revision;
     private int _handle;
     private bool _muted;
+    private float _volume = 1f;
 
     public Pal4MusicPlayback(string? dataRoot)
     {
@@ -33,7 +34,7 @@ internal sealed class Pal4MusicPlayback : IDisposable
 
         if (_handle != 0 && _muted != muted)
         {
-            UPal3AudioHelper.SetAudioVolume(_handle, muted ? 0f : MusicVolume);
+            UPal3AudioHelper.SetAudioVolume(_handle, muted ? 0f : MusicVolume * _volume);
         }
         _muted = muted;
 
@@ -42,7 +43,8 @@ internal sealed class Pal4MusicPlayback : IDisposable
         try
         {
             byte[] music = pending.GetAwaiter().GetResult();
-            _handle = UPal3AudioHelper.PlayAudio(music, APal4Driver.MpegAudioType, muted ? 0f : MusicVolume, -1);
+            _handle = UPal3AudioHelper.PlayAudio(music, APal4Driver.MpegAudioType,
+                muted ? 0f : MusicVolume * _volume, -1);
             if (_handle != 0) UnrealLogger.Log("Pal4", $"[pal4] playing BGM '{track}'");
             else UnrealLogger.LogWarning("Pal4", $"[pal4] audio could not start for BGM '{track}'");
         }
@@ -50,6 +52,13 @@ internal sealed class Pal4MusicPlayback : IDisposable
         {
             UnrealLogger.LogWarning("Pal4", $"[pal4] cannot read BGM '{track}': {error.Message}");
         }
+    }
+
+    /// <summary>Applies the user's music volume to the live track immediately.</summary>
+    public void SetVolume(float volume)
+    {
+        _volume = float.IsFinite(volume) ? Math.Clamp(volume, 0f, 1f) : 1f;
+        if (_handle != 0) UPal3AudioHelper.SetAudioVolume(_handle, _muted ? 0f : MusicVolume * _volume);
     }
 
     public void Stop()

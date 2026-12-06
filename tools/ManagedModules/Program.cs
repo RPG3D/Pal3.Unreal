@@ -30,13 +30,16 @@ if (!options.ContainsKey("verify"))
         // Target switches can invalidate generated output DLLs while their UHT
         // source stays unchanged. Prepare the normal glue before user projects.
         Run(uat, ["BuildUserGlue", "-ScriptsForProject=" + Path.Combine(root, "SharpDemo.uproject"), "-Project=" + Path.Combine(root, "SharpDemo.uproject"),
-            "-ScriptDir=" + Path.Combine(root, "Plugins/UnrealSharp/Build/Scripts"),
+            "-ScriptDir=" + root,
+            "-NoCompile",
             "-TargetType=Editor", "-TargetConfiguration=" + plan.Configuration,
             "-OutputDirectory=" + destination], root);
     }
-    // Scope UAT's build records to the same project root the Cook child uses.
-    // Keep discovery restricted to this plugin's scripts, excluding Saved backups.
-    var command = new List<string> { plan.IsEditor ? "BuildUserSolution" : plan.IsMobile ? "PackageProjectMobile" : "PackageProject", "-ScriptsForProject=" + Path.Combine(root, "SharpDemo.uproject"), "-Project=" + Path.Combine(root, "SharpDemo.uproject"), "-ScriptDir=" + Path.Combine(root, "Plugins/UnrealSharp/Build/Scripts") };
+    // Scope UAT to the project root, matching UnrealSharp's editor
+    // BuildArguments. Passing the plugin's Build/Scripts root as well makes
+    // UAT load a second UnrealSharp.Automation.json and duplicate the
+    // automation csproj build-record key.
+    var command = new List<string> { plan.IsEditor ? "BuildUserSolution" : plan.IsMobile ? "PackageProjectMobile" : "PackageProject", "-ScriptsForProject=" + Path.Combine(root, "SharpDemo.uproject"), "-Project=" + Path.Combine(root, "SharpDemo.uproject"), "-ScriptDir=" + root, "-NoCompile" };
     // PublishDir is shared by the projects in the SDK-generated solution.
     // MSBuild incremental cleanup must not remove Glue DLLs that later projects
     // still resolve from Binaries/Managed. Stage user output/dependencies separately.

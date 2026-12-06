@@ -7,12 +7,41 @@ namespace Pal4.Core.Formats;
 
 public readonly record struct Pal4CameraPose(Vector3 Eye, Vector3 Target, float Roll)
 {
-    /// <summary>The collision distance is a hard bound; only extension is eased.</summary>
-    public static float SmoothFollowDistance(float previous, float safeDistance, float deltaSeconds)
+    public const float FollowRetractRate = 4.5f;
+    public const float FollowExtendRate = 1.6f;
+    public const float FollowDeadband = 2f;
+
+    /// <summary>
+    /// Eases the free-follow boom toward the collision-safe distance. Both
+    /// directions are smoothed: retraction stays faster so a wall is not
+    /// visible for long, while extension is slower to avoid pumping when an
+    /// occluder flickers. <paramref name="minDistance"/> keeps the camera off
+    /// the character even when the probe reports a very short boom.
+    /// Scripted camera shots do not use this function.
+    /// </summary>
+    public static float SmoothFollowDistance(float previous, float safeDistance,
+        float deltaSeconds, float minDistance = 0f)
     {
-        if (previous < 0) return safeDistance;
-        float alpha = 1f - MathF.Exp(-6f * Math.Clamp(deltaSeconds, 0f, 0.1f));
-        return MathF.Min(safeDistance, previous + (safeDistance - previous) * alpha);
+        float floor = float.IsFinite(minDistance) ? MathF.Max(0f, minDistance) : 0f;
+        if (!float.IsFinite(safeDistance))
+        {
+            safeDistance = previous >= 0f && float.IsFinite(previous) ? previous : floor;
+        }
+
+        float target = MathF.Max(safeDistance, floor);
+        if (previous < 0f || !float.IsFinite(previous)) return target;
+
+        float dt = float.IsFinite(deltaSeconds) ? Math.Clamp(deltaSeconds, 0f, 0.1f) : 0f;
+        if (dt <= 0f || MathF.Abs(target - previous) <= FollowDeadband)
+        {
+            // The deadband must not preserve a boom that is already below the
+            // caller's floor (e.g. after raising the minimum on a mode switch).
+            return MathF.Max(floor, previous);
+        }
+
+        float rate = target < previous ? FollowRetractRate : FollowExtendRate;
+        float alpha = 1f - MathF.Exp(-rate * dt);
+        return MathF.Max(floor, previous + (target - previous) * alpha);
     }
 }
 

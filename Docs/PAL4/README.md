@@ -4,12 +4,13 @@
 
 ## 当前进展
 
-- **启动与界面**。GameHost 三款游戏同屏。选 PAL4 进入标题页：标题页直接渲染原版 `MainWindow.xml`（统一比例 + 四边锚点，剧情点按钮复用去字后的旧的回忆椭圆三态贴图），背后是原版 `ZJM.bsp` 3D 场景；暂停/项目菜单仍由 CEGUI XML 转 JSON UMG。再由原版 `NewGame` 脚本按顺序播放两段 CG。
+- **启动与界面**。GameHost 三款游戏同屏，启动页左下角显示 `powered by UnrealEngine  UnrealSharp  OpenPAL3  PAL3.Unity`。选 PAL4 进入标题页：标题页直接渲染原版 `MainWindow.xml`（统一比例 + 四边锚点，剧情点按钮复用去字后的旧的回忆椭圆三态贴图），背后是原版 `ZJM.bsp` 3D 场景；暂停/项目菜单仍由 CEGUI XML 转 JSON UMG。再由原版 `NewGame` 脚本按顺序播放两段 CG。
 - **序章玩法**。Win64 UE 已从 CG 后跑到屋外，通过门口事件走进房间，靠近装备按 E 拿到剑和弓，回到屋外恢复移动，剧情进度 `10300`。从 `M01/1` 起跑的后续路线在 CLI 共推进 188 句对白，往返石沉溪洞后到 `11100`；墓室段已越过 `giUnknown` 解锁点，木屋 Q01/N02、N03 房间入口回退到 `Q01_N01_init`，分别推进到 `11500` 和 `M02/1` 20200。
 - **对白与声音**。语音、对白头像、自动或手动推进和场景 BGM 已接通。CG 在 Mac 上没有引擎内 Bink 1 解码器，首次播放把 `.bik` 转成 `Saved/Movies/PAL4/*.mp4` 缓存（优先 ffmpeg，找不到时用 VLC 的 libavcodec 兜底；ffmpeg 可执行 `sudo port install ffmpeg` 安装，或用 `RUNTIME_BINK_FFMPEG` 指定）；缓存命中直接播放，1A/Pal4A 已生成 1.97MB/40.7MB 本地缓存。音效已按原版 `ScriptSound2d` 接入：`gi2DSoundPlay/Stop/StopID` 读取 `gamedata/PALSound/<name>.wav`（532 个 8/16-bit PCM WAV，文件名大小写不敏感），`mode<0` 返回可供 StopID 停止的 ID、`mode>=0` 进入 current 槽由 `gi2DSoundStop` 停止，块切换按原版 `ResetScriptData` 只停 detached 样本。EFT 内的 `Sound3DObject/PlaySound3DTask` 也随特效实例按任务时间和循环标志触发（263 个效果、622 个音效对象、686 个任务；现有资产全部 `Attr_Sound3D_2D=0`，走 2D 路由）。
-- **加载与过场**。首次 CG 转换和 `giArenaLoad(loading=True)` 场景切换显示原版 `layouts/loading.xml`：全屏 `heitiao` 暗底、四帧 `juaner` 精灵跟随亮条前沿、`loadinglight`/`loadingblank` 光带与进度缓动；场景切换先挂起约 0.25s 显示 loading，进入块后按帧提交 BSP 分区、GOB 和 NPC，暂停脚本与输入直到加载结束，再停留 0.5s。无 init 的房间只加载数据，由 EVF/GOB 驱动。
+- **声音设置**。游戏菜单新增「声音设置」面板：一条「音乐与音效」滑杆控制 BGM、2D 音效和 EFT 内置音效（所有非台词语音类型），一条「语音」滑杆只控制对白语音；`-`/`+` 按 10% 步进，进度条与百分比实时更新，调整立即作用到正在播放的 BGM/音效/语音并保存到 `Saved/PAL4Audio.json`（缺失或损坏回退 100%）。运行时 JSON 控件没有 slider，面板用按钮 + progressbar 实现；标题菜单暂未加入口。PIE 验证 `Script/Tools/verify_pal4_audio_settings.py`：`menu-action open` → `pal4_menu_audio`，调到 BGM 90%/语音 80% 后 `sound-stats` 与 `Saved/PAL4Audio.json` 一致，再恢复 100%；截图 `Saved/Review/Pal4AudioSettings-20261206-162933/02-audio-settings-adjusted.png`（16 项检查）。
+- **加载与过场**。首次 CG 转换和 `giArenaLoad(loading=True)` 场景切换显示原版 `layouts/loading.xml`：全屏 `heitiao` 暗底、四帧 `juaner` 精灵跟随亮条前沿、`loadinglight`/`loadingblank` 光带与进度缓动；场景切换先挂起约 0.25s 显示 loading，进入块后按帧提交 BSP 分区、GOB 和 NPC，暂停脚本与输入直到加载结束，再停留 0.5s。`giArenaLoad`、标题菜单剧情点/存档直启都会先写入「前往<地图>」和场景/块明细；后两条路径此前只创建 loading 屏、没有 seed 目的地，已补。无 init 的房间只加载数据，由 EVF/GOB 驱动。
 - **拾取与天空**。GOB `GET_ITEM` 的 `PropID`/`EquipID`/`num` 参数直接驱动内置拾取：靠近按 E 入包并隐藏对象，石头/草药不再依赖 `ExamineFunction`。`_sky.dff` 的 `yj01`/`yun` 贴图 alpha 全为 255；把它改成双面半透明材质（`M_Pal4Surface_Trans`）后，M02/1 实机天空仍有黑色区域，说明不是（或不只是）背面剔除，已记录为已知问题，按决定本轮不修。
-- **场景与镜头**。地图、物件和角色走 PAL4 独立的 RenderWare 材质。UE 适配统一使用 `(z, -x, y)`，`.cam` 控制剧情机位，PAL4 相机使用固定手动曝光。桌面端光标常驻，按住右键拖动转镜头（2.0°/px；Q/R 120°/s，触屏 200°/s）；手动移动用 225 跑速和 C03，剧情 walk/run 用原版 75/150，避免短距离走位瞬移；移动时 locomotion 优先于剧情动作（动作只在站立时播放），避免动作姿势滑步。模拟 tick 的 delta 上限 0.05s。序章室内已与 Rust 做同帧比对。
+- **场景与镜头**。地图、物件和角色走 PAL4 独立的 RenderWare 材质。UE 适配统一使用 `(z, -x, y)`，`.cam` 控制剧情机位，PAL4 相机使用固定手动曝光。桌面端光标常驻，按住右键拖动转镜头（2.0°/px；Q/R 120°/s，触屏 200°/s）；手动移动用 225 跑速和 C03，剧情 walk/run 用原版 75/150，避免短距离走位瞬移；移动时 locomotion 优先于剧情动作（动作只在站立时播放），避免动作姿势滑步。模拟 tick 的 delta 上限 0.05s。EVF 行走触发器跑在独立的 event VM 车道（队列，最多 8 条），不占用前台 VM；`CanWalk` 只由显式控制状态决定（玩家锁定/脚本移动、对白、电影、场景加载、提示框、剧情相机/镜头运动、跳跃、诗词、大地图），因此跨过 no-op 触发区不会卡移动或把自由镜头转回角色背后（客栈门口、青鸾峰木屋前的反复触发即属此类）。触发器需要接管时通过对话/镜头/加载/`giPlayerLock` 等各自的状态生效；队列在换块时清空，正在执行的换场脚本不重置。序章室内已与 Rust 做同帧比对。
 - **人物与路段实体**。云天河模型、133 根骨骼和站立、走跑及多个开场动作已接入，当前使用 CPU 蒙皮。GOB 和 NPC 跟随剧情指令显隐、移动和播放动作，覆盖青鸾峰追逐与洞口选定路段。
 
 
@@ -170,7 +171,7 @@ Android 设备已得到第一批真实事件，随后增加 `PAL4.Effects.Build/
 | [Pal4GameSession](../../Script/Pal4.Core/Game/Pal4GameSession.cs) | CLI 与 UE 的共享会话，负责 VM、场景入口解析、场景块、EVF、碰撞、交互、对白等待、BGM 选曲、`.cam` 时序、周期脚本和 75/150 移动速度 |
 | [Pal4WorldAssets](../../Script/Pal4.Core/Game/Pal4WorldAssets.cs) | 按材质拆分 BSP，定位当前块的 DDS 或 PNG 纹理、`_ltMap.cfg` 和背景 DFF |
 | [Pal4ActorAssets](../../Script/Pal4.Core/Game/Pal4ActorAssets.cs) | 读取云天河 `101` 的 DFF、贴图和 ANM，映射 HAnim 骨架与 inverse bind，采样并变形网格 |
-| [PAL4 场景实体](../../Script/Pal4.Core/Formats/ScenePopulation.cs) | 读取 GOB、NPC、交互范围、绑定脚本和参数区（拾取 `GET_ITEM`、机关/动作参数）。UE 视图处理角色和物件的显示、姿态和头顶提示位置。[UE 场景视图](../../Script/Pal4.Frontend/Pal4SceneEntitiesView.cs) |
+| [PAL4 场景实体](../../Script/Pal4.Core/Formats/ScenePopulation.cs) | 读取 GOB、NPC、交互范围、绑定脚本和参数区（拾取 `GET_ITEM`、机关/动作参数）。UE 视图处理角色和物件的显示、姿态和头顶提示位置；NPC 提示取当前网格包围盒顶部 +8（角色高约 65–77），GOB 取包围盒顶部 +16。[UE 场景视图](../../Script/Pal4.Frontend/Pal4SceneEntitiesView.cs) |
 | [Pal4.Frontend](../../Script/Pal4.Frontend) | 通过 GameHost 会话接入 UE，负责输入、相机、坐标转换、显示、音视频和对白头像 |
 | [Pal4StartMenuLayout](../../Script/Pal4.Core/UI/Pal4StartMenuLayout.cs) / [Pal4StartMenu](../../Script/Pal4.Frontend/Pal4StartMenu.cs) | 原版 `MainWindow.xml` + `biaoti` 图集转 JSON-UMG；统一比例、四边锚点、边框带拉伸、剧情点按钮三态 |
 | [Pal4LoadingLayout](../../Script/Pal4.Core/UI/Pal4LoadingLayout.cs) / [Pal4LoadingScreen](../../Script/Pal4.Frontend/Pal4LoadingScreen.cs) | 原版 `loading.xml`：全屏 `ditu`、`juaner` 四帧、光带遮罩/缓动；场景切换和 CG 转换共用 |
@@ -207,15 +208,28 @@ Android 设备已得到第一批真实事件，随后增加 `PAL4.Effects.Build/
 
 - **M02/1 天空盒黑色区域**。现象：进入 M02/1 后天空出现大片黑块，双面半透明 `M_Pal4Surface_Trans` 未消除。已确认 `yj01`/`yun` 贴图 alpha 全 255，因此不是透明裁切；背面剔除只是最初假设，实机已否定。下一步需要逐 section 打印天空球材质/顶点包围盒，并和 BSP 天空面一起比对，定位是几何缺口、UV 越界还是光照通道。按用户决定本轮不修，只记录。
 
+### 配置存储迁移到 UE `Game.ini`（2026-12-06 决策）
+
+- **决策**：所有用户配置沿用 UE 的 `Game.ini` 配置体系，不再各自维护 JSON/ini；同一份 `Game.ini` 内按游戏分 section（如 `[PAL4]`、`[PAL3]`），互不覆盖。包括：
+  - 声音设置（当前过渡实现为 `Saved/PAL4Audio.json`，后续画质/按键/语言等同类配置）
+  - 游戏数据目录（当前过渡实现为 `Saved/GameHost/GamePaths.ini` 的 `[pal4]/DataPath`）
+- **读写方式**：默认值放 `Config/DefaultGame.ini`（或代码默认；数据目录没有通用默认值，保留现有 Steam/Android 路径探测作为兜底），运行时用户值写 UE 提供的可写配置（`Saved/Config/<Platform>/Game.ini`），通过 `GConfig`/UE 配置 API 读写，不手写 ini 文件。
+- **迁移范围**：
+  1. `BgmVolume`/`VoiceVolume` → `[PAL4]`；一次性回读 `PAL4Audio.json`，迁移成功后停止写它。
+  2. `DataPath` → `[PAL4]`/`[PAL3]`；GameHost 启动时一次性导入现有 `GamePaths.ini`，迁移成功后停止写它。GameHost 与 PAL4 各模块统一通过 UE 配置 API 读取该 section。
+- **实现注意**：UnrealSharp 侧未必直接暴露 `GConfig` 读写；优先在 `Source/SharpDemo` 增加一个轻量 `UConfigLibrary`（`GConfig->GetString/SetString` + `Flush`，section/key/value 直传），C# 只调用该封装，避免再次出现手写 ini 的并行体系。
+- **明确不改**：游戏进度存档继续使用 `Saved/PAL4Saves/slot_N.json`（自研 JSON + `Pal4SaveSnapshot`），本次不动存档格式、路径和读档流程。
+- **验收**：PAL3/PAL4 的 section 相互独立（各自的声音设置与数据目录互不覆盖）；重启后设置/数据目录保留；Windows/Android 都能写到平台可写路径；文件缺失/损坏时回退默认值；迁移后不再产生 `PAL4Audio.json` / `GamePaths.ini`。
+
 ### 武器挂接（2026-12-06）
 
 原版队伍角色不把武器烘焙在角色 DFF 里：`PALActor.cpk` 的角色只有 `hook_RHWeapon` / `hook_LHWeapon` 几何 user-data 标记，武器来自 `palweapon.cpk`，由装备表 `Equip.EA_MODEL/EA_TEXTURE` 决定。挂接算法（OpenPAL4 反编译 0x443050/0x4432f0）：武器 DFF 的 `hook_hand` 帧对齐角色手部 hook，右手再绕 X +90°、Z 180°，菱纱左手 -90°；挂接后隐藏 `hook_*` 标记几何。NPC（如 485Z/488z 琼华弟子）的武器是烘焙进蒙皮网格的，不经过此路径。
 
-已实现：`Pal4ActorModel` 解析几何 user-data 并提供 `TryGetHookFrame`，`Pal4WeaponAssets` 把 `palweapon.cpk` 武器焊接到手部帧（`AddWeldedSection`，随骨骼每帧变换）。**当前按角色使用初始武器**（天河 WTA/木剑左手、菱纱 WL01 双持、紫英 WT05 右手、梦璃 WM01 左手），因为装备/背包系统尚未移植；`tools/Pal4Tests` 有 101/103/105/106 的 hook 与武器落点回归。
+已实现：`Pal4ActorModel` 解析几何 user-data 并提供 `TryGetHookFrame`，`Pal4WeaponAssets` 把 `palweapon.cpk` 武器焊接到手部帧（`AddWeldedSection`，随骨骼每帧变换）。**默认不显示武器**：`Pal4PlayerView` 只保留 welded section，平时 `SetMeshSectionVisible(false)`；显隐由**剧情脚本的装备事件**控制——`giAddPlayerEquip` 给该角色装上一件装备后显示（`player=-1` 按原版对全队生效），`giRemoveEquipment` 移除同一装备后隐藏（`Pal4GameSession.IsWeaponEquippedForModel`）。不是“进剧情/播动作就显示”。**当前仍按角色使用初始武器**（天河 WTA/木剑左手、菱纱 WL01 双持、紫英 WT05 右手、梦璃 WM01 左手），因为装备表/背包系统尚未移植；等移植后按 `Equip` 的 `EA_MODEL/EA_TEXTURE` 换模型。101/103/105/106 的 hook 与武器落点回归继续保留。
 
 后续待办：
 
-1. **真实装备驱动**：实现 `giAddEquipment`/`giAddPlayerEquip`/`giRemoveEquipment`、装备槽与原始存档装备段读取（OpenPAL4 `equipment_inventory` / `PlayerManagerSlotEquipment`），让武器随装备和读档变化；换装（衣服/头饰）同理。
+1. **真实装备驱动**：`giAddPlayerEquip`/`giRemoveEquipment` 已用于武器显隐，但仍是“有/无”开关和初始武器模型；剩余：解析 `Pal4db.db` 的 `Equip.EA_MODEL/EA_TEXTURE`、装备槽与原始存档装备段（OpenPAL4 `equipment_inventory` / `PlayerManagerSlotEquipment`），让武器随具体装备和读档变化；换装（衣服/头饰）同理。
 2. **架构债**：`Pal4PlayerView` 每个角色实例都各自打开一份 `PALActor.cpk`（现在队伍角色还会再开 `palweapon.cpk`）。角色数量增加后应改为按 CPK 路径共享 `Pal4CpkArchive`/DFF 缓存；NPC 与队伍实例都走同一缓存键（model + clip）。
 3. **武器特效**：`palweapon.cpk` 每把武器带 `*_WTxx.eff`（反光/拖尾），尚未接入；等 `Pal4EffectView` 支持挂在手部帧后一并处理。
 4. **效果挂点**：`giEffectAttachToPlayer`/`giEffectDetachFromPlayer` 已按原版语义（第三个参数是**左手标志**，不是 attach 开关）挂到 `attach:player:<slot>:L/R`；`giEffectAttachToCurrentPlayer`、`giEffectAttachToNpc/DetachFromNpc` 同理。当前手部位置由角色根节点 + 近似偏移推导，NPC 手部参考 `hook_ef_rhand/lhand` 也尚未取真实骨骼矩阵，待 `Pal4EffectView` 能拿到角色骨骼后再精确化。
@@ -233,6 +247,7 @@ PAL4 一个区块可能同时带两套水体：`<block>_water.dff` 是流动的�
 - **性能**：30 帧纹理只在区块加载阶段解码并上传一次（30 × 128×128 DXT5 ≈ 0.5 MB），运行期 `TickFlipbooks` 只做 `UMaterialInstanceDynamic.SetTextureParameterValue`，**不重传纹理像素**；同纹理的水面共享一个 MID，20 Hz 参数更新每区块只发生一次。若以后要做到完全 GPU 侧动画，可把 30 帧烘成图集/Texture2DArray，在材质里用 Time 算 UV/切片，CPU 零更新。
 - 删除自加的 UV 匀速滚动和顶点法线波动：滚动会把 UV 推出纹理范围、把水面压成一条边色，波动会让水面穿出河岸。
 - `Q08_shui.dff`、`Q06Q_shui.dff`、`Q06QY_shui.dff`、`m16/1_shui.dff` 都会自动发现；`tools/Pal4Tests` 有 `_shui` 检测和 UVA 材质名匹配回归。
+- **2026-12-06 荷花池水面缺失修复**：雾片（`AddWaterMist`）的 section 起始索引原来取 `_water` 叠加层的 section 数，而 `_waterMesh` 实际还多了一个 `_shui` section，导致雾片从 `_shui` 的索引开始、把荷花池/湖面的静水 section 覆盖掉（Q06Q `Q06Q_shui` 变成看不到水，只剩荷叶/花在石地上）。现在雾片从 `sources.Count`（`_water` + `_shui` 全部水面的末尾）开始追加；PIE 截图 `Saved/Review/Q06QWater-20261206-224756/` 可见荷花池水面与 30 帧 flipbook 波纹。
 
 仍待完善：水面没有反射/折射和泡沫贴图混合，瀑布仍是作者的单层贴图；`w0001` 静水已有 30 帧 flipbook，但非 w0001 且无 UVA 的水面仍是静止的。若后续要做更真实的水面，应在材质层加 UV 扰动/法线而不是再改几何。
 
@@ -352,6 +367,95 @@ OpenPAL4 的 `flash_out_black`/`act_drop` 一致。
 - 调试命令：`flash out|in[,seconds][,white]`（例如 `flash out,1`、`flash in,0.5`）。
 - `tools/Pal4Tests` 增加 6 项插值/颜色/零时长断言；脚本转场（如柳府 `func1065` 的
   `giFlashOutBlack(0.1,1,1)`）现在会真正黑屏再进入，而不是瞬间切图。
+
+### 全屏 CG 特效（2026-12-06）
+
+原版 `launch.exe` 的 `giCGEffPlay(int)` 声明文档给出了 0..14 的全屏特效表：
+`0 灰度化、1 反色、2 柔亮、3 马赛克、4 浮雕、5 动态模糊、6 高亮、7 玻璃、
+8 多色调分色、9 模糊、10 边框、11 老电视、12 星云、13 水扭曲、14 屏幕泛红`，
+同一时刻只允许一个；`giCGEffStop()` 关闭。
+
+石沉溪洞的父亲回忆（`Q01` 模块 `func2003`，由 `Q01_Q01_init` 在 story global
+为 `10601` 时调用）在开场/结尾分别调用 `giCGEffPlay(11)` / `giCGEffStop`。
+端口实现：
+
+- `Pal4GameSession.CgEffect`/`CgEffectRevision`：`giCGEffPlay` 记录效果类型（重复
+  Play 直接替换，Stop 清回 -1），随 `Tick` 的脚本执行更新，不影响 `CanWalk`。
+  显式 `StartScene`（剧情点/读档/自动化/调试跳转）会清回 -1；脚本自己的
+  `giArenaLoad` 走 `EnterBlock`，保留效果，供有意的跨块特效使用。
+- `APal4Driver.ApplyDisplayGrade`：把夜晚分级和 CG 效果合到相机
+  `FPostProcessSettings`。`11` = 饱和度 ×0.18 + 暖黄增益 `(1.35,1.12,0.68)` +
+  暗角 0.5 + 轻微 FilmGrain 0.12，即回忆的泛黄老电视画面；同时实现 0/2/5/6/10/14
+  的安全近似。其余类型只记录不猜测，避免黑屏/反色等未验证效果误伤。
+- 调试：`load-state` 输出 `cg=<id>`；日志 `[game] CG effect 11 (old-tv)` 与
+  `[cg] effect=11 (old-tv)`。
+- `tools/Pal4Tests` 增加 8 项：默认无效果、Play/替换/Stop/重复 Stop、效果表、
+  以及 `Q01/Q01` 在 global 10601 下确实触发 `giCGEffPlay(11)`；全量 313 项通过。
+- PIE 验证脚本 `Script/Tools/verify_pal4_cg_effect.py`：`cg=11`、`func2003`、
+  `faults=0/aborts=0`，截图 `Saved/Review/Pal4CgEffect-20261206-200004/01-father-memory-old-tv.png`
+  （青鸾峰木屋回忆，世界泛黄、对白框保持原色）。
+
+### 跟随镜头遮挡与最近距离（2026-12-06）
+
+自由跟随镜头（`UpdatePlayerAndCamera` 的非剧情分支）原来的遮挡处理是“碰撞距离立即截断、离开遮挡后 6/s 回弹”：在墙角/门口会快速抽拉，最短可到 5%，相机贴到角色身上。现在：
+
+- `Pal4FollowCameraDistance`：首次采样直接对齐；之后拉近 4.5/s、拉远 1.6/s 指数缓动；碰撞距离突然缩短后 0.4s 内禁止回弹，避免探针在墙角抖动时反复推拉。
+- 最近距离：普通 150、`CameraMode==2` 120（3D boom 长度，约保住角色全身构图）；碰撞仍计算安全距离，极窄墙角优先保证不贴角色。
+- 死区不会把距离留在最小距离以下；`closeFollow`(120) 切到普通(150) 时也会补到 150。
+- **只改跟随分支**：`ScriptCameraPose`、`giCameraRunSingle` 和 `.cam` 剧情镜头走原来的 early-return，不动剧情动画镜头。
+- 剧情镜头的结束条件收口为“镜头 lane 空闲”：前台/事件 VM 和队列都为空、`_cameraMotion == null`、没有对话/提示框/大地图选择时才清回跟随镜头。`giCameraRunSingle(..., sync=false)` 的插值可以在脚本结束后继续播完，不会被下一帧截断。
+- `status` 增加 `cameraDist=`；`Pal4FollowCameraDistance` 的缓动/保持/最小距离在 `Pal4RegressionChecks` 有单测。
+
+### EVF 触发器去重（2026-12-06）
+
+设备日志（UTC `11:45:32`，本地 19:45）M01/1 韩菱纱出场：`ev_M01_1_6` 在 17ms 内被跨过两次，第一次启动 `func2002`，第二次进入事件队列；随后换块把队列清掉。触发器面在触摸输入/碰撞贴边时可能连续跨过两帧，重复入队会在剧情结束后重放。
+
+- `StartTrigger` 对**同名且正在运行/已在队列**的触发器直接忽略；触发器结束后 0.35s 冷却，避免边界抖动重复触发。
+- `EnterBlock` 清空事件队列时打印条数；`fire`/`queue` 日志带 `global0`，`crossed` 日志带 from/to，便于区分“没检测到跨越”“脚本 global 不匹配 no-op”“队列被清”。
+- 新增 `trigger-state` 诊断：列出当前场景脚本触发器、玩家所在/附近的触发器、`global0`、前后台 VM 与事件队列长度。四角 EVF 是触发面而不是闭合棱柱，诊断用包围盒判断“附近”。
+- 显式场景跳转（剧情点、读档、自动化 `StartScene`）会 reset 事件 VM/队列；脚本自己的 `giArenaLoad` 仍走 `EnterBlock`，保留正在执行的换场触发器。两者分开，避免旧过场脚本在新场景继续执行。
+- 事件 VM 或事件队列非空时，`TryInteract` 和 GOB touch 不启动新的前台交互，避免队列脚本与对话/拾取重叠。
+- `tools/Pal4Tests` 增加触发面包含、`trigger-state`、重复触发不入队和显式换场清事件车道的断言；全量 313 项通过。
+
+### 过场动作时钟与屏幕淡入（2026-12-06）
+
+原版 `launch.exe` 对 `giNpcDoAction` 的说明：`times=0` 循环，`>0` 循环次数，`-1`
+保持在 hold 消息处。石沉溪洞父亲回忆 `func2003` 在 `giFlashInWhite(3s)` **之前**
+就给 `MN003` 设置 `J01`（实际 3.667s）挥剑动作；原实现里动作时钟在纯白遮罩期间
+照样前进，等画面淡入完成时动作早已结束并停在末帧，所以“喝！——喝！——喝！”处
+看不到挥剑。
+
+现在角色动作时钟在 `ScreenFadeActive` 期间暂停（`Pal4SceneEntitiesView` 与
+`Pal4PlayerView` 的 `animationDelta=0`）；`pose.Action != null` 的演员不受视野锥/LOD
+限制，始终推进并采样动作（也不受每帧 `MaxCharacterSamplesPerFrame` 配额限制）。
+但这只修了脚本动作本身：回忆的镜头 002 实际拍的是 **MN004**（模型 `236J01`，NPC
+idle 就是 `J01`，木剑烘在网格里），而 `MN003/J01` 在镜头外。平板从洞口触发回忆时
+玩家位置离回忆场景很远，自由跟随 LOD 用玩家位置做视野锥，MN004 没有显式 action，
+于是被判“不在视野”而停止采样，画面里只剩静止的 J01 首帧——这才是“PIE 正常、
+真机不挥剑”的根因。PIE 因为玩家离得近/朝向不同，恰好跨过了 LOD 门槛。
+
+`Pal4SceneEntitiesView` 现在在有 `ScriptCameraPose` 时额外判断演员是否位于剧情镜头
+前方（`IsFramedByScriptCamera`，宽容视锥 + 5000 距离上限），并按**到镜头的距离**
+分档（取 eye 与 look-at target 的最近距离，兼顾长焦/宽镜头）：镜头近距（≤900）
+30 Hz 且不受玩家视野锥/采样配额限制，镜头中距（≤1800）
+15 Hz 但仍受共享采样预算，远距保持普通 LOD；脚本动作仍然始终优先。这样回忆镜头
+里的 MN004 idle 会正常播放，密集城镇的宽镜头也不会把所有可见 NPC 都变成 30 Hz
+全量蒙皮上传。剧情相机本身仍走原分支，不改变 `.cam` 镜头逻辑。
+
+验证脚本 `Script/Tools/verify_pal4_memory_swing.py`：先把玩家传送到 `(2500,0,2500)`
+（大于中距离 LOD 环），再以 global 10601 重进 `Q01/Q01`，断言日志出现
+`actor 236J01 animation J01`，并截下台词 40065 的挥剑帧；本次输出
+`Saved/Review/Pal4MemorySwing-20261206-211505/`（第 01/02 张截图可见木剑从背后
+挥起）。平板安装同包后以同样方式 warp 到 `(2500,0,2500)` 重进 Q01/Q01 复验：
+13:40:59 日志出现 `actor 236J01 animation J01`，13:41:04 播到台词 40065，截图
+`Saved/Review/Pal4MemorySwingDevice-20261206-2142/` 可见木剑在手。全屏黑/白转场
+只冻结角色动作，不冻结镜头、特效或脚本；这是**有意的保守策略**：遮罩期间角色
+不可见，冻结最多把动作延后，不会改变脚本时序。
+
+`giNpcDoAction` 现在会把 npc/动作/times/sync 打进日志，便于核对；`sync=true` 的动作
+完成同步仍未实现（当前脚本使用 `sync=false`；跨 Core/Frontend 的完成信号容易引入
+挂起，暂保持非阻塞并在日志中显式提示）。`-1` 的 hold 消息目前仍以停在末帧近似
+（ANM 解析没有 hold 事件时间）。
 
 ### 世界地图与御剑（2026-12-06）
 

@@ -28,6 +28,16 @@ public static class Pal4DefaultEquipment
         _ => Array.Empty<Pal4HoldWeapon>(),
     };
 
+    /// <summary>Party slot for a party model id, or null for generic NPCs.</summary>
+    public static int? SlotForModel(string modelId) => modelId switch
+    {
+        "101" => 0,
+        "103" => 1,
+        "106" => 2,
+        "105" => 3,
+        _ => null,
+    };
+
     /// <summary>
     /// The original left-hand rotation is -90 degrees only for LINSHA; every
     /// other role uses +90 (BaseObjectNamedWeapon::Setup CompareRoleToLinsha).

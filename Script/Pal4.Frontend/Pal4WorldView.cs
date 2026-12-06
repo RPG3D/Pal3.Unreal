@@ -245,7 +245,11 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
             _uploadLabels.Add($"水面 {i + 1}/{sources.Count}");
         }
 
-        _uploadSteps.Add(() => AddWaterMist(assets, mistSections));
+        // Mist quads are appended after every water source. `_shui` is an
+        // extra section beyond the animated `_water` overlay, so using the
+        // overlay count here would reuse (and overwrite) the still-water
+        // section index, making the lotus pond/lake surface disappear.
+        _uploadSteps.Add(() => AddWaterMist(assets, mistSections, sources.Count));
         _uploadLabels.Add("水面雾气");
         UnrealSharp.Log.UnrealLogger.Log("Pal4",
             $"[pal4] water '{assets.WaterOverlayPath ?? "-"}' + '{assets.WaterSurfacePath ?? "-"}' " +
@@ -271,7 +275,8 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
     /// Adds low translucent mist quads over the water/waterfall base. The
     /// original keeps this local to the water; the scene-wide fog is separate.
     /// </summary>
-    private void AddWaterMist(Pal4WorldAssets assets, IReadOnlyList<BspDrawSection> sections)
+    private void AddWaterMist(Pal4WorldAssets assets, IReadOnlyList<BspDrawSection> sections,
+        int firstSectionIndex)
     {
         float minX = float.MaxValue, minY = float.MaxValue, minZ = float.MaxValue;
         float maxX = float.MinValue, maxY = float.MinValue, maxZ = float.MinValue;
@@ -336,7 +341,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         float hx = Math.Clamp((maxX - minX) * 0.5f, 250f, 1400f);
         float hz = Math.Clamp((maxZ - minZ) * 0.5f, 250f, 1400f);
         float baseY = minY + 25f;
-        int first = sections.Count;
+        int first = firstSectionIndex;
         for (int layer = 0; layer < 3; layer++)
         {
             float scale = 1f + layer * 0.35f;

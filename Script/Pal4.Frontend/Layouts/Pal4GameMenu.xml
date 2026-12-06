@@ -28,12 +28,16 @@
         <Property Name="UnifiedAreaRect" Value="{{0,40},{0,409},{1,-40},{0,477}}" />
         <Property Name="Text" Value="迷宫出口或剧情点" />
       </Window>
+      <Window Type="PushButton" Name="pal4_menu_audio">
+        <Property Name="UnifiedAreaRect" Value="{{0,40},{0,486},{1,-40},{0,554}}" />
+        <Property Name="Text" Value="声音设置" />
+      </Window>
       <Window Type="PushButton" Name="pal4_menu_resume">
-        <Property Name="UnifiedAreaRect" Value="{{0,40},{0,550},{0,315},{0,618}}" />
+        <Property Name="UnifiedAreaRect" Value="{{0,40},{0,563},{0,315},{0,631}}" />
         <Property Name="Text" Value="返回游戏" />
       </Window>
       <Window Type="PushButton" Name="pal4_menu_mainmenu">
-        <Property Name="UnifiedAreaRect" Value="{{0,330},{0,550},{1,-40},{0,618}}" />
+        <Property Name="UnifiedAreaRect" Value="{{0,330},{0,563},{1,-40},{0,631}}" />
         <Property Name="Text" Value="返回主菜单" />
       </Window>
     </Window>

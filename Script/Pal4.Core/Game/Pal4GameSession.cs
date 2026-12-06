@@ -61,6 +61,15 @@ namespace Pal4.Core.Game
         private readonly AsVm _vm;
         private readonly AsVm _periodicVm;
         private readonly AsVm _worldMapVm;
+        // EVF walking triggers run on their own stack so they never own the
+        // foreground VM (and therefore never freeze manual movement just by
+        // executing). Trigger scripts queue here while the lane is busy.
+        private readonly AsVm _eventVm;
+        private readonly Queue<(AsModule Module, int Index, string Name)> _eventQueue = new();
+        private string? _eventTriggerName;
+        private float _triggerClock;
+        private const float TriggerRepeatCooldown = 0.35f;
+        private readonly Dictionary<string, float> _triggerCooldownUntil = new(StringComparer.Ordinal);
         private AsVm? _promptVm;
         public Pal4ScriptDialogs Prompts { get; } = new();
         private bool _arenaLoadReady;
@@ -136,6 +145,10 @@ namespace Pal4.Core.Game
             {
                 Log = message => Log?.Invoke(message),
             };
+            _eventVm = new AsVm(_context)
+            {
+                Log = message => Log?.Invoke(message),
+            };
             InstallHostFunctions();
         }
 
@@ -152,12 +165,16 @@ namespace Pal4.Core.Game
         public IReadOnlyList<string> Transitions => _transitions;
 
         public AsVm Vm => _vm;
-        public bool IsParallelScriptRunning => _periodicVm.IsRunning;
+        public bool IsParallelScriptRunning =>
+            _periodicVm.IsRunning || _eventVm.IsRunning || _eventQueue.Count > 0;
 
-        public int FaultCount => _vm.FaultCount + _periodicVm.FaultCount + _worldMapVm.FaultCount;
-        public int AbortCount => _vm.AbortCount + _periodicVm.AbortCount + _worldMapVm.AbortCount;
+        public int FaultCount =>
+            _vm.FaultCount + _periodicVm.FaultCount + _worldMapVm.FaultCount + _eventVm.FaultCount;
+        public int AbortCount =>
+            _vm.AbortCount + _periodicVm.AbortCount + _worldMapVm.AbortCount + _eventVm.AbortCount;
         public int StubbedHostCalls =>
-            _vm.StubbedHostCalls + _periodicVm.StubbedHostCalls + _worldMapVm.StubbedHostCalls;
+            _vm.StubbedHostCalls + _periodicVm.StubbedHostCalls + _worldMapVm.StubbedHostCalls +
+            _eventVm.StubbedHostCalls;
 
         public int HostFunctionCount => _context.Functions.Count;
 
@@ -263,6 +280,30 @@ namespace Pal4.Core.Game
 
         public bool IsNight => TempGameState == 1;
 
+        /// <summary>
+        /// giCGEffPlay: active full-screen CG effect type, -1 when none. The
+        /// 石沉溪洞 father memory brackets the cutscene with type 11 (old TV,
+        /// the sepia look); the frontend maps it to a camera display grade.
+        /// </summary>
+        public int CgEffect { get; private set; } = -1;
+
+        /// <summary>Bumped whenever the active CG effect changes.</summary>
+        public int CgEffectRevision { get; private set; }
+
+        // Script-driven weapon presence: giAddPlayerEquip/giRemoveEquipment.
+        // Default -1 means the character has no weapon until a story script
+        // equips one; the visual model stays the role's starting weapon until
+        // the inventory system is ported.
+        private readonly int?[] _equippedItem = new int?[4];
+
+        /// <summary>
+        /// True when a story script has equipped an item on the party slot that
+        /// owns <paramref name="modelId"/>. The port currently uses this as the
+        /// weapon show/hide signal (the real equipment table is not ported yet).
+        /// </summary>
+        public bool IsWeaponEquippedForModel(string modelId) =>
+            Pal4DefaultEquipment.SlotForModel(modelId) is int slot && _equippedItem[slot] != null;
+
         private Vector3? _jumpStart;
 
         public bool IsPlayerJumping => _leader.Jump != null;
@@ -275,8 +316,9 @@ namespace Pal4.Core.Game
 
         public bool CanWalk => !IsPlayerLocked && !_vm.IsRunning && !IsPlayerMoving &&
                                _leader.Jump == null && PendingMovie == null &&
+                               PendingArenaLoad == null && !IsDialogVisible &&
                                !IsPoetryVisible && _cameraMotion == null &&
-                               !_worldMapOpen &&
+                               ScriptCameraPose == null && !_worldMapOpen &&
                                Prompts.Current == null && _promptVm == null;
 
         public Pal4CameraPose? ScriptCameraPose { get; private set; }
@@ -424,6 +466,22 @@ namespace Pal4.Core.Game
             {
                 return false;
             }
+
+            // StartScene is an explicit external jump (story menu, save load,
+            // automation), unlike a giArenaLoad issued by a running event
+            // script. Old trigger scripts must not keep acting on the new
+            // scene after the foreground VM is reset.
+            ResetEventLane();
+            // A full-screen CG grade belongs to the scene that requested it.
+            // giArenaLoad goes through EnterBlock below and preserves the
+            // effect for scripts that intentionally span a load; an explicit
+            // external jump starts clean.
+            if (CgEffect != -1)
+            {
+                Log?.Invoke($"[game] clear CG effect {CgEffect} for explicit scene start");
+            }
+            CgEffect = -1;
+            CgEffectRevision++;
             IsPlayerLocked = false;
             CompleteMovie();
             PendingArenaLoad = null;
@@ -567,14 +625,26 @@ namespace Pal4.Core.Game
             _leader.Angle = MathF.Atan2(move.X, move.Y) * (180f / MathF.PI);
             IReadOnlyList<EvfEvent>? triggers = data.GetTriggers(scene, GetTriggerBlock(data, scene, block));
             var probeHeight = Vector3.UnitY * TriggerProbeHeight;
+            // A momentary trigger script keeps manual movement alive; do not
+            // replace it with another trigger while it is still running.
             if (triggers != null &&
                 Pal4BlockCollision.FindCrossedTrigger(triggers, from + probeHeight, to + probeHeight) is { } trigger)
             {
-                Log?.Invoke($"[game] crossed {trigger.Name} on foot");
-                StartTrigger(trigger);
+                if (_vm.IsRunning)
+                {
+                    Log?.Invoke($"[game] ignore {trigger.Name}: foreground script running " +
+                        $"(global0={GetSharedGlobal(0)})");
+                }
+                else
+                {
+                    Log?.Invoke($"[game] crossed {trigger.Name} on foot global0={GetSharedGlobal(0)} " +
+                        $"from=({from.X:0.#},{from.Y:0.#},{from.Z:0.#}) " +
+                        $"to=({to.X:0.#},{to.Y:0.#},{to.Z:0.#})");
+                    StartTrigger(trigger);
+                }
             }
 
-            if (CanWalk)
+            if (CanWalk && !_eventVm.IsRunning && _eventQueue.Count == 0)
                 foreach (GobPlacement placement in Population.Objects)
                     if (placement.Kind == GobKind.Touch && placement.InteractionDistance > 0 &&
                         Vector3.DistanceSquared(PlayerPosition, placement.Position) <= placement.InteractionDistance * placement.InteractionDistance &&
@@ -781,6 +851,43 @@ namespace Pal4.Core.Game
                 ? $"plan=({plan.X:0.#},{plan.Y:0.#},{plan.Z:0.#})"
                 : "plan=none");
             return text.ToString();
+        }
+
+        /// <summary>
+        /// CLI diagnostic: EVF trigger volumes containing the player. The
+        /// original only fires on entering a volume; logging the current
+        /// story global and the active event lane makes a missed trigger
+        /// reproducible.
+        /// </summary>
+        public string DebugTriggerState()
+        {
+            if (SceneData is not { } data || Scene is not { } scene || Block is not { } block)
+            {
+                return "no-scene";
+            }
+
+            string triggerBlock = GetTriggerBlock(data, scene, block);
+            IReadOnlyList<EvfEvent>? triggers = data.GetTriggers(scene, triggerBlock);
+            var inside = new List<string>();
+            int scripted = 0;
+            if (triggers != null)
+            {
+                foreach (EvfEvent trigger in triggers)
+                {
+                    if (string.IsNullOrEmpty(trigger.Function.Function)) continue;
+                    scripted++;
+                    if (!Pal4BlockCollision.IsInsideVolume(trigger,
+                            _leader.Position + Vector3.UnitY * TriggerProbeHeight) &&
+                        !Pal4BlockCollision.IsInsideTriggerBounds(trigger,
+                            _leader.Position + Vector3.UnitY * TriggerProbeHeight)) continue;
+                    inside.Add($"{trigger.Name}->{trigger.Function.Function}");
+                }
+            }
+
+            return $"scene={scene}/{block} triggerBlock={triggerBlock} scripted={scripted} " +
+                   $"inside={inside.Count} global0={GetSharedGlobal(0)} vm={_vm.IsRunning} " +
+                   $"eventVm={_eventVm.IsRunning} queue={_eventQueue.Count}\n" +
+                   string.Join("\n", inside.Take(12));
         }
 
         /// <summary>CLI diagnostic: floor sample at an arbitrary point.</summary>
@@ -1118,7 +1225,7 @@ namespace Pal4.Core.Game
 
         public bool TryInteract()
         {
-            if (Scene == null) return false;
+            if (Scene == null || _vm.IsRunning || _eventVm.IsRunning || _eventQueue.Count > 0) return false;
             // Characters take priority over nearby props. Q03S has NPCs close
             // to examine-able GOBs; the old GOB-first branch made E always hit
             // the prop and never started the NPC talk function.
@@ -1407,13 +1514,13 @@ namespace Pal4.Core.Game
         {
             string triggerName = trigger.Name;
             string functionName = trigger.Function.Function;
-            Log?.Invoke($"[game] fire {triggerName} -> {functionName}");
+            if (IsTriggerSuppressed(triggerName)) return true;
+            Log?.Invoke($"[game] fire {triggerName} -> {functionName} global0={GetSharedGlobal(0)}");
             if (string.IsNullOrEmpty(functionName))
             {
                 Log?.Invoke($"[game] fire {triggerName}: no function bound");
                 return true;
             }
-
             AsModule? module = _library.GetModule(
                 string.IsNullOrEmpty(trigger.Function.Scene) ? Scene! : trigger.Function.Scene);
             if (module == null)
@@ -1429,15 +1536,90 @@ namespace Pal4.Core.Game
                 return false;
             }
 
-            _vm.SetFunction(module, index);
+            if (_eventVm.IsRunning || _eventQueue.Count > 0)
+            {
+                if (_eventQueue.Count >= 8)
+                {
+                    Log?.Invoke($"[game] fire {triggerName}: event queue full, dropping " +
+                        $"(global0={GetSharedGlobal(0)})");
+                    return false;
+                }
+
+                _eventQueue.Enqueue((module, index, triggerName));
+                Log?.Invoke($"[game] queue {triggerName} -> {functionName} " +
+                    $"global0={GetSharedGlobal(0)} queued={_eventQueue.Count}");
+                return true;
+            }
+
+            _eventTriggerName = triggerName;
+            _eventVm.SetFunction(module, index);
             return true;
+        }
+
+        /// <summary>
+        /// A trigger face can be crossed twice within a few frames when touch
+        /// input or collision resolution jitters at its boundary. The first
+        /// script owns the event lane; queueing the same trigger again would
+        /// replay the cutscene, so drop the duplicate until it finishes and a
+        /// short cooldown expires.
+        /// </summary>
+        private bool IsTriggerSuppressed(string triggerName)
+        {
+            if (string.Equals(_eventTriggerName, triggerName, StringComparison.Ordinal))
+            {
+                Log?.Invoke($"[game] ignore duplicate trigger {triggerName} (running)");
+                return true;
+            }
+
+            foreach ((AsModule _, int _, string name) in _eventQueue)
+            {
+                if (!string.Equals(name, triggerName, StringComparison.Ordinal)) continue;
+                Log?.Invoke($"[game] ignore duplicate trigger {triggerName} (queued)");
+                return true;
+            }
+
+            if (_triggerCooldownUntil.TryGetValue(triggerName, out float until) &&
+                _triggerClock < until)
+            {
+                Log?.Invoke($"[game] ignore trigger {triggerName} " +
+                    $"(cooldown {until - _triggerClock:0.00}s)");
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Stops the EVF lane for an explicit scene jump. A <c>giArenaLoad</c>
+        /// issued by a running event trigger goes through <see cref="EnterBlock"/>
+        /// instead and keeps that script alive.
+        /// </summary>
+        private void ResetEventLane()
+        {
+            bool active = _eventVm.IsRunning || _eventQueue.Count > 0 || _eventTriggerName != null;
+            _eventVm.Reset();
+            _eventQueue.Clear();
+            _eventTriggerName = null;
+            _triggerCooldownUntil.Clear();
+            if (active) Log?.Invoke("[game] reset event lane for explicit scene start");
+        }
+
+        /// <summary>Starts the next queued EVF trigger when its lane is free.</summary>
+        private void PumpEventQueue()
+        {
+            if (_eventVm.IsRunning || _eventQueue.Count == 0) return;
+            var (module, index, name) = _eventQueue.Dequeue();
+            Log?.Invoke($"[game] run queued {name}");
+            _eventTriggerName = name;
+            _eventVm.SetFunction(module, index);
         }
 
         /// <summary>Runs until no script is active (or the frame budget is spent).</summary>
         public int RunUntilIdle(int maxFrames, float deltaSeconds = 1f / 60f)
         {
             int frames = 0;
-            while (frames < maxFrames && _vm.IsRunning)
+            while (frames < maxFrames &&
+                   (_vm.IsRunning || _eventVm.IsRunning || _eventQueue.Count > 0))
             {
                 Tick(deltaSeconds);
                 frames++;
@@ -1465,7 +1647,14 @@ namespace Pal4.Core.Game
                 return false;
             }
 
-            if (setScene) Scene = scene;
+            if (setScene)
+            {
+                Scene = scene;
+                // External function jumps have the same semantics as an
+                // explicit StartScene; do not let an old EVF script continue
+                // against the new scene.
+                ResetEventLane();
+            }
             CompleteMovie();
             PendingArenaLoad = null;
             _arenaLoadReady = false;
@@ -1732,6 +1921,18 @@ namespace Pal4.Core.Game
                     Log?.Invoke("[game] world map destination failed: " + worldMapDestination);
                 }
             }
+
+            // EVF triggers have their own lane; they must keep running while
+            // the foreground script (or player input) is active.
+            _triggerClock += MathF.Max(0f, deltaSeconds);
+            if (_eventTriggerName != null && !_eventVm.IsRunning)
+            {
+                _triggerCooldownUntil[_eventTriggerName] = _triggerClock + TriggerRepeatCooldown;
+                _eventTriggerName = null;
+            }
+            PumpEventQueue();
+            _eventVm.Execute(deltaSeconds);
+
             _vm.Execute(deltaSeconds);
             if (_vm.IsRunning)
             {
@@ -1749,7 +1950,18 @@ namespace Pal4.Core.Game
                 }
             }
 
-            if (CanWalk && ScriptCameraPose != null && !DebugCameraPinned) ClearActiveCamera();
+            // A scripted shot ends only when the camera lane is idle. A
+            // non-sync giCameraRunSingle can outlive its script, and dialogs,
+            // prompts, world-map choices and queued EVF triggers still own the
+            // camera until they finish.
+            bool cameraLaneIdle = !_vm.IsRunning && !_eventVm.IsRunning &&
+                _eventQueue.Count == 0 && _cameraMotion == null &&
+                !IsDialogVisible && Prompts.Current == null && _promptVm == null &&
+                !_worldMapOpen;
+            if (ScriptCameraPose != null && cameraLaneIdle && !DebugCameraPinned)
+            {
+                ClearActiveCamera();
+            }
 
             if (_selectSceneMusic)
             {
@@ -1779,7 +1991,8 @@ namespace Pal4.Core.Game
 
         public void Run(int frames, float deltaSeconds = 1f / 60f)
         {
-            for (int i = 0; i < frames && _vm.IsRunning; i++)
+            for (int i = 0; i < frames &&
+                 (_vm.IsRunning || _eventVm.IsRunning || _eventQueue.Count > 0); i++)
             {
                 Tick(deltaSeconds);
             }
@@ -1878,6 +2091,8 @@ namespace Pal4.Core.Game
                     ["giPlayerEndMove"] = PlayerEndMove,
                     ["giPlayerDoAction"] = PlayerDoAction,
                     ["giPlayerEndAction"] = PlayerEndAction,
+                    ["giPlayerCurrentDoAction"] = PlayerCurrentDoAction,
+                    ["giPlayerCurrentEndAction"] = PlayerCurrentEndAction,
                     ["giPlayerCurrentSetVisible"] = PlayerCurrentSetVisible,
                     ["giPlayerSetVisible"] = PlayerSetVisible,
                     ["giAlwaysJump"] = AlwaysJumpCommand,
@@ -1900,6 +2115,8 @@ namespace Pal4.Core.Game
                     ["giOBJBlendIn"] = ObjectBlend,
                     ["giGameObjectSetResearch"] = SetObjectResearch,
                     ["giAddProperty"] = AddProperty,
+                    ["giAddPlayerEquip"] = AddPlayerEquip,
+                    ["giRemoveEquipment"] = RemoveEquipment,
                     ["giGetPropertyNumb"] = (vm, name) =>
                     { vm.SetReturnI32(GetItemCount(vm.PopI32())); return AsHostResult.Completed; },
                     ["giCheckPackProperty"] = (vm, name) =>
@@ -1935,6 +2152,8 @@ namespace Pal4.Core.Game
                     ["giFlashOutBlack"] = FlashOutBlack,
                     ["giFlashInWhite"] = FlashInWhite,
                     ["giFlashOutWhite"] = FlashOutWhite,
+                    ["giCGEffPlay"] = CgEffectPlay,
+                    ["giCGEffStop"] = CgEffectStop,
                     ["giCameraPrepare"] = CameraPrepare,
                     ["giCameraRunSingle"] = CameraRunSingle,
                     ["giCameraWait"] = (vm, name) => WaitForCamera(),
@@ -2304,6 +2523,13 @@ namespace Pal4.Core.Game
             Block = block;
             DataBlock = dataBlock;
             _scriptMusicActive = false;
+            // Queued old-block triggers must not run against the new scene.
+            // A running event script is the caller of this load and resumes.
+            if (_eventQueue.Count > 0)
+            {
+                Log?.Invoke($"[game] clear {_eventQueue.Count} queued trigger(s) entering {scene}/{block}");
+            }
+            _eventQueue.Clear();
             // Native SoundServices::ResetScriptData stops detached samples and
             // restarts the gi2DSoundStopID sequence at zero. The "current"
             // sample keeps playing until it finishes or is stopped.
@@ -2367,9 +2593,10 @@ namespace Pal4.Core.Game
             return true;
         }
 
-        private static AsHostResult Wait(AsVm vm, string name)
+        private AsHostResult Wait(AsVm vm, string name)
         {
             double remaining = vm.PopF64();
+            // A trigger script that waits is no longer a momentary event.
             return AsHostResult.Yield((v, delta) =>
             {
                 remaining -= delta;
@@ -2596,6 +2823,28 @@ namespace Pal4.Core.Game
             return AsHostResult.Completed;
         }
 
+        private AsHostResult PlayerCurrentDoAction(AsVm vm, string name)
+        {
+            string action = ResolveString(vm, vm.PopU32());
+            int times = vm.PopI32();
+            bool sync = vm.PopBool();
+            if (action.Length != 0)
+            {
+                _leader.Action = new Pal4PlayerAction(action, times);
+            }
+
+            Log?.Invoke($"[game] current player action '{action}' times={times} sync={sync}");
+            if (sync) Log?.Invoke("[game] current player action sync is not implemented; continuing");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult PlayerCurrentEndAction(AsVm vm, string name)
+        {
+            _leader.Action = null;
+            Log?.Invoke("[game] current player end action");
+            return AsHostResult.Completed;
+        }
+
         private AsHostResult PlayerSetVisible(AsVm vm, string name)
         {
             int playerId = vm.PopI32();
@@ -2746,9 +2995,17 @@ namespace Pal4.Core.Game
             string npc = ResolveString(vm, vm.PopU32());
             string action = ResolveString(vm, vm.PopU32());
             int times = vm.PopI32();
-            vm.PopBool();
+            bool sync = vm.PopBool();
             if (_npcs.TryGetValue(npc, out PlayerState? state) && action.Length != 0)
             {
+                Log?.Invoke($"[game] npc do action '{npc}' '{action}' times={times} sync={sync}");
+                if (sync)
+                {
+                    // Cross-layer action completion is not wired yet; blocking
+                    // here would risk hanging cutscenes, so keep the historical
+                    // non-blocking behavior and make the gap explicit.
+                    Log?.Invoke($"[game] npc action sync is not implemented; continuing ({npc})");
+                }
                 state.Action = new Pal4PlayerAction(action, times);
             }
 
@@ -2858,6 +3115,53 @@ namespace Pal4.Core.Game
             int item = vm.PopI32(), count = vm.PopI32();
             vm.PopBool();
             if (item > 0) _inventory[item] = (int)Math.Clamp((long)GetItemCount(item) - count, 0, int.MaxValue);
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult AddPlayerEquip(AsVm vm, string name)
+        {
+            int player = vm.PopI32();
+            int equip = vm.PopI32();
+            if (equip <= 0)
+            {
+                Log?.Invoke($"[game] ignored player equip player={player} item={equip}");
+            }
+            else if (player == -1)
+            {
+                // The shipped declaration allows -1 for "all party members".
+                for (int slot = 0; slot < _equippedItem.Length; slot++)
+                {
+                    _equippedItem[slot] = equip;
+                }
+
+                Log?.Invoke($"[game] all players equip item {equip} (weapon visible)");
+            }
+            else if (player is >= 0 and < 4)
+            {
+                _equippedItem[player] = equip;
+                Log?.Invoke($"[game] player {player} equips item {equip} (weapon visible)");
+            }
+            else
+            {
+                Log?.Invoke($"[game] ignored player equip player={player} item={equip}");
+            }
+
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult RemoveEquipment(AsVm vm, string name)
+        {
+            int equip = vm.PopI32();
+            bool showHint = vm.PopBool();
+            bool removed = false;
+            for (int slot = 0; slot < _equippedItem.Length; slot++)
+            {
+                if (_equippedItem[slot] != equip) continue;
+                _equippedItem[slot] = null;
+                removed = true;
+            }
+
+            Log?.Invoke($"[game] remove equipment {equip} removed={removed} hint={showHint}");
             return AsHostResult.Completed;
         }
 
@@ -3100,6 +3404,26 @@ namespace Pal4.Core.Game
 
         private AsHostResult WaitForScreenFade() => !ScreenFadeActive ? AsHostResult.Completed :
             AsHostResult.Yield((_, _) => ScreenFadeActive ? AsContinuationState.Loop : AsContinuationState.Completed);
+
+        private AsHostResult CgEffectPlay(AsVm vm, string name)
+        {
+            int effect = vm.PopI32();
+            CgEffect = effect;
+            CgEffectRevision++;
+            Log?.Invoke(Pal4CgEffects.IsKnown(effect)
+                ? $"[game] CG effect {effect} ({Pal4CgEffects.Name(effect)})"
+                : $"[game] CG effect {effect} (unknown)");
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult CgEffectStop(AsVm vm, string name)
+        {
+            if (CgEffect == -1) return AsHostResult.Completed;
+            Log?.Invoke($"[game] CG effect stop {CgEffect}");
+            CgEffect = -1;
+            CgEffectRevision++;
+            return AsHostResult.Completed;
+        }
 
         private void TickCamera(float deltaSeconds)
         {

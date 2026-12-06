@@ -285,6 +285,7 @@ Pal4PartyAndPropChecks.Run(Check);
 if (Environment.GetEnvironmentVariable("PAL4_EFFECT_AUDIT") is { Length: > 0 }) Pal4EffectAudit.Run();
 Pal4EffectChecks.Run(Check);
 Pal4SoundChecks.Run(Check);
+Pal4AudioChecks.Run(Check);
 Pal4WeaponChecks.Run(Check);
 Pal4WaterChecks.Run(Check);
 Pal4MainlineChecks.Run(Check);

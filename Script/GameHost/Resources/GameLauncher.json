@@ -15,6 +15,10 @@
         { "type": "text", "id": "host_error", "fontSize": 20, "wrap": true, "position": [34, 338], "size": [752, 50] },
         { "type": "button", "id": "host_start", "text": "开始游戏", "textKey": "host.start", "fontSize": 27, "position": [250, 398], "size": [320, 54] }
       ] }
-    }
+    },
+    { "type": "text", "id": "host_powered",
+      "text": "powered by UnrealEngine  UnrealSharp  OpenPAL3  PAL3.Unity",
+      "fontSize": 28, "align": "left", "anchor": "bottom_left", "position": [80, -28],
+      "size": [980, 42], "color": [0.58, 0.66, 0.71, 0.95] }
   ] }
 }

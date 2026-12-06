@@ -19,6 +19,7 @@ internal sealed class Pal4PlayerView : IDisposable
     private readonly HashSet<string> _weaponTextures = new(StringComparer.OrdinalIgnoreCase);
     private Pal4WeaponAssets? _weapons;
     private readonly List<PoseUpload> _sections = new();
+    private readonly List<int> _weaponSections = new();
     private UProceduralMeshComponent? _mesh;
     private Pal4PlayerAction? _action;
     private float _actionTime;
@@ -26,6 +27,9 @@ internal sealed class Pal4PlayerView : IDisposable
     private float _sinceSample;
     private string? _locomotion;
     private string? _sampledClip;
+    private bool _weaponVisible = true;
+
+    public string ActorId => _actorId;
 
     public Pal4PlayerView(AActor owner, string actorCpk, string actorId = "101", string idleAnimation = "C01")
     {
@@ -38,12 +42,18 @@ internal sealed class Pal4PlayerView : IDisposable
             _mesh = owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
             _mesh.CastShadow = false; // Character diffuse/tint is evaluated by the unlit PAL4 material.
             Pal4ActorModel model = _assets.Model;
+            int bodySections = model.Sections.Count;
             AttachWeapon(actorCpk, model);
+            for (int i = bodySections; i < model.Sections.Count; i++) _weaponSections.Add(i);
             model.Sample(LoadClip(_idleAnimation), 0);
             for (int i = 0; i < model.Sections.Count; i++)
             {
                 CreateSection(i, model.Sections[i]);
             }
+
+            // Script actions decide when a weapon is drawn; normal walking/idle
+            // keeps the welded weapon sections hidden.
+            SetWeaponVisible(false);
 
             UnrealSharp.Log.UnrealLogger.Log("Pal4",
                 $"[pal4] actor {_actorId} uploaded {model.Sections.Count} sections, {model.BoneCount} HAnim bones");
@@ -84,10 +94,13 @@ internal sealed class Pal4PlayerView : IDisposable
         float clipTime = _locomotionTime;
         bool holdFinal = false;
         Pal4Animation? clip = null;
-        if (action is { } requested && LoadClip(requested.Animation) is { Duration: > 0 } actionClip &&
-            (requested.RepeatCount <= 0 || _actionTime < actionClip.Duration * requested.RepeatCount))
+        Pal4Animation? actionClip = action is { } requestedAction
+            ? LoadClip(requestedAction.Animation)
+            : null;
+        if (action is { } requested && actionClip is { Duration: > 0 } actionClipValue &&
+            (requested.RepeatCount <= 0 || _actionTime < actionClipValue.Duration * requested.RepeatCount))
         {
-            clip = actionClip;
+            clip = actionClipValue;
             clipName = requested.Animation;
             clipTime = _actionTime;
             holdFinal = requested.RepeatCount < 0;
@@ -137,11 +150,25 @@ internal sealed class Pal4PlayerView : IDisposable
         return true;
     }
 
+    /// <summary>Script equipment state controls whether the welded weapon renders.</summary>
+    public void SetWeaponDrawn(bool drawn) => SetWeaponVisible(drawn);
+
+    private void SetWeaponVisible(bool visible)
+    {
+        if (_weaponVisible == visible) return;
+        _weaponVisible = visible;
+        if (_mesh == null) return;
+        foreach (int section in _weaponSections)
+        {
+            _mesh.SetMeshSectionVisible(section, visible);
+        }
+    }
+
     /// <summary>
     /// Held weapons are not part of the actor DFF: the original engine welds an
     /// equipped palweapon clump to hook_RHWeapon / hook_LHWeapon. Until the
     /// inventory is ported, use each role's starting weapon so story scenes
-    /// still show them armed.
+    /// still show them armed; the sections stay hidden outside script actions.
     /// </summary>
     private void AttachWeapon(string actorCpk, Pal4ActorModel model)
     {
@@ -181,7 +208,7 @@ internal sealed class Pal4PlayerView : IDisposable
             }
 
             UnrealSharp.Log.UnrealLogger.Log("Pal4",
-                $"[pal4] actor {_actorId} weapon {slots[0].Model} attached, {sections.Count} sections");
+                $"[pal4] actor {_actorId} weapon {slots[0].Model} loaded, {sections.Count} sections (hidden outside script actions)");
         }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException)
         {
