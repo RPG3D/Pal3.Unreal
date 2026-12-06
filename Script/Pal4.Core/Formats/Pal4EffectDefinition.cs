@@ -127,7 +127,11 @@ namespace Pal4.Core.Formats
         public Vector3 EmitBox { get; init; }
         public bool AlphaBlend { get; init; }
         public bool AutoAlphaFade { get; init; }
+        /// <summary>Seconds of particle simulation to run before the first visible frame.</summary>
+        public float PreRenderTime { get; init; }
         public bool UprightBillboard { get; init; }
+        /// <summary>Particle quad uses world Y as its up axis (Attr_Prt_Axis_XZ).</summary>
+        public bool ParticleAxisXZ { get; init; }
         public float Life { get; init; } = 1f;
         public float LifeBias { get; init; }
         public Vector3 InitDirection { get; init; } = new(0, 1, 0);
@@ -165,6 +169,21 @@ namespace Pal4.Core.Formats
         public bool FlipUv { get; init; }
         public Color32 VertexColor { get; init; } = new(255, 255, 255, 255);
 
+        // ---- render queue ----------------------------------------------
+        /// <summary><c>Attr_Render_Last</c> defaults to 1 on every visual kind.</summary>
+        public bool RenderLast { get; init; } = true;
+        /// <summary>Particle <c>Attr_Render_BeforeClump</c> draws ahead of clumps.</summary>
+        public bool RenderBeforeClump { get; init; }
+
+        // ---- particle shape --------------------------------------------
+        /// <summary><c>Attr_Prt_Strip</c>: consecutive particles form a ribbon.</summary>
+        public bool ParticleStrip { get; init; }
+        /// <summary><c>Attr_Prt_Strip_Twice</c> (default 1) selects the native
+        /// PTank frame-transform variant; parsed for parity, no extra geometry.</summary>
+        public bool ParticleStripTwice { get; init; } = true;
+        public bool ParticlePoint { get; init; }
+        public bool ParticleFacePoint { get; init; }
+
         public Vector4 Tint
         {
             get
@@ -187,17 +206,42 @@ namespace Pal4.Core.Formats
         }
     }
 
+    /// <summary>
+    /// One <c>Sound3DObject</c> entry. The class name is historical: retail
+    /// assets set <c>Attr_Sound3D_2D=0</c> and the native flag branch then takes
+    /// the ordinary two-dimensional sample route; audio playback is not
+    /// positional. A <c>PlaySound3DTask</c> on the same ObjectList index
+    /// supplies the start time and repeat flag.
+    /// </summary>
+    public sealed class Pal4EffectSound
+    {
+        public string File { get; init; } = string.Empty;
+        public bool Spatial { get; init; }
+        public Vector3 Offset { get; init; }
+        public float PlayTime { get; init; }
+        public bool Loop { get; init; }
+        public Matrix4x4 ParentTransform { get; init; } = Matrix4x4.Identity;
+        public IReadOnlyList<Pal4EffectObject> Parents { get; init; } =
+            Array.Empty<Pal4EffectObject>();
+        public string InstancePath { get; init; } = string.Empty;
+        /// <summary>Authored task loop length; 0 for a one-shot effect.</summary>
+        public float CycleSeconds { get; init; }
+    }
+
     /// <summary>A parsed PAL4 effect script (<c>script/*.eft</c>).</summary>
     public sealed class Pal4EffectDefinition
     {
-        private Pal4EffectDefinition(string name, IReadOnlyList<Pal4EffectObject> objects)
+        private Pal4EffectDefinition(string name, IReadOnlyList<Pal4EffectObject> objects,
+            IReadOnlyList<Pal4EffectSound> sounds)
         {
             Name = name;
             Objects = objects;
+            Sounds = sounds;
         }
 
         public string Name { get; }
         public IReadOnlyList<Pal4EffectObject> Objects { get; }
+        public IReadOnlyList<Pal4EffectSound> Sounds { get; }
 
         /// <summary>Finite playback bound including nested start delays and
         /// fading trails. Persistent effects are owned by the caller's loop.</summary>
@@ -233,6 +277,11 @@ namespace Pal4.Core.Formats
                     lifetime = MathF.Max(lifetime, delay + localLifetime);
                 }
 
+                // A delayed PlaySound3DTask must still fire; the sound owner
+                // lives as long as the effect instance.
+                foreach (Pal4EffectSound sound in Sounds)
+                    lifetime = MathF.Max(lifetime, sound.PlayTime + 1f);
+
                 return lifetime;
             }
         }
@@ -241,12 +290,15 @@ namespace Pal4.Core.Formats
         {
             if (data.Length == 0) return null;
             var objects = new List<Pal4EffectObject>();
-            foreach (var root in Pal4EffectNode.Read(data)) ReadEffect(root, Matrix4x4.Identity, objects);
-            return objects.Count == 0 ? null : new Pal4EffectDefinition(name, objects);
+            var sounds = new List<Pal4EffectSound>();
+            foreach (var root in Pal4EffectNode.Read(data)) ReadEffect(root, Matrix4x4.Identity, objects, sounds);
+            return objects.Count == 0 && sounds.Count == 0
+                ? null : new Pal4EffectDefinition(name, objects, sounds);
         }
 
         private static void ReadEffect(Pal4EffectNode effect, Matrix4x4 parent,
-            List<Pal4EffectObject> objects, string parentPath = "", IReadOnlyList<Pal4EffectObject>? parents = null)
+            List<Pal4EffectObject> objects, List<Pal4EffectSound> sounds,
+            string parentPath = "", IReadOnlyList<Pal4EffectObject>? parents = null)
         {
             var tracks = Pal4EffectAnimation.Read(effect);
             var list = effect.Child("OxnList");
@@ -289,7 +341,8 @@ namespace Pal4.Core.Formats
                         track.ObjectScale, Vector4.One, true)) * parent;
                     if (tracks.TryGetValue(index, out var parentTasks)) track.Tasks = parentTasks;
                     var chain = new List<Pal4EffectObject>(parents ?? Array.Empty<Pal4EffectObject>()) { track };
-                    foreach (var nested in node.Children) ReadEffect(nested, transform, objects, instancePath + "/", chain);
+                    foreach (var nested in node.Children)
+                        ReadEffect(nested, transform, objects, sounds, instancePath + "/", chain);
                     continue;
                 }
                 var values = new Dictionary<string, AttributeValue>(StringComparer.Ordinal);
@@ -305,6 +358,61 @@ namespace Pal4.Core.Formats
                     };
                 }
                 string Text(string key) => values.TryGetValue(key, out var v) ? v.Text ?? "" : "";
+                if (node.Name == "Sound3DObject")
+                {
+                    string file = Text("Sound3D_SoundFile");
+                    if (file.Length > 0)
+                    {
+                        var offset = new Vector3(
+                            Number(values, "Sound3D_SoundPos_x"),
+                            Number(values, "Sound3D_SoundPos_y"),
+                            Number(values, "Sound3D_SoundPos_z"));
+                        bool spatial = Int(values, "Sound3D_2D", 0) != 0;
+                        // A nested Sound3DObject starts at the parent's
+                        // PlayEffectTask delay, exactly like the child object
+                        // clock in SampleFrame.
+                        float parentDelay = 0f;
+                        if (parents != null)
+                        {
+                            foreach (Pal4EffectObject parentObject in parents)
+                            {
+                                foreach (Pal4EffectTask parentTask in parentObject.Tasks)
+                                {
+                                    if (parentTask.Kind == "PlayEffectTask")
+                                        parentDelay += MathF.Max(0f, parentTask.Start);
+                                }
+                            }
+                        }
+                        bool added = false;
+                        if (tracks.TryGetValue(index, out var soundTasks))
+                        {
+                            foreach (Pal4EffectTask task in soundTasks)
+                            {
+                                if (task.Kind != "PlaySound3DTask") continue;
+                                sounds.Add(new Pal4EffectSound
+                                {
+                                    File = file, Spatial = spatial, Offset = offset,
+                                    PlayTime = parentDelay + MathF.Max(0f, task.Start), Loop = task.SoundLoop,
+                                    ParentTransform = parent, Parents = parents ?? Array.Empty<Pal4EffectObject>(),
+                                    InstancePath = instancePath, CycleSeconds = cycle,
+                                });
+                                added = true;
+                            }
+                        }
+                        if (!added)
+                        {
+                            sounds.Add(new Pal4EffectSound
+                            {
+                                File = file, Spatial = spatial, Offset = offset,
+                                ParentTransform = parent, Parents = parents ?? Array.Empty<Pal4EffectObject>(),
+                                InstancePath = instancePath, CycleSeconds = cycle,
+                            });
+                        }
+                    }
+
+                    continue;
+                }
+
                 Pal4EffectObject? obj = node.Name switch
                 {
                     "RtkPrtStdAtomicObject" => BuildParticle(Text("Prt_Texture"), values, default, default, 1, 0),
@@ -315,6 +423,7 @@ namespace Pal4.Core.Formats
                         Kind = Pal4EffectObjectKind.Clump, Model = Text("Clump_FileName"),
                         Offset = node.Vector("Attr_Clump_Position_"),
                         VertexColor = Color(values, "Clump_Color_", new Color32(255, 255, 255, 255)),
+                        RenderLast = Int(values, "Render_Last", 1) != 0,
                     },
                     _ => null,
                 };
@@ -369,8 +478,18 @@ namespace Pal4.Core.Formats
                 // Rtk's emitter dimensions are X/Z/Y; the native weather cloud
                 // has Size_x=Size_y=1000, Size_z=0 and a horizontal 1000-square band.
                 EmitBox = new Vector3(Number(values, "Prt_Size_x"), Number(values, "Prt_Size_z"), Number(values, "Prt_Size_y")),
+                // The native bool is stored as "alpha blend" but its destination
+                // factor is ONE, i.e. additive. Only AlphaBlend_off=1 selects
+                // standard SRC_ALPHA/INV_SRC_ALPHA blending.
                 AlphaBlend = Int(values, "Prt_AlphaBlend_off", 0) != 0,
                 AutoAlphaFade = Int(values, "Prt_Alpha_AutoGradual", 0) != 0,
+                ParticleAxisXZ = Int(values, "Prt_Axis_XZ", 0) != 0,
+                ParticlePoint = Int(values, "Prt_Is_Point", 0) != 0,
+                ParticleFacePoint = Int(values, "Prt_Axis_FacePoint", 0) != 0,
+                ParticleStrip = Int(values, "Prt_Strip", 0) != 0,
+                ParticleStripTwice = Int(values, "Prt_Strip_Twice", 1) != 0,
+                RenderBeforeClump = Int(values, "Render_BeforeClump", 0) != 0,
+                PreRenderTime = Math.Clamp(Number(values, "PreRender_Time", 0f), 0f, 10f),
                 Life = MathF.Max(0.1f, Number(values, "Prt_PrtLife", 1f)),
                 LifeBias = MathF.Abs(Number(values, "Prt_PrtLife_Bias", 0f)),
                 InitDirection = new Vector3(
@@ -430,7 +549,12 @@ namespace Pal4.Core.Formats
                 SpinDegrees = spin,
                 Width = MathF.Max(1f, Number(values, "BillBord_Width", 1f)),
                 Height = MathF.Max(1f, Number(values, "BillBord_Height", 1f)),
-                UprightBillboard = Int(values, "BillBord_AxisBillbord", 0) != 0,
+                // The document default is upright (Attr_BillBord_AxisBillbord=1).
+                UprightBillboard = Int(values, "BillBord_AxisBillbord", 1) != 0,
+                // Auto_AlphaBlend is the additive/dst=ONE switch; only an
+                // explicit 0 uses standard source-alpha blending.
+                AlphaBlend = Int(values, "Auto_AlphaBlend", 1) == 0,
+                RenderLast = Int(values, "Render_Last", 1) != 0,
                 VertexColor = Color(values, "BillBord_Color_", new Color32(255, 255, 255, 255)),
             };
         }
@@ -456,7 +580,9 @@ namespace Pal4.Core.Formats
                 BottomRadius = MathF.Max(0.1f, Number(values, "Cylinder_Bottom_Raidus", 1f)),
                 CylinderHeight = MathF.Max(0.1f, Number(values, "Cylinder_Height", 1f)),
                 BorderCount = Math.Clamp(Int(values, "Cylinder_BorderNumb", 8), 3, 32),
-                FlipUv = Int(values, "Cylinder_FlipUV", 0) != 0,
+                FlipUv = Int(values, "Cylinder_FlipUV", 1) != 0,
+                AlphaBlend = Int(values, "Auto_AlphaBlend", 1) == 0,
+                RenderLast = Int(values, "Render_Last", 1) != 0,
                 VertexColor = Color(values, "Cylinder_Vertex_Col_",
                     new Color32(255, 255, 255, 255)),
             };
@@ -489,6 +615,8 @@ namespace Pal4.Core.Formats
                 SpinDegrees = spin,
                 Width = MathF.Max(1f, width),
                 Height = MathF.Max(1f, height),
+                AlphaBlend = Int(values, "Auto_AlphaBlend", 1) == 0,
+                RenderLast = Int(values, "Render_Last", 1) != 0,
                 VertexColor = Color(values, "Strip_Vertex_Col_",
                     new Color32(255, 255, 255, 255)),
             };

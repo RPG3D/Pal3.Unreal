@@ -105,6 +105,7 @@ internal sealed class Pal4EffectView : IDisposable
     private sealed class Instance
     {
         public required string Name;
+        public required Pal4EffectDefinition Definition;
         public string? Anchor;
         public Placement? Placement;
         public Vector3 Origin;
@@ -125,6 +126,12 @@ internal sealed class Pal4EffectView : IDisposable
         public float PendingDelta;
         public int UpdateTick;
         public float LastUpdateYaw;
+        // Sound3DObject/PlaySound3DTask: one fire flag and one playing handle
+        // per authored sound. The native per-object latch stops the previous
+        // sample before a restarted task, so repeated cycles cannot stack.
+        public bool[] SoundsFired = Array.Empty<bool>();
+        public int[] SoundHandles = Array.Empty<int>();
+        public int SoundCycle;
     }
 
     private const float EffectNearDistance = 700f;
@@ -138,6 +145,8 @@ internal sealed class Pal4EffectView : IDisposable
     private readonly AActor _owner;
     private readonly FVector _ownerLocation;
     private readonly Pal4EffectLibrary _library;
+    private readonly Func<string, bool, int>? _playSound;
+    private readonly Action<int>? _stopSound;
     private readonly List<Placement> _placements = new();
     private readonly List<Instance> _instances = new();
     private readonly Dictionary<string, UTexture2D?> _textures =
@@ -163,11 +172,14 @@ internal sealed class Pal4EffectView : IDisposable
     private float _cameraYaw;
     private float _cameraPitch;
 
-    public Pal4EffectView(string dataRoot, AActor owner)
+    public Pal4EffectView(string dataRoot, AActor owner,
+        Func<string, bool, int>? playSound = null, Action<int>? stopSound = null)
     {
         _owner = owner;
         _ownerLocation = owner.ActorLocation;
         _library = new Pal4EffectLibrary(dataRoot);
+        _playSound = playSound;
+        _stopSound = stopSound;
     }
 
     public int ActiveCount => _instances.Count;
@@ -628,6 +640,13 @@ internal sealed class Pal4EffectView : IDisposable
         }
     }
 
+    private static int RenderOrder(Pal4EffectObject effectObject) => effectObject.Kind switch
+    {
+        Pal4EffectObjectKind.Particle => effectObject.RenderBeforeClump ? 0 : 2,
+        Pal4EffectObjectKind.Clump => 2,
+        _ => effectObject.RenderLast ? 3 : 1,
+    };
+
     private Instance? CreateInstance(string name, Vector3 origin, Vector3 rotation, float scale,
         bool loop, float duration, string? anchor, Placement? placement, bool weather = false)
     {
@@ -642,6 +661,7 @@ internal sealed class Pal4EffectView : IDisposable
         var instance = new Instance
         {
             Name = name,
+            Definition = definition,
             Anchor = anchor,
             Placement = placement,
             Origin = origin,
@@ -652,10 +672,16 @@ internal sealed class Pal4EffectView : IDisposable
             Duration = duration,
             Mesh = mesh,
             OriginWorld = originWorld,
+            SoundsFired = new bool[definition.Sounds.Count],
+            SoundHandles = new int[definition.Sounds.Count],
         };
 
         int section = 0;
-        foreach (Pal4EffectObject effectObject in definition.Objects)
+        // Native queues objects into a normal list and a Render_Last list
+        // (default 1), with Render_BeforeClump particles ahead of clumps.
+        // Additive layers are order-independent; this order matters for the
+        // standard-alpha billboards/strips/cylinders that share a section.
+        foreach (Pal4EffectObject effectObject in definition.Objects.OrderBy(RenderOrder))
         {
             if (effectObject.Kind == Pal4EffectObjectKind.Clump)
             {
@@ -668,7 +694,7 @@ internal sealed class Pal4EffectView : IDisposable
                 allowGpu: loop && placement!=null && definition.Objects.Count(o=>o.Texture==effectObject.Texture)==1);
         }
 
-        if (instance.Renderables.Count == 0)
+        if (instance.Renderables.Count == 0 && definition.Sounds.Count == 0)
         {
             mesh.DestroyComponent(_owner);
             return null;
@@ -681,6 +707,20 @@ internal sealed class Pal4EffectView : IDisposable
             for (int step = 0; step < 40; step++)
             {
                 AdvanceInstance(instance, 0.05f, rebuild: false);
+            }
+        }
+        else
+        {
+            // Attr_PreRender_Time pre-simulates particle emitters so smoke and
+            // dust start full instead of filling in over the first seconds.
+            foreach (Renderable renderable in instance.Renderables)
+            {
+                if (renderable.Particles == null || renderable.Definition.PreRenderTime <= 0f) continue;
+                int steps = (int)MathF.Ceiling(renderable.Definition.PreRenderTime / 0.05f);
+                for (int step = 0; step < steps; step++)
+                {
+                    AdvanceParticles(instance, renderable, 0.05f);
+                }
             }
         }
 
@@ -787,6 +827,49 @@ internal sealed class Pal4EffectView : IDisposable
         return texture;
     }
 
+    /// <summary>
+    /// Fires Sound3DObject entries at their PlaySound3DTask times. Looping
+    /// effects re-arm the flags when the authored task cycle wraps so repeated
+    /// impact sounds do not stack on every frame.
+    /// </summary>
+    private void AdvanceSounds(Instance instance)
+    {
+        if (_playSound == null || _stopSound == null || instance.Definition.Sounds.Count == 0) return;
+        IReadOnlyList<Pal4EffectSound> sounds = instance.Definition.Sounds;
+        float cycle = 0f;
+        for (int i = 0; i < sounds.Count; i++) cycle = MathF.Max(cycle, sounds[i].CycleSeconds);
+        int cycleIndex = instance.Loop && cycle > 0f ? (int)(instance.Age / cycle) : 0;
+        if (cycleIndex != instance.SoundCycle)
+        {
+            instance.SoundCycle = cycleIndex;
+            // Restart one-shots on the next cycle. A looping sample keeps
+            // running and is not re-fired.
+            for (int i = 0; i < sounds.Count; i++)
+            {
+                if (sounds[i].Loop) continue;
+                instance.SoundsFired[i] = false;
+                if (instance.SoundHandles[i] == 0) continue;
+                _stopSound(instance.SoundHandles[i]);
+                instance.SoundHandles[i] = 0;
+            }
+        }
+
+        float local = instance.Loop && cycle > 0f ? instance.Age - cycleIndex * cycle : instance.Age;
+        for (int i = 0; i < sounds.Count; i++)
+        {
+            if (instance.SoundsFired[i] || local + 1e-4f < sounds[i].PlayTime) continue;
+            instance.SoundsFired[i] = true;
+            if (instance.SoundHandles[i] != 0)
+            {
+                _stopSound(instance.SoundHandles[i]);
+                instance.SoundHandles[i] = 0;
+            }
+
+            int handle = _playSound(sounds[i].File, sounds[i].Loop);
+            if (handle != 0) instance.SoundHandles[i] = handle;
+        }
+    }
+
     private void UpdateInstance(Instance instance, float deltaTime, Pal4TickProfile? profile = null)
     {
         AdvanceInstance(instance, deltaTime, rebuild: true, profile);
@@ -812,6 +895,7 @@ internal sealed class Pal4EffectView : IDisposable
 
     private void BuildInstance(Instance instance, float deltaTime, bool rebuild)
     {
+        AdvanceSounds(instance);
         FVector right = _cameraRight, up = _cameraUp;
         float yaw = _cameraYaw, pitch = _cameraPitch;
         foreach (Renderable renderable in instance.Renderables)
@@ -886,7 +970,12 @@ internal sealed class Pal4EffectView : IDisposable
     private void AdvanceParticles(Instance instance, Renderable renderable, float deltaTime)
     {
         Pal4EffectObject definition = renderable.Definition;
-        int limit = Math.Min(definition.MaxParticles, instance.Weather ? 400 : MaxParticlesPerEmitter);
+        int capacity = Math.Min(definition.MaxParticles, instance.Weather ? 400 : MaxParticlesPerEmitter);
+        // DecressTask lowers the allowed live-particle ceiling over time; the
+        // existing particles are not removed, only new emission stops.
+        int limit = renderable.Pose.EmissionLimit >= 1f
+            ? capacity
+            : (int)MathF.Floor(capacity * Math.Clamp(renderable.Pose.EmissionLimit, 0f, 1f));
         renderable.EmitTimer -= deltaTime;
         if (!renderable.Pose.Visible) renderable.EmitTimer = Math.Max(0, renderable.EmitTimer);
         if (renderable.EmitTimer <= 0f && renderable.Pose.Visible)
@@ -1077,6 +1166,29 @@ internal sealed class Pal4EffectView : IDisposable
 
     private void BuildParticleMesh(Instance instance, Renderable renderable, FVector right, FVector up)
     {
+        if (renderable.Definition.ParticleStrip)
+        {
+            BuildParticleStripMesh(instance, renderable, right, up);
+            return;
+        }
+
+        if (renderable.Definition.ParticleAxisXZ)
+        {
+            // Original Axis_XZ billboards keep world Y as up and face the
+            // camera horizontally (effect_visual_object.cpp property branch).
+            FVector forward = new(
+                right.Y * up.Z - right.Z * up.Y,
+                right.Z * up.X - right.X * up.Z,
+                right.X * up.Y - right.Y * up.X);
+            float planarX = (float)forward.X, planarY = (float)forward.Y;
+            float length = MathF.Sqrt(planarX * planarX + planarY * planarY);
+            if (length > 1e-5f)
+            {
+                right = new FVector(-planarY / length, planarX / length, 0);
+            }
+
+            up = new FVector(0, 0, 1);
+        }
         var particles = renderable.Particles!;
         var definition = renderable.Definition;
         int count = particles.Count;
@@ -1131,6 +1243,100 @@ internal sealed class Pal4EffectView : IDisposable
             Array.Clear(colors, count * 4, (renderable.LastParticleCount - count) * 4);
         }
         renderable.LastParticleCount = count;
+        Upload(instance, renderable, vertices, triangles, uv, colors);
+    }
+
+    /// <summary>
+    /// <c>Attr_Prt_Strip</c>: consecutive live particles form one camera-facing
+    /// ribbon instead of independent quads. Rtk's PTank strip mode connects
+    /// particles in emission order; the particle list keeps that order (new
+    /// particles append, expired ones RemoveAt). One winding is enough because
+    /// the effect materials are two-sided.
+    /// </summary>
+    private void BuildParticleStripMesh(Instance instance, Renderable renderable,
+        FVector right, FVector up)
+    {
+        var particles = renderable.Particles!;
+        var definition = renderable.Definition;
+        int count = particles.Count;
+        int capacity = renderable.ParticleCapacity;
+        int segments = Math.Max(0, count - 1);
+        if (renderable.ParticleVertices == null ||
+            renderable.ParticleVertices.Length != capacity * 4)
+        {
+            renderable.ParticleVertices = new FVector[capacity * 4];
+            renderable.ParticleUv = new FVector2D[capacity * 4];
+            renderable.ParticleColors = new FLinearColor[capacity * 4];
+            renderable.ParticleTriangles = new int[capacity * 6];
+        }
+
+        var vertices = renderable.ParticleVertices;
+        var uv = renderable.ParticleUv!;
+        var colors = renderable.ParticleColors!;
+        var triangles = renderable.ParticleTriangles!;
+        float parentScale = Vector3.TransformNormal(Vector3.UnitX, renderable.ParentTransform).Length();
+        double forwardX = right.Y * up.Z - right.Z * up.Y;
+        double forwardY = right.Z * up.X - right.X * up.Z;
+        double forwardZ = right.X * up.Y - right.Y * up.X;
+
+        for (int i = 0; i < segments; i++)
+        {
+            Particle first = particles[i], second = particles[i + 1];
+            FVector p0 = ObjectPoint(instance, renderable, first.Position);
+            FVector p1 = ObjectPoint(instance, renderable, second.Position);
+            double tx = p1.X - p0.X, ty = p1.Y - p0.Y, tz = p1.Z - p0.Z;
+            double sx = ty * forwardZ - tz * forwardY;
+            double sy = tz * forwardX - tx * forwardZ;
+            double sz = tx * forwardY - ty * forwardX;
+            double length = Math.Sqrt(sx * sx + sy * sy + sz * sz);
+            if (length < 1e-5)
+            {
+                sx = right.X; sy = right.Y; sz = right.Z; length = 1;
+            }
+
+            sx /= length; sy /= length; sz /= length;
+            float age0 = Math.Clamp(first.Age / first.Life, 0f, 1f);
+            float age1 = Math.Clamp(second.Age / second.Life, 0f, 1f);
+            float width0 = (definition.SizeGradual
+                ? float.Lerp(first.StartX, first.EndX, age0) : first.StartX) *
+                MathF.Abs(renderable.Pose.Scale.X) * instance.Scale * parentScale * 0.5f;
+            float width1 = (definition.SizeGradual
+                ? float.Lerp(second.StartX, second.EndX, age1) : second.StartX) *
+                MathF.Abs(renderable.Pose.Scale.X) * instance.Scale * parentScale * 0.5f;
+            double half0 = width0 * 0.5, half1 = width1 * 0.5;
+            int v = i * 4;
+            vertices[v] = new FVector(p0.X - sx * half0, p0.Y - sy * half0, p0.Z - sz * half0);
+            vertices[v + 1] = new FVector(p0.X + sx * half0, p0.Y + sy * half0, p0.Z + sz * half0);
+            vertices[v + 2] = new FVector(p1.X + sx * half1, p1.Y + sy * half1, p1.Z + sz * half1);
+            vertices[v + 3] = new FVector(p1.X - sx * half1, p1.Y - sy * half1, p1.Z - sz * half1);
+            float v0 = count > 1 ? (float)i / (count - 1) : 0f;
+            float v1 = count > 1 ? (float)(i + 1) / (count - 1) : 1f;
+            uv[v] = new(0, v0); uv[v + 1] = new(1, v0);
+            uv[v + 2] = new(1, v1); uv[v + 3] = new(0, v1);
+            colors[v] = colors[v + 1] = Color(definition.ParticleColor(age0));
+            colors[v + 2] = colors[v + 3] = Color(definition.ParticleColor(age1));
+            int t = i * 6;
+            triangles[t] = v; triangles[t + 1] = v + 1; triangles[t + 2] = v + 2;
+            triangles[t + 3] = v; triangles[t + 4] = v + 2; triangles[t + 5] = v + 3;
+        }
+
+        int previous = renderable.LastParticleCount;
+        if (segments < previous)
+        {
+            Array.Clear(vertices, segments * 4, (previous - segments) * 4);
+            Array.Clear(colors, segments * 4, (previous - segments) * 4);
+        }
+
+        // Keep the index buffer length fixed so the procedural section is not
+        // recreated whenever a particle is born/dies. Unused quads point at
+        // three distinct, never-written (zero) vertices: zero area, no stray
+        // geometry, and no "degenerate triangle with non-unique indices" hit.
+        int indexCount = capacity * 6;
+        int unusedVertex = segments * 4;
+        for (int i = segments * 6; i < indexCount; i++)
+            triangles[i] = unusedVertex + (i - segments * 6) % 3;
+
+        renderable.LastParticleCount = segments;
         Upload(instance, renderable, vertices, triangles, uv, colors);
     }
 
@@ -1296,6 +1502,16 @@ internal sealed class Pal4EffectView : IDisposable
 
     private void DestroyInstance(Instance instance)
     {
+        if (_stopSound != null)
+        {
+            foreach (int handle in instance.SoundHandles)
+            {
+                if (handle != 0) _stopSound(handle);
+            }
+        }
+
+        Array.Clear(instance.SoundHandles, 0, instance.SoundHandles.Length);
+
         if (instance.Mesh is { } mesh && mesh.IsValid())
         {
             mesh.DestroyComponent(_owner);

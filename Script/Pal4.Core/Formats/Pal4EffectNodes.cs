@@ -79,7 +79,7 @@ internal sealed record Pal4EffectNode(string Name, Dictionary<string, object> Va
 }
 
 public readonly record struct Pal4EffectPose(Vector3 Position, Vector3 Rotation,
-    Vector3 Scale, Vector4 Color, bool Visible);
+    Vector3 Scale, Vector4 Color, bool Visible, float EmissionLimit = 1f);
 
 public readonly record struct Pal4EffectFrame(Pal4EffectPose Pose, Matrix4x4 ParentTransform, float LocalTime);
 public readonly record struct Pal4EffectTrail(float Start, float Duration, float Fps, float Life, int Capacity);
@@ -93,6 +93,11 @@ internal sealed record Pal4EffectTask(string Kind, float Start, float Duration,
     public bool PlayLoop { get; init; }
     public Vector3 Pivot { get; init; }
     public Vector3 CenterVelocity { get; init; }
+    public bool DecressEnabled { get; init; }
+    public bool DecressIncrease { get; init; }
+    /// <summary>PlaySound3DTask: <c>Loop&gt;0</c> repeats, <c>&lt;=0</c> plays once.</summary>
+    public bool SoundLoop { get; init; }
+    public float DecressTime { get; init; } = 1f;
     public float ShadowFps { get; init; } = 24;
     public float ShadowLife { get; init; } = 10;
     public int ShadowCount { get; init; } = 40;
@@ -147,6 +152,10 @@ internal static class Pal4EffectAnimation
                         "ScaleTask" => "Attr_Task_Scale_Rollback", "PositionTask" => "Attr_Task_Position_Rollback",
                         "RotateTask" => "Attr_Task_Rotate_Rollback", _ => "Attr_Task_ChangeColor_Rollback" }) != 0,
                     PlayLoop = node.Number("Attr_Task_PlayEffect_Loop") != 0,
+                    DecressEnabled = node.Number("Attr_Task_Decress_Decress") > 0,
+                    DecressIncrease = node.Number("Attr_Task_Decress_Incress") > 0,
+                    DecressTime = MathF.Max(.01f, node.Number("Attr_Task_Decress_Time", 1f)),
+                    SoundLoop = node.Number("Attr_Task_PlaySound3D_Loop") > 0,
                     Pivot = node.Vector("Attr_Task_Revolute_OriginPos_"),
                     CenterVelocity = node.Vector("Attr_Task_Revolute_Center_Vel_"),
                     ShadowFps = Math.Clamp(node.Number("Attr_Task_RumpShadow_Fps", 24), 1, 120),
@@ -193,6 +202,7 @@ internal static class Pal4EffectAnimation
     {
         Vector3 position = obj.Offset, rotation = obj.Rotation, scale = obj.ObjectScale;
         Vector4 color = obj.Tint;
+        float emissionLimit = 1f;
         bool visible = !obj.HasShowTasks && !obj.HasPlayTasks;
         // IReadOnlyList enumeration boxes List<T>'s enumerator on this hot path.
         for (int i = 0; i < tasks.Count; i++)
@@ -226,8 +236,17 @@ internal static class Pal4EffectAnimation
                         Matrix4x4.CreateFromYawPitchRoll(angles.Y, angles.X, angles.Z)) + task.Pivot + task.CenterVelocity * activeElapsed;
                     break;
                 case "ChangeColorTask": color = Vector4.Lerp(task.StartColor ?? color, task.Color, fraction); break;
+                case "DecressTask":
+                    if (task.DecressEnabled)
+                    {
+                        // Native sets an emission ceiling that decays from
+                        // capacity to zero over Decress_Time (Incress reverses).
+                        float decay = Math.Clamp(elapsed / task.DecressTime, 0f, 1f);
+                        emissionLimit = task.DecressIncrease ? decay : 1f - decay;
+                    }
+                    break;
             }
         }
-        return new Pal4EffectPose(position, rotation, scale, color, visible);
+        return new Pal4EffectPose(position, rotation, scale, color, visible, emissionLimit);
     }
 }

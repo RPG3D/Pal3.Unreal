@@ -47,6 +47,7 @@ public partial class APal4Driver : AActor
     private Pal4GameSession? _game;
     private Pal4MoviePlayback? _movies;
     private Pal4MusicPlayback? _music;
+    private Pal4SoundPlayback? _sounds;
     private Pal4DialogPortraits? _portraits;
     private AActor? _player;
     private AActor? _camera;
@@ -167,6 +168,8 @@ public partial class APal4Driver : AActor
         // the previous playback object still alive.
         _music?.Dispose();
         _music = new Pal4MusicPlayback(dataRoot);
+        _sounds?.Dispose();
+        _sounds = new Pal4SoundPlayback(dataRoot);
 
         FVector2D viewport = UWidgetLayoutLibrary.ViewportSize;
         double viewportScale = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
@@ -292,6 +295,8 @@ public partial class APal4Driver : AActor
     {
         _music?.Dispose();
         _music = null;
+        _sounds?.Dispose();
+        _sounds = null;
         _touchStick.Dispose();
         _touchButtons.Dispose();
         _worldMap?.Dispose();
@@ -362,6 +367,9 @@ public partial class APal4Driver : AActor
 
         if (_game is { } game)
         {
+            // Drain sounds queued at the end of the previous tick (and any
+            // block-entry reset) before menus can early-return below.
+            _sounds?.Tick(game);
             // A scene load or shader hitch can produce a multi-second frame
             // delta; without a cap the scripted moves jump to their targets
             // in one tick and the characters appear to teleport.
@@ -636,6 +644,9 @@ public partial class APal4Driver : AActor
     {
         long start = _tickProfile.Begin();
         game.Tick(deltaTime);
+        // gi2DSoundPlay runs inside this tick; start the sample in the same
+        // frame so cutscene hits stay on their authored cue.
+        _sounds?.Tick(game);
         _tickProfile.End("simulation", start);
     }
 
@@ -664,6 +675,34 @@ public partial class APal4Driver : AActor
             LoadNativeSlot(slot);
             return "ok";
         }
+
+        if (command == "sound")
+        {
+            if (_game is not { } soundGame) return "no-session";
+            string[] parts = argument.Split(',');
+            if (parts.Length == 0 || parts[0].Trim().Length == 0) return "bad-args";
+            int mode = parts.Length > 1 && int.TryParse(parts[1], out int parsed) ? parsed : 1;
+            int id = soundGame.QueueSound(parts[0].Trim(), mode);
+            UnrealSharp.Log.UnrealLogger.Log("Pal4",
+                $"[pal4] debug sound '{parts[0].Trim()}' mode={mode} id={id}");
+            return $"ok id={id}";
+        }
+
+        if (command == "sound-stop")
+        {
+            if (_game is not { } stopGame) return "no-session";
+            stopGame.QueueSoundStop();
+            return "ok";
+        }
+
+        if (command == "sound-stopid")
+        {
+            if (_game is not { } stopIdGame) return "no-session";
+            return int.TryParse(argument, out int id) && stopIdGame.QueueSoundStopId(id)
+                ? "ok" : "bad-args";
+        }
+
+        if (command == "sound-stats") return _sounds?.Summary ?? "no-session";
 
         if (command == "start-story")
         {
@@ -2314,6 +2353,8 @@ public partial class APal4Driver : AActor
         // Re-root it for this session; otherwise all BGM is silently skipped.
         _music?.Dispose();
         _music = new Pal4MusicPlayback(dataRoot);
+        _sounds?.Dispose();
+        _sounds = new Pal4SoundPlayback(dataRoot);
 
         // Remember the folder the game actually started from so the next
         // launch does not need the environment variable.
@@ -2327,6 +2368,7 @@ public partial class APal4Driver : AActor
         var game = new Pal4GameSession(_library, dialogSeconds: 1.4f)
         {
             SceneData = _sceneData,
+            DataRoot = dataRoot,
             WaitForMoviePlayback = true,
             WaitForArenaLoading = true,
         };
@@ -2373,7 +2415,9 @@ public partial class APal4Driver : AActor
         }
         SpawnPlayer(dataRoot);
         _sceneEntities = new Pal4SceneEntitiesView(dataRoot);
-        _effects = new Pal4EffectView(dataRoot, this);
+        _effects = new Pal4EffectView(dataRoot, this,
+            (file, loop) => _sounds?.PlayEffect(file, loop) ?? 0,
+            handle => _sounds?.StopEffect(handle));
         game.EffectPlayRequested += PlayEffect;
         game.EffectStopRequested += StopEffect;
         SpawnCamera();
@@ -2436,6 +2480,9 @@ public partial class APal4Driver : AActor
         _automationController = null;
         _movies?.Dispose();
         _movies = null;
+        // One-shots queued by the ending/cutscene must not leak into the title.
+        _sounds?.Dispose();
+        _sounds = null;
         _portraits?.Dispose();
         _portraits = null;
         _sceneEntities?.Dispose();

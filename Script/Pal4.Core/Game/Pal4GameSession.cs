@@ -27,6 +27,23 @@ namespace Pal4.Core.Game
     /// <summary>An EVF event of the current block that transfers to another scene.</summary>
     public sealed record Pal4MazeExit(string TriggerName, string Scene, string Block);
 
+    public enum Pal4SoundCommandKind
+    {
+        Play,
+        StopCurrent,
+        StopId,
+        /// <summary>Block entry stopped every detached <c>gi2DSoundStopID</c> sample.</summary>
+        ResetScriptData,
+    }
+
+    /// <summary>
+    /// One <c>gi2DSoundPlay</c>/<c>gi2DSoundStop*</c> request. Playback happens
+    /// in the frontend because the audio helper is an Unreal type; Core only
+    /// validates and sequences requests.
+    /// </summary>
+    public readonly record struct Pal4SoundCommand(
+        Pal4SoundCommandKind Kind, string Name, int Mode, int Id);
+
     /// <summary>Designer jump marker kind under the player's feet.</summary>
     public enum Pal4JumpZoneKind
     {
@@ -312,6 +329,32 @@ namespace Pal4.Core.Game
         public string? CurrentMusic { get; private set; }
 
         public int MusicRevision { get; private set; }
+
+        private const int MaxQueuedSoundCommands = 256;
+        private readonly Queue<Pal4SoundCommand> _soundCommands = new();
+        private int _nextSoundId;
+
+        /// <summary>
+        /// Resolved <c>gamedata</c> folder, when a frontend/CLI consumer exists.
+        /// It lets <see cref="QueueSound"/> reject missing WAVs like the native
+        /// ScriptSound2d (failed detached playback returns -1).
+        /// </summary>
+        public string? DataRoot { get; set; }
+
+        /// <summary>
+        /// Drains one queued <c>gi2DSoundPlay</c> request. The frontend owns the
+        /// sample handles; Core only decides the script-visible ID sequence.
+        /// </summary>
+        public bool TryTakeSoundCommand(out Pal4SoundCommand command) =>
+            _soundCommands.TryDequeue(out command);
+
+        private void EnqueueSoundCommand(Pal4SoundCommand command)
+        {
+            // Headless CLI runs never drain this queue. Cap it so a long smoke
+            // run cannot grow without bound; the frontend drains every frame.
+            if (_soundCommands.Count >= MaxQueuedSoundCommands) _soundCommands.Dequeue();
+            _soundCommands.Enqueue(command);
+        }
 
         public string? LastDialogText { get; private set; }
 
@@ -1885,6 +1928,8 @@ namespace Pal4.Core.Game
                     ["giBGMConfigIsInArea"] = MusicIsInArea,
                     ["giBGMConfigSetMusic"] = SetSceneMusic,
                     ["gi2DSoundPlay"] = SoundPlay,
+                    ["gi2DSoundStop"] = SoundStop,
+                    ["gi2DSoundStopID"] = SoundStopId,
                     ["giSetPortrait"] = SetPortrait,
                     ["giFlashInBlack"] = FlashInBlack,
                     ["giFlashOutBlack"] = FlashOutBlack,
@@ -2259,6 +2304,12 @@ namespace Pal4.Core.Game
             Block = block;
             DataBlock = dataBlock;
             _scriptMusicActive = false;
+            // Native SoundServices::ResetScriptData stops detached samples and
+            // restarts the gi2DSoundStopID sequence at zero. The "current"
+            // sample keeps playing until it finishes or is stopped.
+            _nextSoundId = 0;
+            EnqueueSoundCommand(new(Pal4SoundCommandKind.ResetScriptData,
+                string.Empty, 0, -1));
             _selectSceneMusic = true;
             Population = population;
             _pendingStoryStart = null;
@@ -2882,9 +2933,64 @@ namespace Pal4.Core.Game
         private AsHostResult SoundPlay(AsVm vm, string name)
         {
             string sound = ResolveString(vm, vm.PopU32());
-            vm.PopI32();
-            vm.SetReturnI32(0);
-            Log?.Invoke($"[game] sound '{sound}'");
+            int mode = vm.PopI32();
+            vm.SetReturnI32(QueueSound(sound, mode));
+            Log?.Invoke($"[game] sound '{sound}' mode={mode}");
+            return AsHostResult.Completed;
+        }
+
+        /// <summary>
+        /// Queues a 2D sample with the original ID rules (also used by the
+        /// <c>sound</c> diagnostic command). mode &lt; 0 returns a detached
+        /// script ID (0,1,2...) for gi2DSoundStopID; mode &gt;= 0 plays into the
+        /// single current slot and returns -1 for gi2DSoundStop. A missing file
+        /// plays nothing; the original returns -1 for the current slot too.
+        /// </summary>
+        public int QueueSound(string sound, int mode)
+        {
+            // Native ScriptSound2d appends ".wav" unconditionally. With a known
+            // data root, a missing sample returns -1 and registers nothing, so
+            // scripts that later call StopID do not target a stale/next ID.
+            if (DataRoot is { Length: > 0 } root &&
+                (sound.Length == 0 || Pal4SoundLibrary.ResolveWavPath(root, sound) == null))
+            {
+                Log?.Invoke($"[game] sound '{sound}' missing; not queued");
+                return -1;
+            }
+
+            if (mode < 0)
+            {
+                int id = _nextSoundId++;
+                EnqueueSoundCommand(new(Pal4SoundCommandKind.Play, sound, mode, id));
+                return id;
+            }
+
+            EnqueueSoundCommand(new(Pal4SoundCommandKind.Play, sound, mode, -1));
+            return -1;
+        }
+
+        /// <summary>gi2DSoundStop: stops the current-slot sample (diagnostics).</summary>
+        public void QueueSoundStop() =>
+            EnqueueSoundCommand(new(Pal4SoundCommandKind.StopCurrent, string.Empty, 0, -1));
+
+        /// <summary>gi2DSoundStopID: stops one detached ID (diagnostics).</summary>
+        public bool QueueSoundStopId(int id)
+        {
+            if (id < 0) return false;
+            EnqueueSoundCommand(new(Pal4SoundCommandKind.StopId, string.Empty, 0, id));
+            return true;
+        }
+
+        private AsHostResult SoundStop(AsVm vm, string name)
+        {
+            vm.PopArguments(FindEntry(vm, name).Parameters, name);
+            QueueSoundStop();
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult SoundStopId(AsVm vm, string name)
+        {
+            QueueSoundStopId(vm.PopI32());
             return AsHostResult.Completed;
         }
 

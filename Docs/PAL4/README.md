@@ -1,12 +1,12 @@
 # PAL4 开发入口
 
-更新于 2026-12-05。当前基线为 `pal4` 分支的工作树。使用本机 Steam 正版数据验证托管 CLI、Win64 PIE，以及 Android 代表性地图、存档界面和特效；Mac 为此前记录，iOS 尚未完成设备验收。当前 review 修补及精确验证边界见[提交前审查](PAL4_LOCAL_REVIEW_2026-12-05.md)。
+更新于 2026-12-06。当前基线为 `pal4` 分支的工作树。使用本机 Steam 正版数据验证托管 CLI、Win64 PIE，以及 Android 代表性地图、存档界面和特效；Mac 为此前记录，iOS 尚未完成设备验收。当前 review 修补及精确验证边界见[提交前审查](PAL4_LOCAL_REVIEW_2026-12-05.md)。
 
 ## 当前进展
 
 - **启动与界面**。GameHost 三款游戏同屏。选 PAL4 进入标题页：标题页直接渲染原版 `MainWindow.xml`（统一比例 + 四边锚点，剧情点按钮复用去字后的旧的回忆椭圆三态贴图），背后是原版 `ZJM.bsp` 3D 场景；暂停/项目菜单仍由 CEGUI XML 转 JSON UMG。再由原版 `NewGame` 脚本按顺序播放两段 CG。
 - **序章玩法**。Win64 UE 已从 CG 后跑到屋外，通过门口事件走进房间，靠近装备按 E 拿到剑和弓，回到屋外恢复移动，剧情进度 `10300`。从 `M01/1` 起跑的后续路线在 CLI 共推进 188 句对白，往返石沉溪洞后到 `11100`；墓室段已越过 `giUnknown` 解锁点，木屋 Q01/N02、N03 房间入口回退到 `Q01_N01_init`，分别推进到 `11500` 和 `M02/1` 20200。
-- **对白与声音**。语音、对白头像、自动或手动推进和场景 BGM 已接通。CG 在 Mac 上没有引擎内 Bink 1 解码器，首次播放把 `.bik` 转成 `Saved/Movies/PAL4/*.mp4` 缓存（优先 ffmpeg，找不到时用 VLC 的 libavcodec 兜底；ffmpeg 可执行 `sudo port install ffmpeg` 安装，或用 `RUNTIME_BINK_FFMPEG` 指定）；缓存命中直接播放，1A/Pal4A 已生成 1.97MB/40.7MB 本地缓存。`gi2DSoundPlay` 等音效入口仍需继续接入。
+- **对白与声音**。语音、对白头像、自动或手动推进和场景 BGM 已接通。CG 在 Mac 上没有引擎内 Bink 1 解码器，首次播放把 `.bik` 转成 `Saved/Movies/PAL4/*.mp4` 缓存（优先 ffmpeg，找不到时用 VLC 的 libavcodec 兜底；ffmpeg 可执行 `sudo port install ffmpeg` 安装，或用 `RUNTIME_BINK_FFMPEG` 指定）；缓存命中直接播放，1A/Pal4A 已生成 1.97MB/40.7MB 本地缓存。音效已按原版 `ScriptSound2d` 接入：`gi2DSoundPlay/Stop/StopID` 读取 `gamedata/PALSound/<name>.wav`（532 个 8/16-bit PCM WAV，文件名大小写不敏感），`mode<0` 返回可供 StopID 停止的 ID、`mode>=0` 进入 current 槽由 `gi2DSoundStop` 停止，块切换按原版 `ResetScriptData` 只停 detached 样本。EFT 内的 `Sound3DObject/PlaySound3DTask` 也随特效实例按任务时间和循环标志触发（263 个效果、622 个音效对象、686 个任务；现有资产全部 `Attr_Sound3D_2D=0`，走 2D 路由）。
 - **加载与过场**。首次 CG 转换和 `giArenaLoad(loading=True)` 场景切换显示原版 `layouts/loading.xml`：全屏 `heitiao` 暗底、四帧 `juaner` 精灵跟随亮条前沿、`loadinglight`/`loadingblank` 光带与进度缓动；场景切换先挂起约 0.25s 显示 loading，进入块后按帧提交 BSP 分区、GOB 和 NPC，暂停脚本与输入直到加载结束，再停留 0.5s。无 init 的房间只加载数据，由 EVF/GOB 驱动。
 - **拾取与天空**。GOB `GET_ITEM` 的 `PropID`/`EquipID`/`num` 参数直接驱动内置拾取：靠近按 E 入包并隐藏对象，石头/草药不再依赖 `ExamineFunction`。`_sky.dff` 的 `yj01`/`yun` 贴图 alpha 全为 255；把它改成双面半透明材质（`M_Pal4Surface_Trans`）后，M02/1 实机天空仍有黑色区域，说明不是（或不只是）背面剔除，已记录为已知问题，按决定本轮不修。
 - **场景与镜头**。地图、物件和角色走 PAL4 独立的 RenderWare 材质。UE 适配统一使用 `(z, -x, y)`，`.cam` 控制剧情机位，PAL4 相机使用固定手动曝光。桌面端光标常驻，按住右键拖动转镜头（2.0°/px；Q/R 120°/s，触屏 200°/s）；手动移动用 225 跑速和 C03，剧情 walk/run 用原版 75/150，避免短距离走位瞬移；移动时 locomotion 优先于剧情动作（动作只在站立时播放），避免动作姿势滑步。模拟 tick 的 delta 上限 0.05s。序章室内已与 Rust 做同帧比对。
@@ -235,6 +235,37 @@ PAL4 一个区块可能同时带两套水体：`<block>_water.dff` 是流动的�
 - `Q08_shui.dff`、`Q06Q_shui.dff`、`Q06QY_shui.dff`、`m16/1_shui.dff` 都会自动发现；`tools/Pal4Tests` 有 `_shui` 检测和 UVA 材质名匹配回归。
 
 仍待完善：水面没有反射/折射和泡沫贴图混合，瀑布仍是作者的单层贴图；`w0001` 静水已有 30 帧 flipbook，但非 w0001 且无 UVA 的水面仍是静止的。若后续要做更真实的水面，应在材质层加 UV 扰动/法线而不是再改几何。
+
+### 特效差距（2026-12-06，对照 OpenPAL3 与 IDA 重建）
+
+审计 `Effect.cpk` 的 481 个可解析 `.eft`、7467 个对象：Particle 3216、Strip 1564、Billboard 1082、Cylinder 990、Clump 615。任务出现频率：Show 7461、Hide 4405、ChangeColor 4173、Scale 3106、**Decress 1510**、Rotate 711、RumpShadow 508、Position 379、Message 104、Revolute 57、**Track 19**。
+
+已按原版确认并修正：
+
+- **混合模式**：`Attr_Prt_AlphaBlend_off`/`Attr_Auto_AlphaBlend` 的“alpha blend”在原版里对应目标因子 `ONE`（加色），`Prt_AlphaBlend_off=1` 或 `Auto_AlphaBlend=0` 才是标准 `SRCALPHA/INVSRCALPHA`。此前 billboard/strip/cylinder 一律当加色，现在显式 `Auto_AlphaBlend=0` 的对象会走标准 alpha；`AxisBillbord` 缺省按原版默认 1（竖直 billboard）；`Cylinder_FlipUV` 缺省 1。
+
+已实现（2026-12-06）：
+
+1. **DecressTask**：按 `rtk_prt_std_atomic_task_facets::SetEmissionTime` 的语义，把 `Pose.EmissionLimit` 从 1 线性降到 0（`Incress=1` 反向升到 1）；`AdvanceParticles` 用 `capacity * EmissionLimit` 作为当前允许的存活粒子上限，已有粒子不删除，只停止新增。
+2. **PreRender_Time**：非 loop 效果创建后按对象的 `PreRender_Time` 预跑粒子模拟（0.05s 步长，上限 10s），烟尘/云雾首帧就是满的；loop 场景仍走原来的 2s 整体预填充。注：IDA 重建里只找到该属性写入、没找到明确 consumer，按属性语义实现，后续可用 APItrace 复核。
+3. **粒子 Axis_XZ**：`Attr_Prt_Axis_XZ=1` 的粒子改按原版 `EffectVisualObject::UpdateTransform` 的 property 分支：世界 Y 向上、水平朝向相机，而不是屏幕对齐 quad。
+4. **粒子 Prt_Strip（399）**：按发射顺序把相邻存活粒子连成一条朝向相机的 ribbon（`BuildParticleStripMesh`），单绕序（特效材质均为 two-sided，避免双份加色）；UV 沿整条带 0→1，宽度取两端粒子当前 X 尺寸。未使用的索引槽指向三段清零顶点，固定索引缓冲长度、不触发退化三角形告警。原版 `Prt_Strip_Twice` 影响 PTank 的 frame 变换路径，这里不再额外复制几何。
+5. **渲染排序**：`Attr_Render_Last`（billboard/strip/cylinder/clump，缺省 1）与粒子 `Attr_Render_BeforeClump` 进入对象创建顺序：BeforeClump → 普通对象 → clump/粒子 → Render_Last，alpha 图层叠放顺序与原版队列一致。
+6. **Sound3DObject/PlaySound3DTask**：EFT 的 622 个音效对象/686 个任务按 `PlaySound3DTask` 的 Wait/Expect 时间触发；`Loop>0` 的 9 个任务循环播放，对象重入时按原版 per-object latch 先停旧样本；实例销毁时停止仍存活的句柄。现有资产 `Attr_Sound3D_2D` 全为 0，走 2D 路由。
+
+剩余缺口：
+
+1. **粒子渲染模式**：`Is_Billboard=1012` 已由默认 quad 覆盖；`Is_Point=251`、`Axis_FacePoint=248` 已解析但未改变几何。原版 `Is_Point` 走 `InitializeResource(!point)` 的 PTank 分支，`Axis_FacePoint` 只在 billboard collection 上 `SetCollectionEnabled`；两者在现有 2D quad/ribbon 渲染下没有可复现的视觉差异，保留为后续 APItrace 复核项。
+2. **MessageTask（104）/ StartCameraTask**：原版效果会触发 ATK 战斗消息和镜头任务；属玩法/战斗联动，等战斗系统接入时一起做。
+3. **TrackTask（19）**：`RpSpline` 路径采样（`Attr_Task_Track_Position`、Sample/Coeff/Time/Loop/Autoface），影响少量沿曲线飞行的特效。
+4. **Cylinder**：现有资产没有 `Cylinder_Angel!=360`，`Asterialize/Shrink_Size` 也未见使用；暂不实现。
+5. **UI 菜单点击音效**：原版 CEGUI 控件的 `wa01/wa06` 等反馈音尚未接到 JSON/UMG 菜单（脚本和 EFT 音效已覆盖）。
+
+审计工具：`PAL4_EFFECT_AUDIT=1` 运行 `tools/Pal4Tests` 会打印对象/任务/缺省属性/音效统计；`PAL4_EFFECT_AUDIT_DETAIL=1` 额外打印每个 strip 粒子和 Sound3D 任务。`Pal4EffectChecks`、`Pal4SoundChecks` 固定混合默认值、strip/Render_Last/音效解析和 `PALSound` 解析的回归。
+
+审计发现 `H_B19_X05` 的音效对象引用 `type.wav`，零售 `PALSound` 中不存在该文件（原版同样无法播放），播放端只告警一次。
+
+PIE 实测（2026-12-06，柳府 `liu-residence`）：`sound WJ001,1` 与 `sound WA01,-1` 分别解码 22kHz mono WAV 并播放（current/detached 两条路径），`sound-stop`/`sound-stopid` 正常；`effect H_081` 播放 `WE050.wav` 一次、`effect H_112` 循环 `WE066.wav`；`sound-stats` 为 `played=4 failed=0`；`effect Y_004` 的 `Prt_Strip` 实例正常渲染且无退化三角形告警。最终日志、截图与 Result.json 在 `Saved/Review/Pal4Sound-20261206-161839`（`verify_pal4_sound.py`，10 项检查）。
 
 ### 主菜单 XML 驱动的收尾
 
