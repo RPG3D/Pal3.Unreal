@@ -6,7 +6,8 @@ namespace ManagedSharpDemo;
 
 internal readonly record struct Pal4DiffuseTexture(UTexture2D Texture, bool Cutout)
 {
-    public static Pal4DiffuseTexture Upload(byte[] bytes) => Upload(bytes, 1f, 1f, 1f, 1f);
+    public static Pal4DiffuseTexture Upload(byte[] bytes, bool generateMips = false) =>
+        Upload(bytes, 1f, 1f, 1f, 1f, generateMips);
 
     /// <summary>
     /// Decodes a DDS and optionally tints its RGB / scales its alpha before
@@ -15,7 +16,7 @@ internal readonly record struct Pal4DiffuseTexture(UTexture2D Texture, bool Cuto
     /// imported as-is (the tint arguments only apply to DDS data).
     /// </summary>
     public static Pal4DiffuseTexture Upload(byte[] bytes, float tintR, float tintG, float tintB,
-        float opacity)
+        float opacity, bool generateMips = false)
     {
         if (bytes.AsSpan().StartsWith("DDS "u8))
         {
@@ -31,8 +32,10 @@ internal readonly record struct Pal4DiffuseTexture(UTexture2D Texture, bool Cuto
                 }
             }
 
-            UTexture2D texture = UPal3AssetHelper.CreateTextureFromRgba(image.Width, image.Height, image.Pixels) ??
-                throw new InvalidDataException("Cannot upload PAL4 DDS texture");
+            UTexture2D texture = (generateMips
+                ? UPal3AssetHelper.CreateMippedTextureFromRgba(image.Width, image.Height, image.Pixels)
+                : UPal3AssetHelper.CreateTextureFromRgba(image.Width, image.Height, image.Pixels))
+                ?? throw new InvalidDataException("Cannot upload PAL4 DDS texture");
             return new Pal4DiffuseTexture(texture, image.UsesAlphaCutout);
         }
 

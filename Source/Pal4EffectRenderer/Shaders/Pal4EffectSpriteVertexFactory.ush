@@ -1,0 +1,151 @@
+#include "/Engine/Private/VertexFactoryCommon.ush"
+
+uint Pal4SpriteUpright;
+
+struct FVertexFactoryInput
+{
+	float2 UV : ATTRIBUTE0;
+	float3 Center : ATTRIBUTE1;
+	float Roll : ATTRIBUTE2;
+	float2 Size : ATTRIBUTE3;
+	float4 Tint : ATTRIBUTE4;
+	VF_INSTANCED_STEREO_DECLARE_INPUT_BLOCK()
+	VF_MOBILE_MULTI_VIEW_DECLARE_INPUT_BLOCK()
+};
+
+struct FVertexFactoryIntermediates
+{
+	FSceneDataIntermediates SceneData;
+	float3 CornerOffset;
+	float3x3 WorldBasis;
+};
+
+struct FVertexFactoryInterpolantsVSToPS
+{
+	float4 Tint : COLOR0;
+	float2 UV : TEXCOORD0;
+	half3 Right : TEXCOORD1;
+	half3 Up : TEXCOORD2;
+};
+
+FVertexFactoryIntermediates GetVertexFactoryIntermediates(FVertexFactoryInput Input)
+{
+	FVertexFactoryIntermediates Sprite;
+	Sprite.SceneData = VF_GPUSCENE_GET_INTERMEDIATES(Input);
+
+	const float3 WorldUp = float3(0, 0, 1);
+	const float3 Forward = ResolvedView.ViewForward;
+	const float3 HorizontalRight = cross(WorldUp, Forward);
+	// Match the yaw/pitch basis used by procedural effects during camera rolls.
+	const float3 Right = dot(HorizontalRight, HorizontalRight) > 1e-8
+		? normalize(HorizontalRight) : ResolvedView.ViewRight;
+	const float3 Up = Pal4SpriteUpright != 0 ? WorldUp : cross(Forward, Right);
+	float SinRoll, CosRoll;
+	sincos(Input.Roll, SinRoll, CosRoll);
+	const float3 AxisX = Right * CosRoll + Up * SinRoll;
+	const float3 AxisY = Up * CosRoll - Right * SinRoll;
+	const float2 Corner = (Input.UV - 0.5) * Input.Size;
+	Sprite.CornerOffset = AxisX * Corner.x + AxisY * Corner.y;
+	Sprite.WorldBasis = float3x3(AxisX, AxisY, normalize(cross(AxisX, AxisY)));
+	return Sprite;
+}
+
+float4 VertexFactoryGetWorldPosition(FVertexFactoryInput Input, FVertexFactoryIntermediates Sprite)
+{
+	float4 World = TransformLocalToTranslatedWorld(Input.Center, Sprite.SceneData.InstanceData.LocalToWorld);
+	World.xyz += Sprite.CornerOffset;
+	return World;
+}
+
+float4 VertexFactoryGetPreviousWorldPosition(FVertexFactoryInput Input, FVertexFactoryIntermediates Sprite)
+{
+	// These translucent sprites do not write a velocity pass.
+	return VertexFactoryGetWorldPosition(Input, Sprite);
+}
+
+float4 VertexFactoryGetRasterizedWorldPosition(FVertexFactoryInput Input,
+	FVertexFactoryIntermediates Sprite, float4 WorldPosition)
+{
+	return WorldPosition;
+}
+
+float3 VertexFactoryGetPositionForVertexLighting(FVertexFactoryInput Input,
+	FVertexFactoryIntermediates Sprite, float3 WorldPosition)
+{
+	return WorldPosition;
+}
+
+float3x3 VertexFactoryGetTangentToLocal(FVertexFactoryInput Input, FVertexFactoryIntermediates Sprite)
+{
+	return Sprite.WorldBasis;
+}
+
+float3 VertexFactoryGetWorldNormal(FVertexFactoryInput Input, FVertexFactoryIntermediates Sprite)
+{
+	return Sprite.WorldBasis[2];
+}
+
+FMaterialVertexParameters GetMaterialVertexParameters(FVertexFactoryInput Input,
+	FVertexFactoryIntermediates Sprite, float3 WorldPosition, float3x3 TangentToLocal,
+	bool bIsPreviousFrame = false)
+{
+	FMaterialVertexParameters Material = MakeInitializedMaterialVertexParameters();
+	Material.SceneData = Sprite.SceneData;
+	Material.WorldPosition = WorldPosition;
+	Material.PositionPrimitiveSpace = Input.Center;
+	Material.PositionInstanceSpace = Input.Center;
+	Material.PrevFrameLocalToWorld = Sprite.SceneData.InstanceData.LocalToWorld;
+	Material.TangentToWorld = Sprite.WorldBasis;
+	Material.VertexColor = Input.Tint;
+#if NUM_MATERIAL_TEXCOORDS_VERTEX
+	UNROLL
+	for (int Index = 0; Index < NUM_MATERIAL_TEXCOORDS_VERTEX; ++Index)
+	{
+		Material.TexCoords[Index] = Input.UV;
+	}
+#endif
+	Material.LWCData = MakeMaterialLWCData(Material);
+#if ENABLE_NEW_HLSL_GENERATOR
+	EvaluateVertexMaterialAttributes(Material);
+#endif
+	return Material;
+}
+
+FVertexFactoryInterpolantsVSToPS VertexFactoryGetInterpolantsVSToPS(FVertexFactoryInput Input,
+	FVertexFactoryIntermediates Sprite, FMaterialVertexParameters Material)
+{
+	FVertexFactoryInterpolantsVSToPS Output;
+	Output.UV = Input.UV;
+	Output.Tint = Input.Tint;
+	Output.Right = Sprite.WorldBasis[0];
+	Output.Up = Sprite.WorldBasis[1];
+	return Output;
+}
+
+FMaterialPixelParameters GetMaterialPixelParameters(FVertexFactoryInterpolantsVSToPS Input, float4 ScreenPosition)
+{
+	FMaterialPixelParameters Material = MakeInitializedMaterialPixelParameters();
+	Material.VertexColor = Input.Tint;
+	Material.UnMirrored = 1;
+	Material.TangentToWorld = half3x3(Input.Right, Input.Up, normalize(cross(Input.Right, Input.Up)));
+#if NUM_TEX_COORD_INTERPOLATORS
+	UNROLL
+	for (int Index = 0; Index < NUM_TEX_COORD_INTERPOLATORS; ++Index)
+	{
+		Material.TexCoords[Index] = Input.UV;
+	}
+#endif
+	return Material;
+}
+
+uint VertexFactoryGetPrimitiveId(FVertexFactoryInterpolantsVSToPS Input)
+{
+	return 0;
+}
+
+float4 VertexFactoryGetTranslatedPrimitiveVolumeBounds(FVertexFactoryInterpolantsVSToPS Input)
+{
+	return 0;
+}
+
+#include "/Engine/Private/VertexFactoryDefaultInterface.ush"

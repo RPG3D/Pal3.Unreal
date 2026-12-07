@@ -16,9 +16,9 @@ namespace Pal4.Core.Game
     /// a density factor. PAL4 fades distant geometry into the fog color.
     /// </summary>
     public readonly record struct Pal4FogSettings(bool Enabled, float R, float G, float B,
-        float Start, float End, float Density)
+        float Start, float End, float Density, int Mode = 0)
     {
-        public static Pal4FogSettings None => new(false, 1f, 1f, 1f, 0f, 0f, 0f);
+        public static Pal4FogSettings None => new(false, 1f, 1f, 1f, 0f, 0f, 0f, 0);
     }
 
     public readonly record struct BspDrawVertex(Vec3f Position, Vec3f Normal, Vector2 Uv0, Vector2 Uv1);
@@ -204,13 +204,14 @@ namespace Pal4.Core.Game
             float start = BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(9));
             float end = BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(13));
             float density = BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(17));
+            int mode = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(5));
             if (!float.IsFinite(start) || !float.IsFinite(end) || !float.IsFinite(density))
             {
                 return Pal4FogSettings.None;
             }
 
             return new Pal4FogSettings(true, red / 255f, green / 255f, blue / 255f,
-                start, end, Math.Max(0f, density));
+                start, end, Math.Max(0f, density), mode);
         }
 
         /// <summary>
@@ -223,15 +224,26 @@ namespace Pal4.Core.Game
             return bytes == null ? null : BuildDffSections(DffReader.Read(bytes));
         }
 
-        public IEnumerable<Pal4Background> ReadBackgrounds()
+        public IEnumerable<Pal4Background> ReadBackgrounds(string? vegetation = null)
         {
-            foreach (string suffix in new[] { "_sky.dff", "_clip.dff", "_clipNA.dff" })
+            string block = Path[..^4];
+            // Q08 has overlapping vegetation along the river. Keep both
+            // authored layers elsewhere, including the large Q01 clip mesh.
+            vegetation ??= block.Equals("Q08/Q08", StringComparison.OrdinalIgnoreCase) ? "clipNA" : "all";
+            foreach (string suffix in vegetation switch
             {
-                Pal4CpkEntry? entry = _archive.FindByPath(Path[..^4] + suffix);
+                "0" or "off" or "none" => new[] { "_sky.dff" },
+                "clip" => new[] { "_sky.dff", "_clip.dff" },
+                "clipNA" => new[] { "_sky.dff", "_clipNA.dff", "_clip.dff" },
+                _ => new[] { "_sky.dff", "_clip.dff", "_clipNA.dff" },
+            })
+            {
+                Pal4CpkEntry? entry = _archive.FindByPath(block + suffix);
                 if (entry is { IsFile: true, IsDeleted: false })
                 {
                     yield return new Pal4Background(entry.FullPath, suffix == "_sky.dff",
                         BuildDffSections(DffReader.Read(_archive.ReadAllBytes(entry))));
+                    if (vegetation == "clipNA" && suffix == "_clipNA.dff") yield break;
                 }
             }
         }

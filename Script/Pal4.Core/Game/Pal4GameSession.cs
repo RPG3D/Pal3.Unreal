@@ -678,7 +678,8 @@ namespace Pal4.Core.Game
             foreach (EvfEvent ev in triggers)
             {
                 if (ev.Name.StartsWith("leaping_area", StringComparison.OrdinalIgnoreCase) &&
-                    Pal4BlockCollision.IsInsideJumpZone(ev, position))
+                    (Pal4BlockCollision.IsInsideJumpZone(ev, position) ||
+                     Pal4BlockCollision.IsNearJumpZone(ev, position, 120f)))
                 {
                     return Pal4JumpZoneKind.LeapingArea;
                 }

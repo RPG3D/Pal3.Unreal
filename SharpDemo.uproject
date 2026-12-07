@@ -13,6 +13,11 @@
 			]
 		},
 		{
+			"Name": "Pal4EffectRenderer",
+			"Type": "Runtime",
+			"LoadingPhase": "PostConfigInit"
+		},
+		{
 			"Name": "RuntimeWidgetLayout",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"

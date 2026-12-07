@@ -5,6 +5,7 @@ using UnrealSharp;
 using UnrealSharp.Core;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
+using UnrealSharp.Pal4EffectRenderer;
 using UnrealSharp.ProceduralMeshComponent;
 using UnrealSharp.SharpDemo;
 
@@ -83,6 +84,19 @@ internal sealed class Pal4EffectView : IDisposable
         public Pal4GpuBillboard? GpuBillboard;
         public UMaterialInstanceDynamic? GpuMaterial;
         public bool GpuUploaded;
+        // Sprite path: C# evaluates the EFT/particles and produces compact
+        // instanced data; the custom vertex factory expands the quad.
+        public bool Sprite;
+        public SpriteDrawBatch? SpriteBatch;
+        public List<FPal4EffectSpriteInstance>? SpriteInstances;
+    }
+
+    private sealed class SpriteDrawBatch
+    {
+        public int MaterialIndex;
+        public bool Upright;
+        public readonly List<Renderable> Members = new();
+        public bool Dirty;
     }
 
     // Additive layers are order-independent. Only combine within one effect
@@ -116,16 +130,17 @@ internal sealed class Pal4EffectView : IDisposable
         public float Age;
         public float Duration;
         public UProceduralMeshComponent? Mesh;
+        public UPal4EffectRenderComponent? SpriteMesh;
         public FVector OriginWorld;
         public readonly List<Renderable> Renderables = new();
         public readonly List<DrawBatch> Batches = new();
+        public readonly List<SpriteDrawBatch> SpriteBatches = new();
+        public readonly Dictionary<(UMaterialInterface, bool), SpriteDrawBatch> SpriteBatchesByMaterial = new();
+        public readonly List<FPal4EffectSpriteInstance> SpriteInstances = new();
+        public readonly List<FPal4EffectSpriteBatchDesc> SpriteBatchDescs = new();
         public readonly Dictionary<UMaterialInterface, DrawBatch> AdditiveBatches = new();
         public int GpuBillboards;
-        // Per-instance update LOD: skipped frames accumulate their delta so
-        // particle/trail motion stays time-correct when the next update runs.
-        public float PendingDelta;
-        public int UpdateTick;
-        public float LastUpdateYaw;
+        public bool CanUseInstancedSprites;
         // Sound3DObject/PlaySound3DTask: one fire flag and one playing handle
         // per authored sound. The native per-object latch stops the previous
         // sample before a restarted task, so repeated cycles cannot stack.
@@ -133,14 +148,6 @@ internal sealed class Pal4EffectView : IDisposable
         public int[] SoundHandles = Array.Empty<int>();
         public int SoundCycle;
     }
-
-    private const float EffectNearDistance = 700f;
-    private const float EffectNearDistanceSquared = EffectNearDistance * EffectNearDistance;
-    private const float EffectMidDistance = 1400f;
-    private const float EffectMidDistanceSquared = EffectMidDistance * EffectMidDistance;
-    private const int EffectMidInterval = 2;
-    private const int EffectFarInterval = 4;
-    private const float EffectForcedYawDelta = 2f;
 
     private readonly AActor _owner;
     private readonly FVector _ownerLocation;
@@ -157,6 +164,10 @@ internal sealed class Pal4EffectView : IDisposable
         _materials = new();
     private UMaterialInterface? _gpuMaterialParent;
     private bool _gpuBillboardsEnabled = true;
+    // Static so a debug A/B survives ReleaseSession/StartSessionCore.
+    private static bool _spriteRendererEnabled;
+    private int _spriteUpdates;
+    private long _spriteInstancesSubmitted;
     private bool _advancedThisFrame;
     private bool _clockPaused;
     private bool _clockHitch;
@@ -188,8 +199,26 @@ internal sealed class Pal4EffectView : IDisposable
         $"visibility={_visibilityChanges} vertices={_verticesUploaded} " +
         $"sections={_instances.Sum(i => i.Batches.Count)}";
 
+    public void ResetUploadStats()
+    {
+        _meshCreates = 0;
+        _meshUpdates = 0;
+        _visibilityChanges = 0;
+        _verticesUploaded = 0;
+        _spriteUpdates = 0;
+        _spriteInstancesSubmitted = 0;
+    }
+
     public string GpuSummary => $"enabled={_gpuBillboardsEnabled} billboards={_instances.Sum(i=>i.GpuBillboards)} " +
         $"skippedBuilds={_gpuSkippedBuilds} paused={_clockPaused}";
+
+    public static bool SpriteRendererEnabled => _spriteRendererEnabled;
+    public string SpriteSummary => $"enabled={_spriteRendererEnabled} " +
+        $"batches={_instances.Sum(i => i.SpriteBatchDescs.Count)} " +
+        $"instances={_instances.Sum(i => i.SpriteInstances.Count)} " +
+        $"updates={_spriteUpdates} submittedInstances={_spriteInstancesSubmitted}";
+
+    public static void SetSpriteRenderer(bool enabled) => _spriteRendererEnabled = enabled;
 
     public void BeginFrame(float deltaTime)
     {
@@ -396,31 +425,10 @@ internal sealed class Pal4EffectView : IDisposable
             RefreshAmbient(game);
         }
 
-        Vector3 player = game.PlayerPosition;
         for (int i = _instances.Count - 1; i >= 0; i--)
         {
             Instance instance = _instances[i];
-            float dx = instance.Origin.X - player.X;
-            float dz = instance.Origin.Z - player.Z;
-            float distanceSquared = dx * dx + dz * dz;
-            int interval = distanceSquared <= EffectNearDistanceSquared ? 1
-                : distanceSquared <= EffectMidDistanceSquared ? EffectMidInterval
-                : EffectFarInterval;
-            instance.UpdateTick++;
-            float yawDelta = MathF.Abs(MathF.IEEERemainder(_cameraYaw - instance.LastUpdateYaw, 360f));
-            if (interval > 1 && instance.UpdateTick % interval != 0 &&
-                yawDelta <= EffectForcedYawDelta)
-            {
-                // Keep the accumulated delta so particles/trails do not slow
-                // down when the next update runs.
-                instance.PendingDelta += deltaTime;
-                continue;
-            }
-
-            float step = deltaTime + instance.PendingDelta;
-            instance.PendingDelta = 0f;
-            instance.LastUpdateYaw = _cameraYaw;
-            instance.Age += step;
+            instance.Age += deltaTime;
             if (!instance.Loop && instance.Age >= instance.Duration)
             {
                 DestroyInstance(instance);
@@ -429,7 +437,7 @@ internal sealed class Pal4EffectView : IDisposable
             }
 
             UpdateAttachment(instance, game);
-            UpdateInstance(instance, step, profile);
+            UpdateInstance(instance, deltaTime, profile);
         }
         if (_clockPaused || _clockHitch) SetShaderClocks(paused:false);
     }
@@ -463,6 +471,7 @@ internal sealed class Pal4EffectView : IDisposable
         {
             instance.OriginWorld = Pal4WorldView.ToUnreal(position.X, position.Y, position.Z);
             instance.Mesh?.SetWorldLocation(instance.OriginWorld, false, out _, true);
+            instance.SpriteMesh?.SetWorldLocation(instance.OriginWorld, false, out _, true);
             if (instance.GpuBillboards > 0) SetShaderOrigin(instance);
         }
     }
@@ -672,6 +681,9 @@ internal sealed class Pal4EffectView : IDisposable
             Duration = duration,
             Mesh = mesh,
             OriginWorld = originWorld,
+            CanUseInstancedSprites = _spriteRendererEnabled &&
+                !definition.Objects.Any(item => item.AlphaBlend ||
+                    (item.Kind == Pal4EffectObjectKind.Clump && item.HasAlphaAnimation)),
             SoundsFired = new bool[definition.Sounds.Count],
             SoundHandles = new int[definition.Sounds.Count],
         };
@@ -741,6 +753,17 @@ internal sealed class Pal4EffectView : IDisposable
         return instance;
     }
 
+    private UPal4EffectRenderComponent EnsureSpriteMesh(Instance instance)
+    {
+        if (instance.SpriteMesh is { } existing && existing.IsValid()) return existing;
+        UPal4EffectRenderComponent mesh = _owner.AddComponentByClass<UPal4EffectRenderComponent>(
+            false, new FTransform(new FRotator(0, 0, 0),
+                instance.OriginWorld - _ownerLocation));
+        mesh.CastShadow = false;
+        instance.SpriteMesh = mesh;
+        return mesh;
+    }
+
     private void AddRenderable(Instance instance, Pal4EffectObject effectObject, BspDrawSection? clump,
         string textureName, ref int section, bool allowGpu = false)
     {
@@ -752,6 +775,58 @@ internal sealed class Pal4EffectView : IDisposable
             ? Pal4GpuBillboard.Create(track,instance.Rotation,instance.Scale) : null;
         UMaterialInterface? material = CreateMaterial(effectObject, textureName, texture, gpu);
         if (material == null) return;
+
+        bool upright = effectObject.UprightBillboard;
+        // Fixed tracks already use WPO without a per-frame upload. Standard
+        // alpha layers retain their authored order in the procedural component.
+        bool sprite = instance.CanUseInstancedSprites && gpu == null &&
+            (effectObject.Kind == Pal4EffectObjectKind.Billboard ||
+             effectObject.Kind == Pal4EffectObjectKind.Particle) &&
+            !effectObject.ParticleAxisXZ && !effectObject.ParticleStrip;
+        if (sprite)
+        {
+            UPal4EffectRenderComponent spriteMesh = EnsureSpriteMesh(instance);
+            var spriteKey = (material, upright);
+            if (!instance.SpriteBatchesByMaterial.TryGetValue(spriteKey, out SpriteDrawBatch? spriteBatch))
+            {
+                spriteBatch = new SpriteDrawBatch
+                {
+                    MaterialIndex = instance.SpriteBatches.Count,
+                    Upright = upright,
+                };
+                instance.SpriteBatches.Add(spriteBatch);
+                instance.SpriteBatchesByMaterial.Add(spriteKey, spriteBatch);
+                spriteMesh.SetSpriteMaterial(spriteBatch.MaterialIndex, material);
+            }
+            var spriteFrame = effectObject.SampleFrame(0, instance.Loop);
+            var spriteRenderable = new Renderable
+            {
+                Definition = effectObject,
+                Section = -1,
+                Batch = new DrawBatch { Section = -1 },
+                GpuBillboard = null,
+                Pose = spriteFrame.Pose,
+                ParentTransform = spriteFrame.ParentTransform,
+                Visible = spriteFrame.Pose.Visible,
+                Sprite = true,
+                SpriteBatch = spriteBatch,
+            };
+            if (effectObject.Kind == Pal4EffectObjectKind.Particle)
+            {
+                spriteRenderable.ParticleCapacity = Math.Min(effectObject.MaxParticles,
+                    instance.Weather ? 400 : MaxParticlesPerEmitter);
+                spriteRenderable.Particles = new List<Particle>(spriteRenderable.ParticleCapacity);
+                spriteRenderable.SpriteInstances = new List<FPal4EffectSpriteInstance>(
+                    spriteRenderable.ParticleCapacity);
+            }
+            else
+            {
+                spriteRenderable.SpriteInstances = new List<FPal4EffectSpriteInstance>(1);
+            }
+            instance.Renderables.Add(spriteRenderable);
+            spriteBatch.Members.Add(spriteRenderable);
+            return;
+        }
 
         bool additive = effectObject.Kind != Pal4EffectObjectKind.Clump && !effectObject.AlphaBlend;
         DrawBatch batch;
@@ -880,7 +955,7 @@ internal sealed class Pal4EffectView : IDisposable
         long profileStart = profile?.Begin() ?? 0;
         using (profile is { } buildProfile ? buildProfile.Trace("PAL4.Effects.Build") : default(Pal4TickProfile.TraceRegion))
         {
-            BuildInstance(instance, deltaTime, rebuild);
+            BuildInstance(instance, deltaTime, rebuild, profile);
         }
         profile?.End("fx.build", profileStart);
         if (rebuild)
@@ -888,18 +963,21 @@ internal sealed class Pal4EffectView : IDisposable
             profileStart = profile?.Begin() ?? 0;
             using var trace = profile is { } submitProfile
                 ? submitProfile.Trace("PAL4.Effects.Submit") : default(Pal4TickProfile.TraceRegion);
-            foreach (DrawBatch batch in instance.Batches) FlushBatch(instance, batch);
+            foreach (DrawBatch batch in instance.Batches) FlushBatch(instance, batch, profile);
+            FlushSpriteBatches(instance, profile);
             profile?.End("fx.submit", profileStart);
         }
     }
 
-    private void BuildInstance(Instance instance, float deltaTime, bool rebuild)
+    private void BuildInstance(Instance instance, float deltaTime, bool rebuild,
+        Pal4TickProfile? profile = null)
     {
         AdvanceSounds(instance);
         FVector right = _cameraRight, up = _cameraUp;
         float yaw = _cameraYaw, pitch = _cameraPitch;
         foreach (Renderable renderable in instance.Renderables)
         {
+            long renderableStart = profile?.Begin() ?? 0;
             if(_gpuBillboardsEnabled && renderable.GpuBillboard is {} gpu)
             {
                 if(rebuild && !renderable.GpuUploaded)
@@ -908,6 +986,8 @@ internal sealed class Pal4EffectView : IDisposable
                     renderable.GpuUploaded=true;
                 }
                 _gpuSkippedBuilds++;
+                if (profile != null && renderableStart != 0)
+                    profile.End("fx.build.gpu", renderableStart);
                 continue;
             }
             bool wasVisible = renderable.Visible;
@@ -918,7 +998,26 @@ internal sealed class Pal4EffectView : IDisposable
             Matrix4x4 oldTransform = renderable.Transform;
             renderable.Transform = ObjectTransform(instance, renderable);
             bool uploaded = false;
-            if (renderable.Trail is {} history && renderable.Definition.Trail is {} trail)
+            if (renderable.Sprite)
+            {
+                if (renderable.Particles != null)
+                {
+                    if (deltaTime > 0f) AdvanceParticles(instance, renderable, deltaTime);
+                    if (rebuild && (renderable.Visible || wasVisible))
+                    {
+                        BuildParticleSpriteInstances(instance, renderable);
+                        renderable.SpriteBatch!.Dirty = true;
+                    }
+                }
+                else if (rebuild && (wasVisible != renderable.Visible ||
+                    (renderable.Visible && (renderable.LastPose != renderable.Pose ||
+                        oldTransform != renderable.Transform))))
+                {
+                    BuildBillboardSpriteInstance(instance, renderable);
+                    renderable.SpriteBatch!.Dirty = true;
+                }
+            }
+            else if (renderable.Trail is {} history && renderable.Definition.Trail is {} trail)
             {
                 bool emitting = renderable.Pose.Visible && frame.LocalTime >= trail.Start &&
                     (trail.Duration < 0 || frame.LocalTime < trail.Start + trail.Duration);
@@ -964,6 +1063,60 @@ internal sealed class Pal4EffectView : IDisposable
                     renderable.LastPitch = pitch;
                 }
             }
+            if (profile != null && renderableStart != 0)
+                profile.End("fx.build." + KindLabel(renderable), renderableStart);
+        }
+    }
+
+    private static FVector3f ToFVector3f(FVector value) =>
+        new((float)value.X, (float)value.Y, (float)value.Z);
+
+    private void BuildBillboardSpriteInstance(Instance instance, Renderable renderable)
+    {
+        List<FPal4EffectSpriteInstance> instances = renderable.SpriteInstances!;
+        instances.Clear();
+        if (!renderable.Pose.Visible) return;
+        Pal4EffectObject definition = renderable.Definition;
+        float parentScale = Vector3.TransformNormal(Vector3.UnitX,
+            renderable.ParentTransform).Length();
+        float width = definition.Width * renderable.Pose.Scale.X * instance.Scale * parentScale;
+        float height = definition.Height * renderable.Pose.Scale.Y * instance.Scale * parentScale;
+        FVector center = ObjectPoint(instance, renderable, Vector3.Zero);
+        instances.Add(new FPal4EffectSpriteInstance
+        {
+            Position = ToFVector3f(center),
+            Size = new FVector2f(width, height),
+            Rotation = renderable.Pose.Rotation.X * MathF.PI / 180f,
+            Color = Color(renderable.Pose.Color),
+        });
+    }
+
+    private void BuildParticleSpriteInstances(Instance instance, Renderable renderable)
+    {
+        List<FPal4EffectSpriteInstance> instances = renderable.SpriteInstances!;
+        instances.Clear();
+        if (!renderable.Pose.Visible) return;
+        Pal4EffectObject definition = renderable.Definition;
+        List<Particle> particles = renderable.Particles!;
+        float parentScale = Vector3.TransformNormal(Vector3.UnitX,
+            renderable.ParentTransform).Length();
+        float scaleX = MathF.Abs(renderable.Pose.Scale.X) * instance.Scale * parentScale;
+        float scaleY = MathF.Abs(renderable.Pose.Scale.Y) * instance.Scale * parentScale;
+        foreach (Particle particle in particles)
+        {
+            float age = Math.Clamp(particle.Age / particle.Life, 0f, 1f);
+            float width = (definition.SizeGradual
+                ? float.Lerp(particle.StartX, particle.EndX, age) : particle.StartX) * scaleX;
+            float height = (definition.SizeGradual
+                ? float.Lerp(particle.StartY, particle.EndY, age) : particle.StartY) * scaleY;
+            FVector center = ObjectPoint(instance, renderable, particle.Position);
+            instances.Add(new FPal4EffectSpriteInstance
+            {
+                Position = ToFVector3f(center),
+                Size = new FVector2f(width, height),
+                Rotation = (particle.Rotation + particle.RotationSpeed * particle.Age) * MathF.PI / 180f,
+                Color = Color(definition.ParticleColor(age)),
+            });
         }
     }
 
@@ -1078,10 +1231,77 @@ internal sealed class Pal4EffectView : IDisposable
         renderable.Batch.Dirty = true;
     }
 
-    private void FlushBatch(Instance instance, DrawBatch batch)
+    private void FlushSpriteBatches(Instance instance, Pal4TickProfile? profile = null)
+    {
+        if (instance.SpriteMesh is not { } mesh || !mesh.IsValid()) return;
+        bool dirty = false;
+        foreach (SpriteDrawBatch batch in instance.SpriteBatches)
+            if (batch.Dirty) { dirty = true; break; }
+        if (!dirty) return;
+        long profileStart = profile?.Begin() ?? 0;
+
+        instance.SpriteInstances.Clear();
+        instance.SpriteBatchDescs.Clear();
+        foreach (SpriteDrawBatch batch in instance.SpriteBatches)
+        {
+            int first = instance.SpriteInstances.Count;
+            foreach (Renderable member in batch.Members)
+            {
+                if (member.SpriteInstances is { } list)
+                    instance.SpriteInstances.AddRange(list);
+            }
+            int count = instance.SpriteInstances.Count - first;
+            if (count > 0)
+            {
+                instance.SpriteBatchDescs.Add(new FPal4EffectSpriteBatchDesc
+                {
+                    FirstInstance = first,
+                    NumInstances = count,
+                    MaterialIndex = batch.MaterialIndex,
+                    Flags = batch.Upright ? 1 : 0,
+                });
+            }
+            batch.Dirty = false;
+        }
+        if (mesh.SetSpriteData(instance.SpriteInstances, instance.SpriteBatchDescs))
+        {
+            _spriteUpdates++;
+            _spriteInstancesSubmitted += instance.SpriteInstances.Count;
+        }
+        if (profile != null && profileStart != 0)
+            profile.End("fx.submit.sprite", profileStart);
+    }
+
+    private static string KindLabel(Renderable renderable)
+    {
+        if (renderable.Sprite)
+            return renderable.Particles != null ? "sprite-particle" : "sprite-billboard";
+        if (renderable.Clump != null) return "clump";
+        if (renderable.Trail != null) return "trail";
+        return renderable.Definition.Kind switch
+        {
+            Pal4EffectObjectKind.Billboard => "billboard",
+            Pal4EffectObjectKind.Particle => "particle",
+            Pal4EffectObjectKind.Strip => "strip",
+            Pal4EffectObjectKind.Cylinder => "cylinder",
+            _ => "other",
+        };
+    }
+
+    private static string SubmitLabel(DrawBatch batch)
+    {
+        if (batch.Members.Count == 0) return "empty";
+        string label = KindLabel(batch.Members[0]);
+        for (int i = 1; i < batch.Members.Count; i++)
+            if (KindLabel(batch.Members[i]) != label) return "mixed";
+        return label;
+    }
+
+    private void FlushBatch(Instance instance, DrawBatch batch, Pal4TickProfile? profile = null)
     {
         if (!batch.Dirty) return;
         batch.Dirty = false;
+        long profileStart = profile?.Begin() ?? 0;
         bool visible = batch.Members.Any(r => r.Visible);
         if (visible)
         {
@@ -1136,6 +1356,8 @@ internal sealed class Pal4EffectView : IDisposable
             _visibilityChanges++;
         }
         batch.Visible = visible;
+        if (profile != null && profileStart != 0)
+            profile.End("fx.submit." + SubmitLabel(batch), profileStart);
     }
 
     private void UploadBatch(Instance instance, DrawBatch batch, FVector[] vertices,
@@ -1516,13 +1738,23 @@ internal sealed class Pal4EffectView : IDisposable
         {
             mesh.DestroyComponent(_owner);
         }
+        if (instance.SpriteMesh is { } spriteMesh && spriteMesh.IsValid())
+        {
+            spriteMesh.DestroyComponent(_owner);
+        }
 
         instance.Mesh = null;
+        instance.SpriteMesh = null;
         // GPU MIDs are owned by the component/renderable and leave with this
         // instance. CPU materials remain shared through the view-level cache.
         instance.Renderables.Clear();
         foreach (DrawBatch batch in instance.Batches) batch.Members.Clear();
         instance.Batches.Clear();
+        foreach (SpriteDrawBatch batch in instance.SpriteBatches) batch.Members.Clear();
+        instance.SpriteBatches.Clear();
+        instance.SpriteBatchesByMaterial.Clear();
+        instance.SpriteInstances.Clear();
+        instance.SpriteBatchDescs.Clear();
         instance.AdditiveBatches.Clear();
     }
 

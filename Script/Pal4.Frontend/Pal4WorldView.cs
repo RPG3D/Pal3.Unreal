@@ -11,7 +11,7 @@ namespace ManagedSharpDemo;
 /// <summary>Uploads a BSP's material sections and owns their transient UE resources.</summary>
 internal sealed class Pal4WorldView(AActor owner) : IDisposable
 {
-    private readonly Dictionary<(string Name, bool IsLightmap), TextureBinding?> _textures = new();
+    private readonly Dictionary<(string Name, bool IsLightmap, bool GenerateMips), TextureBinding?> _textures = new();
     private UProceduralMeshComponent? _mesh;
     private UProceduralMeshComponent? _waterMesh;
     private readonly List<AnimatedWater> _water = new();
@@ -81,23 +81,36 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         }
 
         int backgroundIndex = sections.Count;
-        foreach (Pal4Background background in assets.ReadBackgrounds())
+        bool skyDisabled = System.Environment.GetEnvironmentVariable("PAL4_DISABLE_SKY") == "1";
+        string? clipMode = System.Environment.GetEnvironmentVariable("PAL4_RENDER_CLIP");
+        foreach (Pal4Background background in assets.ReadBackgrounds(clipMode))
         {
+            // Count the sky before the diagnostic skip so the follow camera
+            // stays in its outdoor pose and A/B comparisons keep one framing.
             HasSky |= background.IsSky;
+            if (skyDisabled && background.IsSky) continue;
+            if (!background.IsSky)
+            {
+                UnrealSharp.Log.UnrealLogger.Log("Pal4",
+                    $"[pal4] vegetation layer '{background.Path}' sections={background.Sections.Count}");
+            }
             foreach (BspDrawSection section in background.Sections)
             {
                 int index = backgroundIndex++;
-                // The sky dome is authored for an inside view; the opaque
-                // material culls its backfaces and leaves black holes. The
-                // translucent material is two-sided and the sky textures are
-                // fully opaque, so it renders the dome without sorting issues.
-                bool translucent = background.IsSky;
-                _uploadSteps.Add(() => UploadMaterialSection(assets, section, index, translucent));
+                // The sky dome spans the whole horizon and is fetched from
+                // inside; M_Pal4Surface_Sky is unlit and two-sided so it stays
+                // visible without a lightmap and is not tinted by scene fog.
+                bool sky = background.IsSky;
+                _uploadSteps.Add(() => UploadMaterialSection(assets, section, index,
+                    sky: sky));
                 _uploadLabels.Add(background.IsSky ? "天空穹顶" : "场景背景");
             }
         }
 
-        if (withWater) PrepareWaterSteps(assets);
+        if (withWater)
+        {
+            PrepareWaterSteps(assets);
+        }
         UnrealSharp.Log.UnrealLogger.Log("Pal4",
             $"[pal4] BSP '{assets.Path}' staged {sections.Count} sections, " +
             $"{_uploadSteps.Count - sections.Count} background/water steps");
@@ -164,7 +177,9 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
             }
         }
 
-        if (SafeRead(assets.ReadWaterSurfaceSections, "shui surface") is { Count: > 0 } surfaceSections)
+        bool shuiDisabled = System.Environment.GetEnvironmentVariable("PAL4_DISABLE_SHUI") == "1";
+        if (!shuiDisabled &&
+            SafeRead(assets.ReadWaterSurfaceSections, "shui surface") is { Count: > 0 } surfaceSections)
         {
             foreach (BspDrawSection section in surfaceSections) sources.Add((section, false));
         }
@@ -205,7 +220,8 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
                 // tinting or reducing opacity again turns waterfalls and pond
                 // surfaces into flat translucent sheets. Motion comes from the
                 // authored UVA clip, or the w0001 flipbook below.
-                TextureBinding? diffuse = ReadTexture(assets, section.Material.Diffuse, isLightmap: false);
+                TextureBinding? diffuse = ReadTexture(assets, section.Material.Diffuse,
+                    isLightmap: false, generateMips: true);
                 if (diffuse != null)
                 {
                     // Sections that differ only by mesh share one material, so
@@ -278,6 +294,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
     private void AddWaterMist(Pal4WorldAssets assets, IReadOnlyList<BspDrawSection> sections,
         int firstSectionIndex)
     {
+        if (System.Environment.GetEnvironmentVariable("PAL4_DISABLE_WATER_MIST") == "1") return;
         float minX = float.MaxValue, minY = float.MaxValue, minZ = float.MaxValue;
         float maxX = float.MinValue, maxY = float.MinValue, maxZ = float.MinValue;
         string? mistTexture = null;
@@ -333,7 +350,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         byte[]? bytes = assets.ReadTextureData(mistTexture);
         if (bytes == null) return;
         Pal4DiffuseTexture mist = Pal4DiffuseTexture.Upload(bytes, 0.85f, 0.92f, 1f, 0.38f);
-        _textures.Add((mistTexture + "#mist", false),
+        _textures.Add((mistTexture + "#mist", false, false),
             new TextureBinding(mist.Texture, mist.Texture.SizeX, mist.Texture.SizeY, mist.Cutout));
 
         float cx = (minX + maxX) * 0.5f;
@@ -405,7 +422,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         for (int frame = 1; frame <= 30; frame++)
         {
             string texture = $"W{frame:0000}";
-            if (ReadTexture(assets, texture, isLightmap: false) is { } binding)
+            if (ReadTexture(assets, texture, isLightmap: false, generateMips: true) is { } binding)
             {
                 frames.Add(binding.Texture);
             }
@@ -416,7 +433,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
     }
 
     private void UploadMaterialSection(Pal4WorldAssets assets, BspDrawSection section, int index,
-        bool translucent = false)
+        bool sky = false)
     {
         TextureBinding? diffuse = ReadTexture(assets, section.Material.Diffuse, isLightmap: false);
         TextureBinding? lightmap = ReadTexture(assets, section.Material.Lightmap, isLightmap: true);
@@ -429,18 +446,20 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         }
 
         UMaterialInterface material = Pal4SurfaceMaterial.Create(diffuse?.UsesAlphaCutout == true,
-            diffuse?.Texture, lightmap?.Texture, assets.Lighting, translucent);
+            diffuse?.Texture, sky ? null : lightmap?.Texture,
+            sky ? default : assets.Lighting, sky: sky);
         _mesh!.SetMaterial(index, material);
     }
 
-    private TextureBinding? ReadTexture(Pal4WorldAssets assets, string name, bool isLightmap)
+    private TextureBinding? ReadTexture(Pal4WorldAssets assets, string name, bool isLightmap,
+        bool generateMips = false)
     {
         if (name.Length == 0)
         {
             return null;
         }
 
-        var key = (name, isLightmap);
+        var key = (name, isLightmap, generateMips);
         if (_textures.TryGetValue(key, out TextureBinding? cached))
         {
             return cached;
@@ -452,7 +471,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
             byte[]? bytes = assets.ReadTextureData(name);
             if (bytes != null)
             {
-                Pal4DiffuseTexture image = Pal4DiffuseTexture.Upload(bytes);
+                Pal4DiffuseTexture image = Pal4DiffuseTexture.Upload(bytes, generateMips);
                 result = new TextureBinding(image.Texture, image.Texture.SizeX, image.Texture.SizeY, image.Cutout);
             }
         }

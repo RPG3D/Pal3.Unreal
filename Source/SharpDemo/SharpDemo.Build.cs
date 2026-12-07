@@ -16,7 +16,7 @@ public class SharpDemo : ModuleRules
 
 		// dr_libs ships FMP3Decoder (engine third-party); PAL3 music is MPEG audio
 		// inside music.cpk and needs runtime decoding (no UAsset import path).
-		PrivateDependencyModuleNames.AddRange(new string[] { "AudioExtensions", "dr_libs", "ProceduralMeshComponent", "RenderCore" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "AudioExtensions", "dr_libs", "ImageCore", "ProceduralMeshComponent", "RenderCore" });
 
 		// Editor-only automation helpers on UPal3DebugOverlay (start/stop PIE over
 		// Remote Control, and editor console exec when no game viewport exists).

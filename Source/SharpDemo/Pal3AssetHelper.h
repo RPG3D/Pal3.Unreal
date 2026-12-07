@@ -18,6 +18,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "PAL3|Assets")
 	static UTexture2D* CreateTextureFromRgba(int32 Width, int32 Height, const TArray<uint8>& Rgba);
 
+	/** Creates a transient sRGB texture and a filtered mip chain. */
+	UFUNCTION(BlueprintCallable, Category = "SharpDemo|Assets")
+	static UTexture2D* CreateMippedTextureFromRgba(int32 Width, int32 Height, const TArray<uint8>& Rgba);
+
 	UFUNCTION(BlueprintCallable, Category = "SharpDemo|Assets")
 	static void ReleaseTransientAsset(UObject* Asset);
 

@@ -167,6 +167,48 @@ namespace Pal4.Core.Game
         public static bool IsInsideJumpZone(EvfEvent ev, Vector3 position) =>
             IsInsideVolume(ev, position);
 
+        /// <summary>Tolerant XZ proximity to a jump marker's polygon. Landing
+        /// on the far bank can put the player just outside a flat
+        /// leaping_area; the original still shows the return prompt there.</summary>
+        public static bool IsNearJumpZone(EvfEvent ev, Vector3 position, float maxDistance)
+        {
+            int count = ev.Vertices.Count;
+            if (count < 3) return false;
+            int half = (count & 1) == 0 ? count / 2 : count;
+            bool prism = false;
+            if (half >= 3 && half * 2 == count)
+            {
+                prism = true;
+                for (int i = 0; i < half; i++)
+                {
+                    Vec3f bottom = ev.Vertices[i].Center;
+                    Vec3f top = ev.Vertices[i + half].Center;
+                    if (MathF.Abs(bottom.X - top.X) > 1f ||
+                        MathF.Abs(bottom.Z - top.Z) > 1f)
+                    {
+                        prism = false;
+                        break;
+                    }
+                }
+            }
+            int ringCount = prism ? half : count;
+            if (MathF.Abs(position.Y - ev.Vertices[0].Center.Y) > 220f) return false;
+            float maxSq = maxDistance * maxDistance;
+            for (int i = 0, j = ringCount - 1; i < ringCount; j = i++)
+            {
+                Vec3f a = ev.Vertices[i].Center;
+                Vec3f b = ev.Vertices[j].Center;
+                float abx = b.X - a.X, abz = b.Z - a.Z;
+                float apx = position.X - a.X, apz = position.Z - a.Z;
+                float denom = abx * abx + abz * abz;
+                float t = denom > 1e-6f
+                    ? Math.Clamp((apx * abx + apz * abz) / denom, 0f, 1f) : 0f;
+                float dx = apx - abx * t, dz = apz - abz * t;
+                if (dx * dx + dz * dz <= maxSq) return true;
+            }
+            return false;
+        }
+
         /// <summary>
         /// Point-in-volume test for EVF prisms and flat polygons. Script
         /// trigger volumes use the same bottom/top ring layout as jump markers.
@@ -183,10 +225,23 @@ namespace Pal4.Core.Game
             bool prism = false;
             if (half >= 3 && half * 2 == count)
             {
-                float bottom = 0f, top = 0f;
-                for (int i = 0; i < half; i++) bottom += ev.Vertices[i].Center.Y;
-                for (int i = half; i < count; i++) top += ev.Vertices[i].Center.Y;
-                prism = MathF.Abs(bottom / half - top / half) > 1f;
+                // Prisms repeat the same ring at two heights, so their XZ
+                // corners match between halves. A flat leaping_area polygon
+                // has 6 different corners and a sloped terrain height; the
+                // old average-Y test misread it as a prism and only tested
+                // the first triangle, which made jump prompts one-sided.
+                prism = true;
+                for (int i = 0; i < half; i++)
+                {
+                    Vec3f bottom = ev.Vertices[i].Center;
+                    Vec3f top = ev.Vertices[i + half].Center;
+                    if (MathF.Abs(bottom.X - top.X) > 1f ||
+                        MathF.Abs(bottom.Z - top.Z) > 1f)
+                    {
+                        prism = false;
+                        break;
+                    }
+                }
             }
 
             int ringCount = prism ? half : count;
@@ -450,6 +505,20 @@ namespace Pal4.Core.Game
             public bool TryHit(Vector3 origin, Vector3 displacement, out float t)
             {
                 t = 0;
+                // Conservative segment-AABB rejection: camera probes test many
+                // wall triangles, and most are nowhere near the boom.
+                Vector3 triangleMin = Vector3.Min(A, Vector3.Min(B, C));
+                Vector3 triangleMax = Vector3.Max(A, Vector3.Max(B, C));
+                Vector3 end = origin + displacement;
+                Vector3 segmentMin = Vector3.Min(origin, end);
+                Vector3 segmentMax = Vector3.Max(origin, end);
+                if (triangleMax.X < segmentMin.X || triangleMin.X > segmentMax.X ||
+                    triangleMax.Y < segmentMin.Y || triangleMin.Y > segmentMax.Y ||
+                    triangleMax.Z < segmentMin.Z || triangleMin.Z > segmentMax.Z)
+                {
+                    return false;
+                }
+
                 Vector3 u = B - A;
                 Vector3 v = C - A;
                 Vector3 p = Vector3.Cross(displacement, v);

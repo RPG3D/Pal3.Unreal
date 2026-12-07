@@ -18,9 +18,20 @@ internal static class Pal4SurfaceMaterial
         material.SetTextureParameterValue(Diffuse, texture);
 
     public static UMaterialInstanceDynamic Create(bool masked, UTexture2D? diffuse, UTexture2D? lightmap = null,
-        BspLightmapSettings lighting = default, bool translucent = false)
+        BspLightmapSettings lighting = default, bool translucent = false, bool sky = false)
     {
-        string name = translucent ? "M_Pal4Surface_Trans" : masked ? "M_Pal4Surface_Masked" : "M_Pal4Surface";
+        string name;
+        if (sky)
+        {
+            // The sky dome is unlit and exempt from distance fog; using the
+            // lit surface material painted the clouds with the scene fog.
+            name = "M_Pal4Surface_Sky";
+        }
+        else
+        {
+            name = translucent ? "M_Pal4Surface_Trans"
+                : masked ? "M_Pal4Surface_Masked" : "M_Pal4Surface";
+        }
         UMaterialInterface? parent = UObject.StaticLoadObject<UMaterialInterface>(
             $"/Game/PAL4/Materials/{name}.{name}");
         if (parent == null && translucent)

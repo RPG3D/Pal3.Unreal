@@ -6,6 +6,7 @@
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "ImageCore.h"
 #include "Misc/OutputDevice.h"
 #include "UnrealClient.h" 
 #include "Materials/Material.h"
@@ -92,17 +93,8 @@ FString UPal3AssetHelper::GetAssetStats()
 		GTexturesCreated, GTextureBinds, GPal3Assets.Num(), GPendingRelease.Num() + GFencedRelease.Num());
 }
 
-UTexture2D* UPal3AssetHelper::CreateTextureFromRgba(int32 Width, int32 Height, const TArray<uint8>& Rgba)
+static UTexture2D* RegisterTransientTexture(UTexture2D* Texture, int32 Width, int32 Height)
 {
-	if (Width <= 0 || Height <= 0 || Rgba.Num() < Width * Height * 4)
-	{
-		return nullptr;
-	}
-
-	// UE7 official dynamic-texture API (handles platform data, mips, resource update).
-	UTexture2D* Texture = UTexture2D::CreateTransient(
-		Width, Height, PF_R8G8B8A8, NAME_None,
-		TConstArrayView64<uint8>(Rgba.GetData(), (int64)Rgba.Num()));
 	if (Texture)
 	{
 		Texture->SRGB = true;
@@ -116,6 +108,63 @@ UTexture2D* UPal3AssetHelper::CreateTextureFromRgba(int32 Width, int32 Height, c
 	}
 	++GTexturesCreated;
 	return Texture;
+}
+
+UTexture2D* UPal3AssetHelper::CreateTextureFromRgba(int32 Width, int32 Height, const TArray<uint8>& Rgba)
+{
+	if (Width <= 0 || Height <= 0 || Rgba.Num() % 4 != 0 || int64(Width) * Height != Rgba.Num() / 4)
+	{
+		return nullptr;
+	}
+
+	return RegisterTransientTexture(UTexture2D::CreateTransient(Width, Height, PF_R8G8B8A8, NAME_None,
+		TConstArrayView64<uint8>(Rgba.GetData(), Rgba.Num())), Width, Height);
+}
+
+UTexture2D* UPal3AssetHelper::CreateMippedTextureFromRgba(int32 Width, int32 Height, const TArray<uint8>& Rgba)
+{
+	if (Width <= 0 || Height <= 0 || Rgba.Num() % 4 != 0 || int64(Width) * Height != Rgba.Num() / 4)
+	{
+		return nullptr;
+	}
+
+	UTexture2D* Texture = UTexture2D::CreateTransient(Width, Height, PF_B8G8R8A8, NAME_None);
+	if (!Texture)
+	{
+		return RegisterTransientTexture(nullptr, Width, Height);
+	}
+
+	FImage Image(Width, Height, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+	auto Colors = Image.AsBGRA8();
+	for (int64 Index = 0; Index < Colors.Num(); ++Index)
+	{
+		const uint8* Pixel = Rgba.GetData() + Index * 4;
+		Colors[Index] = FColor(Pixel[0], Pixel[1], Pixel[2], Pixel[3]);
+	}
+
+	FTexturePlatformData& PlatformData = *Texture->GetPlatformData();
+	for (int32 Index = 0;; ++Index)
+	{
+		if (Index > 0)
+		{
+			PlatformData.Mips.Add(new FTexture2DMipMap(Image.SizeX, Image.SizeY, 1));
+		}
+		FTexture2DMipMap& Mip = PlatformData.Mips[Index];
+		Mip.BulkData.Lock(LOCK_READ_WRITE);
+		FMemory::Memcpy(Mip.BulkData.Realloc(Image.RawData.Num()), Image.RawData.GetData(), Image.RawData.Num());
+		Mip.BulkData.Unlock();
+		if (Image.SizeX == 1 && Image.SizeY == 1)
+		{
+			break;
+		}
+
+		// ImageCore filters sRGB RGB channels in linear space and keeps alpha linear.
+		FImage Next;
+		FImageCore::ResizeImageAllocDest(Image, Next, FMath::Max(1, Image.SizeX / 2),
+			FMath::Max(1, Image.SizeY / 2), ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+		Image = MoveTemp(Next);
+	}
+	return RegisterTransientTexture(Texture, Width, Height);
 }
 
 UMaterialInterface* UPal3AssetHelper::CreatePal3Material()

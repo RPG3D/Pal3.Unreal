@@ -26,6 +26,26 @@ internal static class Pal4WaterChecks
                 .Count(frame => q08.ReadTextureData($"W{frame:0000}") is { Length: > 0 });
             check(frames == 30,
                 $"Q08 ships the 30-frame w0001 water flipbook used as the flow fallback (got {frames})");
+            var vegetation = q08?.ReadBackgrounds().Where(background => !background.IsSky).ToArray() ?? [];
+            check(vegetation.Length == 1 &&
+                vegetation[0].Path.EndsWith("_clipNA.dff", StringComparison.OrdinalIgnoreCase) &&
+                vegetation[0].Sections.Count > 0, "Q08 keeps the non-duplicated river vegetation layer");
+        }
+
+        using (var q01 = Pal4WorldAssets.Open(Path.Combine(world, "q01.cpk"), "Q01/Q01.bsp"))
+        {
+            var vegetation = q01?.ReadBackgrounds().Where(background => !background.IsSky).ToArray() ?? [];
+            check(vegetation.Length == 2 && vegetation.All(background => background.Sections.Count > 0) &&
+                vegetation.Any(background => background.Path.EndsWith("_clip.dff", StringComparison.OrdinalIgnoreCase)),
+                "Qingluan Peak keeps both authored vegetation layers");
+        }
+
+        using (var m16 = Pal4WorldAssets.Open(Path.Combine(world, "m16.cpk"), "1/1.bsp"))
+        {
+            check(m16?.ReadBackgrounds("clipNA").Any(background => !background.IsSky &&
+                background.Path.EndsWith("_clip.dff", StringComparison.OrdinalIgnoreCase) &&
+                background.Sections.Count > 0) == true,
+                "A block with only _clip falls back to its available vegetation layer");
         }
 
         using (var q06 = Pal4WorldAssets.Open(Path.Combine(world, "q06.cpk"), "Q06Q/Q06Q.bsp"))

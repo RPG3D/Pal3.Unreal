@@ -782,6 +782,17 @@ public partial class APal4Driver : AActor
             return "ok";
         }
 
+        if (command == "effects-renderer")
+        {
+            if (argument == "sprite") Pal4EffectView.SetSpriteRenderer(true);
+            else if (argument == "procedural") Pal4EffectView.SetSpriteRenderer(false);
+            else if (argument != "" && argument != "stats") return "bad-effects-renderer";
+            string renderer = _effects?.SpriteSummary ??
+                $"enabled={Pal4EffectView.SpriteRendererEnabled} batches=0 instances=0 updates=0 submittedInstances=0";
+            UnrealSharp.Log.UnrealLogger.Log("Pal4", "[pal4] effects-renderer " + renderer);
+            return renderer;
+        }
+
         if (_game is not { } game)
         {
             return _titleMenu != null ? "title" : "not-started";
@@ -942,6 +953,7 @@ public partial class APal4Driver : AActor
                 return _effects?.Describe(argument) ?? "no-session";
             case "effects-upload-stats":
             {
+                if (argument == "reset") _effects?.ResetUploadStats();
                 string value = _effects?.UploadSummary ?? "no-session";
                 UnrealSharp.Log.UnrealLogger.Log("Pal4", "[pal4] effect uploads " + value);
                 return value;
@@ -3278,12 +3290,22 @@ public partial class APal4Driver : AActor
 
         component.FogHeightFalloff = 0f;
         component.StartDistance = fog.Start;
-        component.FogDensity = Math.Max(0.00001f, fog.Density);
+        // PAL4 mode 3 is D3D9 linear fog: visibility is 1 until Start and
+        // linearly reaches the fog colour at End. Feeding the stored
+        // exponential density straight into UE height fog made near geometry
+        // (save points, river banks) hazy; approximate the linear ramp with
+        // an exponential density derived from the Start..End span instead.
+        float density = fog.Density;
+        if (fog.Mode == 3 && fog.End > fog.Start)
+        {
+            density = 1.2f / (fog.End - fog.Start);
+        }
+        component.FogDensity = Math.Max(0.00001f, density);
         component.FogInscatteringColor = new FLinearColor(
             MathF.Pow(fog.R, 2.2f), MathF.Pow(fog.G, 2.2f), MathF.Pow(fog.B, 2.2f), 1f);
         UnrealSharp.Log.UnrealLogger.Log("Pal4",
-            $"[pal4] fog rgb=({fog.R:0.00},{fog.G:0.00},{fog.B:0.00}) " +
-            $"start={fog.Start:0} end={fog.End:0} density={fog.Density:0.#####}");
+            $"[pal4] fog mode={fog.Mode} rgb=({fog.R:0.00},{fog.G:0.00},{fog.B:0.00}) " +
+            $"start={fog.Start:0} end={fog.End:0} density={density:0.#####}");
     }
 
     private void CreateStoryHud()

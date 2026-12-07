@@ -336,6 +336,9 @@ PIE 实测（2026-12-06，柳府 `liu-residence`）：`sound WJ001,1` 与 `sound
 
 GPU 蒙皮的研究、必要性评估、自定义 vertex factory 设计与实施阶段见 [GPU 蒙皮研究（2026-12-05，归档）](PAL4_GPU_SKINNING_RESEARCH_2026-12-05.md)；当前暂缓，优先做 BSP 按材质合并。
 
+GPU 特效（扩大 billboard 材质化、自定义 VF/实例化、粒子/VAT）与 DreamShader 必要性评估见 [GPU 特效研究（2026-12-06，归档）](PAL4_GPU_EFFECT_RESEARCH_2026-12-06.md)。结论：DreamShader 不解决本项目 GPU 特效运行时，且 UE5.9/Android Vulkan Mobile 不在其支持范围；暂不引入。
+项目自有 Vertex Factory、逐帧 EFT 求值和平台验证方法见 [特效 GPU 实例化](PAL4_EFFECT_CUSTOM_RENDERER_2026-12-07.md)。
+
 原版 `.dat` 存档格式解析与剧情点存档生成工具见 [原版存档生成工具（2026-12-05）](PAL4_ORIGINAL_SAVE_TOOL_2026-12-05.md)。
 
 已注册但未实现的脚本宿主 API（168 个无 handler + 5 个显式 NoOp）见 [宿主 API 缺口清单（2026-12-06）](PAL4_HOST_API_GAPS_2026-12-06.md)，按过场/相机、NPC、GOB/特效、玩家/经济、UI、战斗、音频分级，供后续补桩。
@@ -496,12 +499,11 @@ idle 就是 `J01`，木剑烘在网格里），而 `MN003/J01` 在镜头外。�
   释放 M19 会话/视频/世界、重建标题菜单、重新创建音乐播放器并切到 `p01-1`，不再停在黑屏和
   终局卷云台 BGM。`giGotoLogoWait`（M09/Q06 的章节 logo）参数与语义未确认，仍保持空桩。
 
-### 特效更新 LOD（2026-12-06）
+### 特效更新 LOD 实验（2026-12-06，已撤回）
 
 柳府迷宫（M04/1）真机 profile：45 个 ambient effect 实例、428 个对象、`AmbientRange=2600`，
-原来每个实例每帧都重建并 `UpdateMeshSection`。`Pal4EffectView.Tick` 现在按玩家水平距离做更新
-LOD：**≤700 每帧、700–1400 隔 1 帧（30Hz）、>1400 每 3 帧（15Hz）**；相机 yaw 变化超过 2°
-时强制刷新，跳过的帧累计 `PendingDelta`，下一次更新用累计时间推进粒子和 trail，避免慢放。
+实验按距离将 EFT 更新设为每帧、隔帧或每四帧一次，并在镜头快速转动时强制刷新。
+这会改变粒子、拖尾和音效任务的求值时机。当前已恢复每帧推进，以下数据为当时实验基线。
 
 同一场景静止采样（776 tick）对比：
 
@@ -515,11 +517,7 @@ LOD：**≤700 每帧、700–1400 隔 1 帧（30Hz）、>1400 每 3 帧（15Hz�
 
 诊断 overlay 从约 14 ms（Game）降到 **10.04 ms**（Frame 16.75 / Draw 8.94 / RHI 2.19 / GPU 12.69，
 60 FPS vsync 下 GPU 已接近上限）。逐帧 effect 构建**不读 CPK/磁盘**：定义、clump、贴图、材质都缓存，
-`fx.submit` 是 stock procedural mesh 的整段 RHI 缓冲重写（位置/颜色/切线/UV 都重写，即使只变一部分）。
-下一步若继续降 CPU：按 (texture, blend) 做跨实例合批（减少 20 次/tick 的 section 更新），或对
-`AmbientRange` 内远/背向实例做视锥剔除；把 EFT 几何构建搬到 native 收益有限（build 只有 1.6ms，
-瓶颈在 submit/引擎缓冲更新）。GPU 固定 billboard 目前覆盖 52/294 个 billboard，M04 火把/传送门的
-strip/particle/clump 混合效果仍走 CPU。
+`fx.submit` 包括引擎程序网格重写位置、颜色、切线和 UV 的成本。当前方案用实例化减少顶点构建和提交工作，见 [特效 GPU 实例化](PAL4_EFFECT_CUSTOM_RENDERER_2026-12-07.md)。
 
 ### 性能研究暂停
 
