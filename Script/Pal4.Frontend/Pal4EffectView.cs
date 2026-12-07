@@ -165,7 +165,7 @@ internal sealed class Pal4EffectView : IDisposable
     private UMaterialInterface? _gpuMaterialParent;
     private bool _gpuBillboardsEnabled = true;
     // Static so a debug A/B survives ReleaseSession/StartSessionCore.
-    private static bool _spriteRendererEnabled;
+    private static bool _spriteRendererEnabled = true;
     private int _spriteUpdates;
     private long _spriteInstancesSubmitted;
     private bool _advancedThisFrame;
@@ -287,7 +287,7 @@ internal sealed class Pal4EffectView : IDisposable
             {
                 int vertices = 0;
                 long fingerprint = 0;
-                if (instance.Mesh is { } mesh)
+                if (renderable.Section >= 0 && instance.Mesh is { } mesh)
                 {
                     fingerprint = UPal3DebugOverlay.FingerprintMeshSection(mesh,
                         renderable.Section, out vertices);
@@ -296,6 +296,10 @@ internal sealed class Pal4EffectView : IDisposable
                 text.Append($" {renderable.Definition.Kind}:{renderable.Definition.Texture}" +
                             $":p={renderable.Particles?.Count ?? -1}:v={vertices}" +
                             $":f={fingerprint:x}");
+                if (renderable.SpriteInstances is { } sprites)
+                {
+                    text.Append($":sprites={sprites.Count}");
+                }
             }
         }
 

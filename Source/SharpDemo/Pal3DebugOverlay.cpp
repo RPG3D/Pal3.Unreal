@@ -34,7 +34,12 @@ void UPal3DebugOverlay::UpdateProceduralVertices(UProceduralMeshComponent* Mesh,
 int64 UPal3DebugOverlay::FingerprintMeshSection(UProceduralMeshComponent* Mesh, int32 SectionIndex, int32& VertexCount)
 {
 	VertexCount = 0;
-	const FProcMeshSection* Section = IsValid(Mesh) ? Mesh->GetProcMeshSection(SectionIndex) : nullptr;
+	if (!IsValid(Mesh) || SectionIndex < 0 || SectionIndex >= Mesh->GetNumSections())
+	{
+		return 0;
+	}
+
+	const FProcMeshSection* Section = Mesh->GetProcMeshSection(SectionIndex);
 	if (!Section || Section->ProcVertexBuffer.IsEmpty())
 	{
 		return 0;

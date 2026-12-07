@@ -241,13 +241,13 @@ PAL4 一个区块可能同时带两套水体：`<block>_water.dff` 是流动的�
 
 材质与动画对齐 OpenPAL3 的 PAL4 实现（`yaobow/shared/src/openpal4/uv_anim.rs` / `asset_loader.rs`）：
 
-- 直接使用 DDS 原始 RGB/alpha，不再统一乘冷色调和 0.75 不透明度；pb01/pb02/w0001 的 alpha 是作者调好的（0.19/0.69/0.43）。
+- `_water` 沿用 DDS 的 RGB 和 alpha。`_shui` 及其水纹帧使用旧版显示空间混合近似，保持贴图的原始 alpha。
 - 只有 `.uva` 里精确匹配材质 user-data 名的表面才做 `uv * scale + offset` 两关键帧动画。
 - 没有 UVA 的 `w0001` 静水改用 **PAL3 的 flipbook 方案兜底**：`Pal3.Unity` 的 `PolyModelRenderer` 以 20 fps 循环 30 帧 `w0001..w0030`（`w0001` 为首帧）；PAL4 的 `_shui.dff` 也带同一套 `w0001..w0030` 序列（Q08/Q06Q/m16 均确认 30 帧齐全，Q08 抽帧确认像素不同），所以 `Pal4WorldView` 每帧切材质 Diffuse 纹理，湖面/荷花池会动。
-- **性能**：30 帧纹理只在区块加载阶段解码并上传一次（30 × 128×128 DXT5 ≈ 0.5 MB），运行期 `TickFlipbooks` 只做 `UMaterialInstanceDynamic.SetTextureParameterValue`，**不重传纹理像素**；同纹理的水面共享一个 MID，20 Hz 参数更新每区块只发生一次。若以后要做到完全 GPU 侧动画，可把 30 帧烘成图集/Texture2DArray，在材质里用 Time 算 UV/切片，CPU 零更新。
+- 以 30 张 128×128 水纹为例，DXT5 基础层输入约 **0.47 MiB**，解码为 BGRA8 并生成完整 mip 链后的运行时纹理像素约 **2.5 MiB**。纹理在区块加载时上传一次，运行期 `TickFlipbooks` 以 20 Hz 更新共享 MID 的贴图引用。
 - 删除自加的 UV 匀速滚动和顶点法线波动：滚动会把 UV 推出纹理范围、把水面压成一条边色，波动会让水面穿出河岸。
 - `Q08_shui.dff`、`Q06Q_shui.dff`、`Q06QY_shui.dff`、`m16/1_shui.dff` 都会自动发现；`tools/Pal4Tests` 有 `_shui` 检测和 UVA 材质名匹配回归。
-- **2026-12-06 荷花池水面缺失修复**：雾片（`AddWaterMist`）的 section 起始索引原来取 `_water` 叠加层的 section 数，而 `_waterMesh` 实际还多了一个 `_shui` section，导致雾片从 `_shui` 的索引开始、把荷花池/湖面的静水 section 覆盖掉（Q06Q `Q06Q_shui` 变成看不到水，只剩荷叶/花在石地上）。现在雾片从 `sources.Count`（`_water` + `_shui` 全部水面的末尾）开始追加；PIE 截图 `Saved/Review/Q06QWater-20261206-224756/` 可见荷花池水面与 30 帧 flipbook 波纹。
+- 水雾使用原版场景的雾参数和 EFT 粒子。原先根据水面包围盒生成的合成雾片已移除。
 
 仍待完善：水面没有反射/折射和泡沫贴图混合，瀑布仍是作者的单层贴图；`w0001` 静水已有 30 帧 flipbook，但非 w0001 且无 UVA 的水面仍是静止的。若后续要做更真实的水面，应在材质层加 UV 扰动/法线而不是再改几何。
 
@@ -333,6 +333,8 @@ PIE 实测（2026-12-06，柳府 `liu-residence`）：`sound WJ001,1` 与 `sound
 后续技术研究按主题另立文档，文件名使用 `PAL4_<TOPIC>_YYYY-MM-DD.md`。
 
 原版绘制证据、灯笼与四主角回归、天气边界见 [D3D9 对照记录](PAL4_D3D9_REFERENCE_2026-12-05.md)。
+
+Q08 清风涧的原版 D3D9 抓帧（水面混合/alpha test/z-write/线性雾、植被层、粒子预算）见 [原版 Trace 分析（2026-12-08）](PAL4_ORIGINAL_TRACE_ANALYSIS_2026-12-08.md)。
 
 GPU 蒙皮的研究、必要性评估、自定义 vertex factory 设计与实施阶段见 [GPU 蒙皮研究（2026-12-05，归档）](PAL4_GPU_SKINNING_RESEARCH_2026-12-05.md)；当前暂缓，优先做 BSP 按材质合并。
 

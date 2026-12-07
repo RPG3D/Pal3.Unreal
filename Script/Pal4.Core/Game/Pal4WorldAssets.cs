@@ -35,27 +35,6 @@ namespace Pal4.Core.Game
         public List<BspDrawVertex> Vertices { get; } = new();
         public List<int> Indices { get; } = new();
 
-        /// <summary>Creates a horizontal translucent quad for a water-mist layer.</summary>
-        public static BspDrawSection CreateHorizontalQuad(Vector3 center, float halfX, float halfZ,
-            float uMax, float vMax)
-        {
-            var section = new BspDrawSection(default);
-            var normal = new Vec3f(0, 1, 0);
-            section.Vertices.Add(new BspDrawVertex(
-                new Vec3f(center.X - halfX, center.Y, center.Z - halfZ), normal,
-                new Vector2(0, 0), new Vector2(0, 0)));
-            section.Vertices.Add(new BspDrawVertex(
-                new Vec3f(center.X + halfX, center.Y, center.Z - halfZ), normal,
-                new Vector2(uMax, 0), new Vector2(0, 0)));
-            section.Vertices.Add(new BspDrawVertex(
-                new Vec3f(center.X + halfX, center.Y, center.Z + halfZ), normal,
-                new Vector2(uMax, vMax), new Vector2(0, 0)));
-            section.Vertices.Add(new BspDrawVertex(
-                new Vec3f(center.X - halfX, center.Y, center.Z + halfZ), normal,
-                new Vector2(0, vMax), new Vector2(0, 0)));
-            section.Indices.AddRange(new[] { 0, 1, 2, 0, 2, 3 });
-            return section;
-        }
     }
 
     /// <summary>Opens a single BSP and resolves textures relative to its block within the world archive.</summary>
@@ -137,16 +116,6 @@ namespace Pal4.Core.Game
             Pal4CpkEntry? entry = _archive.FindByPath(path.Replace('\\', '/'));
             return entry is { IsFile: true, IsDeleted: false } ? _archive.ReadAllBytes(entry) : null;
         }
-
-        /// <summary>
-        /// True for the W#### water textures used by the explicit water DFFs.
-        /// BSP material names are NOT reliable (SHUI/CHUAN turned out to be
-        /// tree trunks and wooden piers), so only the DFF overlay is water.
-        /// </summary>
-        public static bool IsWaterTexture(string name) =>
-            name.Length == 5 && (name[0] == 'w' || name[0] == 'W') &&
-            name[1] >= '0' && name[1] <= '9' && name[2] >= '0' && name[2] <= '9' &&
-            name[3] >= '0' && name[3] <= '9' && name[4] >= '0' && name[4] <= '9';
 
         /// <summary>The block's translucent water DFF beside the BSP, if any.</summary>
         public string? WaterOverlayPath

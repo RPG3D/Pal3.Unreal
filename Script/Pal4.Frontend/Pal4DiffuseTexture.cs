@@ -6,31 +6,14 @@ namespace ManagedSharpDemo;
 
 internal readonly record struct Pal4DiffuseTexture(UTexture2D Texture, bool Cutout)
 {
-    public static Pal4DiffuseTexture Upload(byte[] bytes, bool generateMips = false) =>
-        Upload(bytes, 1f, 1f, 1f, 1f, generateMips);
+    private static readonly Lazy<byte[]> LakeColorMap = new(BuildLakeColorMap);
 
-    /// <summary>
-    /// Decodes a DDS and optionally tints its RGB / scales its alpha before
-    /// upload. PAL4's water textures are white; the waterfall uses a cool
-    /// tint and reduced opacity so it reads as water. Non-DDS images are
-    /// imported as-is (the tint arguments only apply to DDS data).
-    /// </summary>
-    public static Pal4DiffuseTexture Upload(byte[] bytes, float tintR, float tintG, float tintB,
-        float opacity, bool generateMips = false)
+    public static Pal4DiffuseTexture Upload(byte[] bytes, bool generateMips = false, bool legacyLakeBlend = false)
     {
         if (bytes.AsSpan().StartsWith("DDS "u8))
         {
             DdsImage image = DdsReader.Read(bytes);
-            if (tintR != 1f || tintG != 1f || tintB != 1f || opacity != 1f)
-            {
-                for (int i = 0; i + 3 < image.Pixels.Length; i += 4)
-                {
-                    image.Pixels[i] = (byte)Math.Clamp(image.Pixels[i] * tintR, 0f, 255f);
-                    image.Pixels[i + 1] = (byte)Math.Clamp(image.Pixels[i + 1] * tintG, 0f, 255f);
-                    image.Pixels[i + 2] = (byte)Math.Clamp(image.Pixels[i + 2] * tintB, 0f, 255f);
-                    image.Pixels[i + 3] = (byte)Math.Clamp(image.Pixels[i + 3] * opacity, 0f, 255f);
-                }
-            }
+            if (legacyLakeBlend) AdjustLakeColor(image.Pixels);
 
             UTexture2D texture = (generateMips
                 ? UPal3AssetHelper.CreateMippedTextureFromRgba(image.Width, image.Height, image.Pixels)
@@ -45,4 +28,43 @@ internal readonly record struct Pal4DiffuseTexture(UTexture2D Texture, bool Cuto
     }
 
     public UMaterialInterface CreateMaterial() => Pal4SurfaceMaterial.Create(Cutout, Texture);
+
+    private static void AdjustLakeColor(Span<byte> rgba)
+    {
+        byte[] colors = LakeColorMap.Value;
+        for (int i = 0; i < rgba.Length; i += 4)
+        {
+            int offset = rgba[i + 3] * 256;
+            rgba[i] = colors[offset + rgba[i]];
+            rgba[i + 1] = colors[offset + rgba[i + 1]];
+            rgba[i + 2] = colors[offset + rgba[i + 2]];
+        }
+    }
+
+    private static byte[] BuildLakeColorMap()
+    {
+        // Preserve authored coverage. Approximate the D3D9 display-space
+        // source contribution over a dark riverbed before UE's linear blend.
+        var colors = new byte[256 * 256];
+        for (int alpha = 0; alpha < 256; alpha++)
+        {
+            float coverage = alpha / 255f;
+            for (int channel = 0; channel < 256; channel++)
+            {
+                if (alpha is 0 or 255)
+                {
+                    colors[alpha * 256 + channel] = (byte)channel;
+                    continue;
+                }
+                float encoded = channel / 255f * coverage;
+                float linear = encoded <= 0.04045f ? encoded / 12.92f
+                    : MathF.Pow((encoded + 0.055f) / 1.055f, 2.4f);
+                float source = linear / coverage;
+                float corrected = source <= 0.0031308f ? source * 12.92f
+                    : 1.055f * MathF.Pow(source, 1f / 2.4f) - 0.055f;
+                colors[alpha * 256 + channel] = (byte)Math.Clamp(MathF.Round(corrected * 255f), 0, 255);
+            }
+        }
+        return colors;
+    }
 }

@@ -5,7 +5,7 @@ C# 每帧推进已激活 EFT 的时间轴、父节点、粒子、拖尾和音效
 ## 路径选择
 
 - 已支持的固定轨道继续用 `Pal4GpuBillboard` 和原有 WPO 材质。固定轨道的时钟沿用 C# 暂停和恢复逻辑。
-- 实验路径支持没有普通 Alpha 图层的效果里的加法 billboard 和粒子。竖直面片固定世界 Z 为上方向。含普通 Alpha 图层的效果继续在原组件里提交，以维持整个效果的绘制顺序。
+- 实例化支持没有普通 Alpha 图层的效果里的加法 billboard 和粒子。竖直面片固定世界 Z 为上方向。含普通 Alpha 图层的效果继续在原组件里提交，以维持整个效果的绘制顺序。
 - 轴向粒子、粒子带、拖尾、圆柱和 clump 沿用程序网格。GPU 实例不另外求值 EFT，也不根据起止点推断中间轨道。
 
 ## 模块和数据传递
@@ -18,9 +18,11 @@ C# 每帧推进已激活 EFT 的时间轴、父节点、粒子、拖尾和音效
 
 ## 验证
 
-默认使用程序网格，供 Android 真机验证完成前保留既有行为。调试命令 `effects-renderer sprite|procedural` 对随后创建的效果生效，切换后重新进入同一个剧情点。运行 `python -B Script/Tools/verify_pal4_sprite_renderer.py` 可依次检查石沉溪洞、柳府和程序网格回退，验证脚本要求实际实例数据、可读截图和无脚本错误。
+符合条件的特效默认使用 GPU 实例化。调试命令 `effects-renderer sprite|procedural` 对随后创建的效果生效，切换后重新进入同一个剧情点。运行 `python -B Script/Tools/verify_pal4_sprite_renderer.py` 可依次检查石沉溪洞、柳府和程序网格回退，验证脚本要求实际实例数据、可读截图和无脚本错误。
 
 `effects-renderer stats` 的 `batches` 和 `instances` 是当前提交的批次与实例。 `updates` 和 `submittedInstances` 统计组件接受的快照及其实例数，用于估算提交量。实际 RHI 时间与 GPU 时间需要跟同分辨率、同机位的程序网格路径比较。
+
+`effects-detail <名称>` 用 `sprites` 显示实例化对象的当前实例数，程序网格对象继续报告顶点数和网格指纹。
 
 清风涧的瀑布白幕来自试验版 shader 丢失顶点色。新 shader 将 RGBA 传给材质的普通 VertexColor，标准 Alpha 水雾继续走程序网格。清风涧重叠植被优先选 `_clipNA.dff`，青鸾峰载入两个植被层，其余地图保留已有层，水面纹理单独启用 mipmap。
 

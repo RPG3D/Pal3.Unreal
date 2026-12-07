@@ -116,6 +116,8 @@ def screenshot(tag):
         print("shot missing:", tag)
 
 
+host = None
+restore_sprite = False
 try:
     wait(lambda: "Engine is initialized." in log_text(), "editor initialization", 360)
     call(NATIVE, "StartPieSession")
@@ -128,6 +130,12 @@ try:
          "PAL4 session", 120)
     time.sleep(6)
     print("title:", status(host)[:200])
+
+    # Mesh fingerprints below exercise the procedural fallback.
+    renderer = host_command(host, "effects-renderer", "stats")
+    disabled = host_command(host, "effects-renderer", "procedural")
+    assert str(disabled).startswith("enabled=False"), disabled
+    restore_sprite = str(renderer).startswith("enabled=True")
 
     # 石沉溪洞 · 漂浮光点 (M01/3 H_026 loops)
     print("story:", checked(host, "start-story", "qingluan-cave-chase"))
@@ -152,6 +160,9 @@ try:
     assert fingerprints_b[:len(fingerprints_a)] != fingerprints_a, "Cave particle mesh did not animate"
     print("detail H_026:", detail_b)
     screenshot("01-cave-motes-b")
+    if restore_sprite:
+        host_command(host, "effects-renderer", "sprite")
+        restore_sprite = False
 
     # 柳府 · 环境特效
     print("story:", checked(host, "start-story", "liu-residence"))
@@ -184,6 +195,11 @@ try:
             print(line)
 finally:
     write_result(OUT, sys.exc_info()[1], checks)
+    if restore_sprite:
+        try:
+            host_command(host, "effects-renderer", "sprite")
+        except Exception:
+            pass
     try:
         call(NATIVE, "StopPieSession")
     except Exception:

@@ -11,15 +11,15 @@ namespace ManagedSharpDemo;
 /// <summary>Uploads a BSP's material sections and owns their transient UE resources.</summary>
 internal sealed class Pal4WorldView(AActor owner) : IDisposable
 {
-    private readonly Dictionary<(string Name, bool IsLightmap, bool GenerateMips), TextureBinding?> _textures = new();
+    private readonly Dictionary<(string Name, bool IsLightmap, bool GenerateMips, bool LegacyLakeBlend),
+        TextureBinding?> _textures = new();
     private UProceduralMeshComponent? _mesh;
     private UProceduralMeshComponent? _waterMesh;
     private readonly List<AnimatedWater> _water = new();
     private readonly List<FlipbookWater> _flipbookWater = new();
     private readonly Dictionary<string, UMaterialInstanceDynamic> _waterMaterials =
         new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, IReadOnlyList<UTexture2D>> _waterFlipbooks =
-        new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<bool, IReadOnlyList<UTexture2D>> _waterFlipbooks = new();
     private readonly List<Action> _uploadSteps = new();
     private readonly List<string> _uploadLabels = new();
     private int _uploadCursor;
@@ -155,8 +155,8 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
     /// Stages the block's water overlays as translucent surfaces:
     /// <c>&lt;block&gt;_shui.dff</c> still water (lake/pond) and
     /// <c>&lt;block&gt;_water.dff</c> animated streams/waterfalls. Only UVA
-    /// entries matching a section's material user-data name animate; the
-    /// authored DDS colour/alpha is used unchanged.
+    /// entries matching a section's material user-data name animate. Lakes
+    /// use a legacy blend approximation with their authored alpha.
     /// </summary>
     private void PrepareWaterSteps(Pal4WorldAssets assets)
     {
@@ -164,16 +164,12 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         // is the lake/pond surface (Q08's lake, Q06Q's lotus pond) and
         // <block>_water.dff holds the animated streams/waterfalls. Rendering
         // only the latter left the main water body missing.
-        var sources = new List<(BspDrawSection Section, bool Animated)>();
-        // Mist belongs to the animated stream/waterfall overlay; a `_shui`
-        // lake must not stretch the mist card across the whole map.
-        var mistSections = new List<BspDrawSection>();
+        var sources = new List<(BspDrawSection Section, bool LakeSurface)>();
         if (SafeRead(assets.ReadWaterSections, "water overlay") is { Count: > 0 } waterSections)
         {
             foreach (BspDrawSection section in waterSections)
             {
-                sources.Add((section, true));
-                mistSections.Add(section);
+                sources.Add((section, false));
             }
         }
 
@@ -181,7 +177,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         if (!shuiDisabled &&
             SafeRead(assets.ReadWaterSurfaceSections, "shui surface") is { Count: > 0 } surfaceSections)
         {
-            foreach (BspDrawSection section in surfaceSections) sources.Add((section, false));
+            foreach (BspDrawSection section in surfaceSections) sources.Add((section, true));
         }
 
         if (sources.Count == 0) return;
@@ -209,19 +205,16 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         for (int i = 0; i < sources.Count; i++)
         {
             int index = i;
-            (BspDrawSection section, bool animated) = sources[i];
+            (BspDrawSection section, bool lakeSurface) = sources[i];
             Pal4UvAnimation? animation = null;
-            if (animated) animations.TryGetValue(section.Material.Name, out animation);
+            if (!lakeSurface) animations.TryGetValue(section.Material.Name, out animation);
             _uploadSteps.Add(() =>
             {
                 UploadSection(_waterMesh!, section, index, 0, 0, null, out SectionGeometry geometry);
-                // Use the authored DDS colour/alpha. PAL4 water textures are
-                // already graded (w0001 alpha 0.43, pb01 0.19, pb02 0.69);
-                // tinting or reducing opacity again turns waterfalls and pond
-                // surfaces into flat translucent sheets. Motion comes from the
-                // authored UVA clip, or the w0001 flipbook below.
+                // Keep the authored alpha on both layers. Use the lake blend
+                // for the `_shui` texture and each of its flipbook frames.
                 TextureBinding? diffuse = ReadTexture(assets, section.Material.Diffuse,
-                    isLightmap: false, generateMips: true);
+                    isLightmap: false, generateMips: true, legacyLakeBlend: lakeSurface);
                 if (diffuse != null)
                 {
                     // Sections that differ only by mesh share one material, so
@@ -231,6 +224,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
                     string materialKey = flipbook
                         ? section.Material.Diffuse + "#flip"
                         : section.Material.Diffuse;
+                    if (lakeSurface) materialKey += "#lake";
                     if (!_waterMaterials.TryGetValue(materialKey, out UMaterialInstanceDynamic? material))
                     {
                         material = Pal4SurfaceMaterial.Create(
@@ -243,7 +237,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
                         // when the section has no authored UVA clip.
                         if (flipbook)
                         {
-                            IReadOnlyList<UTexture2D> frames = ReadWaterFlipbook(assets, section.Material.Diffuse);
+                            IReadOnlyList<UTexture2D> frames = ReadWaterFlipbook(assets, lakeSurface);
                             if (frames.Count > 1)
                             {
                                 _flipbookWater.Add(new FlipbookWater(material, frames));
@@ -256,17 +250,14 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
                     _waterMesh.SetMaterial(index, material);
                 }
 
-                _water.Add(new AnimatedWater(_waterMesh, index, geometry, section, animation));
+                if (animation != null)
+                {
+                    _water.Add(new AnimatedWater(_waterMesh, index, geometry, section, animation));
+                }
             });
             _uploadLabels.Add($"水面 {i + 1}/{sources.Count}");
         }
 
-        // Mist quads are appended after every water source. `_shui` is an
-        // extra section beyond the animated `_water` overlay, so using the
-        // overlay count here would reuse (and overwrite) the still-water
-        // section index, making the lotus pond/lake surface disappear.
-        _uploadSteps.Add(() => AddWaterMist(assets, mistSections, sources.Count));
-        _uploadLabels.Add("水面雾气");
         UnrealSharp.Log.UnrealLogger.Log("Pal4",
             $"[pal4] water '{assets.WaterOverlayPath ?? "-"}' + '{assets.WaterSurfacePath ?? "-"}' " +
             $"staged {sources.Count} sections, animations={animations.Count}");
@@ -284,93 +275,6 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
                     $"[pal4] {assets.Path}: {label}: {error.Message}");
                 return null;
             }
-        }
-    }
-
-    /// <summary>
-    /// Adds low translucent mist quads over the water/waterfall base. The
-    /// original keeps this local to the water; the scene-wide fog is separate.
-    /// </summary>
-    private void AddWaterMist(Pal4WorldAssets assets, IReadOnlyList<BspDrawSection> sections,
-        int firstSectionIndex)
-    {
-        if (System.Environment.GetEnvironmentVariable("PAL4_DISABLE_WATER_MIST") == "1") return;
-        float minX = float.MaxValue, minY = float.MaxValue, minZ = float.MaxValue;
-        float maxX = float.MinValue, maxY = float.MinValue, maxZ = float.MinValue;
-        string? mistTexture = null;
-        foreach (BspDrawSection section in sections)
-        {
-            float sx = float.MinValue, sz = float.MinValue;
-            float bx = float.MaxValue, bz = float.MaxValue;
-            float sy0 = float.MaxValue, sy1 = float.MinValue;
-            foreach (BspDrawVertex vertex in section.Vertices)
-            {
-                bx = MathF.Min(bx, vertex.Position.X);
-                bz = MathF.Min(bz, vertex.Position.Z);
-                sx = MathF.Max(sx, vertex.Position.X);
-                sz = MathF.Max(sz, vertex.Position.Z);
-                sy0 = MathF.Min(sy0, vertex.Position.Y);
-                sy1 = MathF.Max(sy1, vertex.Position.Y);
-            }
-
-            // Skip the huge flat cloud sea (bai) and the abyssal continuation
-            // of the waterfall when taking the surface bbox for the mist.
-            if (sx - bx > 10000f || sz - bz > 10000f || sy1 - sy0 > 3000f) continue;
-            foreach (BspDrawVertex vertex in section.Vertices)
-            {
-                minX = MathF.Min(minX, vertex.Position.X);
-                minY = MathF.Min(minY, vertex.Position.Y);
-                minZ = MathF.Min(minZ, vertex.Position.Z);
-                maxX = MathF.Max(maxX, vertex.Position.X);
-                maxY = MathF.Max(maxY, vertex.Position.Y);
-                maxZ = MathF.Max(maxZ, vertex.Position.Z);
-            }
-
-            if (mistTexture == null &&
-                section.Material.Diffuse.StartsWith("BAI", StringComparison.OrdinalIgnoreCase))
-            {
-                mistTexture = section.Material.Diffuse;
-            }
-        }
-
-        if (minX > maxX) return;
-        if (mistTexture == null)
-        {
-            foreach (BspDrawSection section in sections)
-            {
-                if (Pal4WorldAssets.IsWaterTexture(section.Material.Diffuse))
-                {
-                    mistTexture = section.Material.Diffuse;
-                    break;
-                }
-            }
-        }
-
-        if (mistTexture == null) return;
-        byte[]? bytes = assets.ReadTextureData(mistTexture);
-        if (bytes == null) return;
-        Pal4DiffuseTexture mist = Pal4DiffuseTexture.Upload(bytes, 0.85f, 0.92f, 1f, 0.38f);
-        _textures.Add((mistTexture + "#mist", false, false),
-            new TextureBinding(mist.Texture, mist.Texture.SizeX, mist.Texture.SizeY, mist.Cutout));
-
-        float cx = (minX + maxX) * 0.5f;
-        float cz = (minZ + maxZ) * 0.5f;
-        float hx = Math.Clamp((maxX - minX) * 0.5f, 250f, 1400f);
-        float hz = Math.Clamp((maxZ - minZ) * 0.5f, 250f, 1400f);
-        float baseY = minY + 25f;
-        int first = firstSectionIndex;
-        for (int layer = 0; layer < 3; layer++)
-        {
-            float scale = 1f + layer * 0.35f;
-            BspDrawSection quad = BspDrawSection.CreateHorizontalQuad(
-                new Vector3(cx, baseY + layer * 45f, cz), hx * scale, hz * scale, 2f, 2f);
-            int index = first + layer;
-            UploadSection(_waterMesh!, quad, index, 0, 0, null, out SectionGeometry geometry);
-            UMaterialInterface? material = Pal4SurfaceMaterial.Create(
-                masked: false, diffuse: mist.Texture, lightmap: null, lighting: assets.Lighting,
-                translucent: true);
-            if (material != null) _waterMesh!.SetMaterial(index, material);
-            _water.Add(new AnimatedWater(_waterMesh!, index, geometry, quad, animation: null));
         }
     }
 
@@ -414,21 +318,22 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
     /// Loads all available w0001..w0030 frames once per block. Missing frames
     /// are skipped; the original sequence is contiguous on shipped data.
     /// </summary>
-    private IReadOnlyList<UTexture2D> ReadWaterFlipbook(Pal4WorldAssets assets, string name)
+    private IReadOnlyList<UTexture2D> ReadWaterFlipbook(Pal4WorldAssets assets, bool legacyLakeBlend)
     {
-        if (_waterFlipbooks.TryGetValue(name, out IReadOnlyList<UTexture2D>? cached)) return cached;
+        if (_waterFlipbooks.TryGetValue(legacyLakeBlend, out IReadOnlyList<UTexture2D>? cached)) return cached;
 
         var frames = new List<UTexture2D>(30);
         for (int frame = 1; frame <= 30; frame++)
         {
             string texture = $"W{frame:0000}";
-            if (ReadTexture(assets, texture, isLightmap: false, generateMips: true) is { } binding)
+            if (ReadTexture(assets, texture, isLightmap: false,
+                generateMips: true, legacyLakeBlend: legacyLakeBlend) is { } binding)
             {
                 frames.Add(binding.Texture);
             }
         }
 
-        _waterFlipbooks.Add(name, frames);
+        _waterFlipbooks.Add(legacyLakeBlend, frames);
         return frames;
     }
 
@@ -452,14 +357,14 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
     }
 
     private TextureBinding? ReadTexture(Pal4WorldAssets assets, string name, bool isLightmap,
-        bool generateMips = false)
+        bool generateMips = false, bool legacyLakeBlend = false)
     {
         if (name.Length == 0)
         {
             return null;
         }
 
-        var key = (name, isLightmap, generateMips);
+        var key = (name, isLightmap, generateMips, legacyLakeBlend);
         if (_textures.TryGetValue(key, out TextureBinding? cached))
         {
             return cached;
@@ -471,7 +376,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
             byte[]? bytes = assets.ReadTextureData(name);
             if (bytes != null)
             {
-                Pal4DiffuseTexture image = Pal4DiffuseTexture.Upload(bytes, generateMips);
+                Pal4DiffuseTexture image = Pal4DiffuseTexture.Upload(bytes, generateMips, legacyLakeBlend);
                 result = new TextureBinding(image.Texture, image.Texture.SizeX, image.Texture.SizeY, image.Cutout);
             }
         }
@@ -618,10 +523,10 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         private readonly int _index;
         private readonly SectionGeometry _geometry;
         private readonly List<Vector2> _baseUv = new();
-        private readonly Pal4UvAnimation? _animation;
+        private readonly Pal4UvAnimation _animation;
 
         public AnimatedWater(UProceduralMeshComponent mesh, int index, SectionGeometry geometry,
-            BspDrawSection section, Pal4UvAnimation? animation)
+            BspDrawSection section, Pal4UvAnimation animation)
         {
             _mesh = mesh;
             _index = index;
@@ -635,13 +540,8 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
 
         public void Apply(float elapsed)
         {
-            // Only the authored UVA keyframes animate. Water DFFs that ship no
-            // UVA entry (e.g. Q06Q's pond w0001) stay static, as in the
-            // original and OpenPAL3; the old synthetic scroll exceeded the
-            // sampler range and collapsed those surfaces to an edge colour.
-            if (_animation is not { } animation) return;
             var uv0 = new List<FVector2D>(_baseUv.Count);
-            Pal4UvKey key = animation.Sample(elapsed);
+            Pal4UvKey key = _animation.Sample(elapsed);
             foreach (Vector2 uv in _baseUv)
             {
                 uv0.Add(new FVector2D(uv.X * key.ScaleX + key.OffsetX,

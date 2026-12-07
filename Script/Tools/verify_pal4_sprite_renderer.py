@@ -2,6 +2,7 @@
 """PIE smoke test for the PAL4 instanced sprite renderer prototype."""
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -102,6 +103,13 @@ def ready(host):
                for t in ("canWalk=True", "worldLoad=False", "screen=False"))
 
 
+def select_renderer(host, mode):
+    value = host_command(host, "effects-renderer", mode)
+    expected = f"enabled={mode == 'sprite'}"
+    if str(value).split(" ", 1)[0] != expected:
+        raise AssertionError(f"Could not select {mode} renderer: {value!r}")
+
+
 def screenshot(tag):
     requested = time.time()
     call(ASSETS, "TakeScreenshot", {"Width": 1280, "Height": 720})
@@ -143,6 +151,8 @@ def profile(host, label, seconds=5.0):
     checks.append({"profile": label, **result})
 
 
+host = None
+original_renderer = None
 try:
     wait(lambda: "Engine is initialized." in log_text(), "editor initialization", 360)
     call(NATIVE, "StartPieSession")
@@ -154,18 +164,28 @@ try:
     wait(lambda: json.loads(host_command(host, "host-status"))["running"],
          "PAL4 session", 120)
     time.sleep(5)
-    checked(host, "start-story", "qingluan-cave-chase")
-    wait(lambda: ready(host), "initial cave ready", 180)
-    enabled = host_command(host, "effects-renderer", "sprite")
-    if not str(enabled).startswith("enabled=True"):
-        raise AssertionError(f"Could not select sprite renderer: {enabled!r}")
 
-    # Cave motes: particle-only effect, ideal sprite path smoke test.
+    initial = host_command(host, "effects-renderer", "stats")
+    enabled = re.match(r"enabled=(True|False)(?:\s|$)", str(initial))
+    if enabled is None:
+        raise AssertionError(f"Renderer status unavailable: {initial!r}")
+    checks.append({"renderer": "initial", "fresh_process": process is not None, "result": initial})
+    if process is None:
+        # An existing editor can retain a manual selection across PIE sessions.
+        original_renderer = "sprite" if enabled[1] == "True" else "procedural"
+        select_renderer(host, "sprite")
+    elif enabled[1] != "True":
+        raise AssertionError(f"Fresh editor did not default to sprite rendering: {initial!r}")
+
     checked(host, "start-story", "qingluan-cave-chase")
     wait(lambda: ready(host), "cave ready", 180)
     checked(host, "warp", "-804,105,1479")
     time.sleep(2)
     renderer_stats(host, "cave sprite", True)
+    detail = host_command(host, "effects-detail", "H_026")
+    checks.append({"command": "effects-detail", "argument": "H_026", "result": detail})
+    if not re.search(r":sprites=[1-9]\d*\b", str(detail)):
+        raise AssertionError(f"Cave details did not report rendered sprite instances: {detail!r}")
     screenshot("01-cave-sprite")
     profile(host, "cave-sprite")
 
@@ -179,9 +199,7 @@ try:
     profile(host, "liu-sprite")
 
     # Procedural fallback on the same checkpoint.
-    disabled = host_command(host, "effects-renderer", "procedural")
-    if not str(disabled).startswith("enabled=False"):
-        raise AssertionError(f"Could not select procedural renderer: {disabled!r}")
+    select_renderer(host, "procedural")
     checked(host, "start-story", "liu-residence")
     wait(lambda: ready(host), "liu procedural ready", 180)
     checked(host, "warp", "611,30,-1780")
@@ -192,7 +210,14 @@ try:
 
     require_healthy(status(host), host_command(host, "load-state"))
 finally:
-    write_result(OUT, sys.exc_info()[1], checks)
+    failure = sys.exc_info()[1]
+    restore_error = None
+    if original_renderer is not None:
+        try:
+            select_renderer(host, original_renderer)
+        except Exception as error:
+            restore_error = error
+            checks.append({"restore_renderer": original_renderer, "error": str(error)})
     try:
         call(NATIVE, "StopPieSession")
     except Exception:
@@ -200,4 +225,7 @@ finally:
     if process is not None and process.poll() is None:
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    write_result(OUT, failure or restore_error, checks)
     print("out:", OUT)
+    if failure is None and restore_error is not None:
+        raise restore_error
