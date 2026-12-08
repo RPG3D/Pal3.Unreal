@@ -22,6 +22,14 @@ class ScenarioChecks(unittest.TestCase):
     def test_loading_is_not_idle(self):
         self.assertFalse(matches({"canWalk": True, "worldLoading": True}, {}, "idle"))
 
+    def test_walkable_event_is_not_idle(self):
+        self.assertFalse(matches({"canWalk": True, "eventRunning": True}, {}, "idle"))
+        self.assertTrue(matches({"canWalk": True, "eventRunning": False, "parallelRunning": True}, {}, "idle"))
+
+    def test_world_map_wait_matches_actual_open_state(self):
+        self.assertFalse(matches({"worldMapOpen": False}, {"worldMapOpen": True}))
+        self.assertTrue(matches({"worldMapOpen": True}, {"worldMapOpen": True}))
+
     def test_fault_is_never_success(self):
         with self.assertRaises(RuntimeError):
             matches({"faults": 1, "canWalk": True}, {"canWalk": True})

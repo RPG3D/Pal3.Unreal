@@ -42,7 +42,7 @@ OpenPAL3 的 PAL5 在**视觉/资产**上确实完整：
    function prelogue()
    -- 北京软星
        global.Include(9601)
-   
+
    end
    ```
    测试断言解密结果以 `end` 结尾。

@@ -104,7 +104,7 @@ MyGame.exe -debughangdetection -log
 
 该布局目录通过 `DirectoriesToAlwaysStageAsUFS` 随 UE 打包。C# 向 `CreateJsonWidgetFromFile` 传相对项目根目录的路径，由 UE 文件层读取开发目录或已挂载 Pak。开发时 `PAL3_MENU_LAYOUT` 也可指定绝对路径。
 
-布局作为独立 JSON 文件发布。开发环境修改后，重新创建对应控件即可读取新文件，例如关闭并重开主菜单，或重新进入 PIE。调整位置和样式时保留现有 ID，C# 用这些 ID 绑定按钮和数据。更新 APK 里的布局时，重新 Stage 并打包 UFS 文件。若新增或修改原生 `UFUNCTION`，先重编原生模块并更新绑定。增量构建漏发 `RuntimeWidgetLayout.dll` 时按[构建说明](../README.md#windows-开发启动)单独发布 glue。
+布局作为独立 JSON 文件发布。开发环境修改后，重新创建对应控件即可读取新文件，例如关闭并重开主菜单，或重新进入 PIE。调整位置和样式时保留现有 ID，C# 用这些 ID 绑定按钮和数据。更新 APK 里的布局时，重新 Stage 并打包 UFS 文件。若新增或修改原生 `UFUNCTION`，先重编原生模块并更新绑定。增量构建漏发 `RuntimeWidgetLayout.dll` 时按[构建说明](MANAGED_GAME_MODULES.md#构建和交付)单独发布 glue。
 
 ```powershell
 $env:PAL3_MENU_LAYOUT = 'D:/UEProject/SharpDemo/Script/Pal3.Frontend/Layouts/Pal3StartMenu.json'

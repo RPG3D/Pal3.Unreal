@@ -4419,6 +4419,11 @@
       "until": "idle"
     },
     {
+      "action": "bookmark",
+      "id": "nest-country-cleared",
+      "label": "第二章 · 居巢国剧情后"
+    },
+    {
       "action": "fire",
       "trigger": "ev_M03_1_7",
       "reason": "Skip walking via the authored exit toward q03/Q03S"
@@ -4438,12 +4443,8 @@
     },
     {
       "action": "wait",
-      "until": "idle"
-    },
-    {
-      "action": "bookmark",
-      "id": "nest-country-cleared",
-      "label": "第二章 · 居巢国剧情后"
+      "until": "state",
+      "worldMapOpen": true
     },
     {
       "action": "travel",

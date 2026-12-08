@@ -165,8 +165,11 @@ namespace Pal4.Core.Game
         public IReadOnlyList<string> Transitions => _transitions;
 
         public AsVm Vm => _vm;
-        public bool IsParallelScriptRunning =>
-            _periodicVm.IsRunning || _eventVm.IsRunning || _eventQueue.Count > 0;
+        public bool IsEventScriptRunning => _eventVm.IsRunning || _eventQueue.Count > 0;
+        public bool IsParallelScriptRunning => _periodicVm.IsRunning || IsEventScriptRunning;
+        internal string ActiveScriptFunction => !_vm.IsRunning && _eventVm.IsRunning
+            ? _eventVm.CurrentFunctionName
+            : _vm.CurrentFunctionName;
 
         public int FaultCount =>
             _vm.FaultCount + _periodicVm.FaultCount + _worldMapVm.FaultCount + _eventVm.FaultCount;
@@ -318,7 +321,7 @@ namespace Pal4.Core.Game
                                _leader.Jump == null && PendingMovie == null &&
                                PendingArenaLoad == null && !IsDialogVisible &&
                                !IsPoetryVisible && _cameraMotion == null &&
-                               ScriptCameraPose == null && !_worldMapOpen &&
+                               ScriptCameraPose == null && !_worldMapOpen && _worldMapChoice == null &&
                                Prompts.Current == null && _promptVm == null;
 
         public Pal4CameraPose? ScriptCameraPose { get; private set; }
@@ -562,7 +565,7 @@ namespace Pal4.Core.Game
                 return false;
             }
 
-            return StartTrigger(trigger);
+            return StartTrigger(trigger, out _);
         }
 
         /// <summary>Lets a pending giArenaLoad continuation enter the block.</summary>
@@ -585,8 +588,12 @@ namespace Pal4.Core.Game
         public const float TriggerProbeHeight = 10f;
 
         /// <summary>Moves the unlocked leader in PAL4's XZ plane and checks the travelled segment for events.</summary>
-        public bool TryWalkPlayer(Vector2 delta)
+        public bool TryWalkPlayer(Vector2 delta) => TryWalkPlayer(delta, out _);
+
+        /// <summary>Also reports the EVF script accepted during this movement step.</summary>
+        internal bool TryWalkPlayer(Vector2 delta, out string? acceptedEventFunction)
         {
+            acceptedEventFunction = null;
             if (!CanWalk ||
                 !float.IsFinite(delta.X) || !float.IsFinite(delta.Y) || delta == Vector2.Zero ||
                 SceneData is not { } data || Scene is not { } scene || Block is not { } block)
@@ -640,7 +647,7 @@ namespace Pal4.Core.Game
                     Log?.Invoke($"[game] crossed {trigger.Name} on foot global0={GetSharedGlobal(0)} " +
                         $"from=({from.X:0.#},{from.Y:0.#},{from.Z:0.#}) " +
                         $"to=({to.X:0.#},{to.Y:0.#},{to.Z:0.#})");
-                    StartTrigger(trigger);
+                    StartTrigger(trigger, out acceptedEventFunction);
                 }
             }
 
@@ -1420,7 +1427,7 @@ namespace Pal4.Core.Game
             _worldMapOpen = false;
             WorldMapRevision++;
             Log?.Invoke("[game] world map destination selected: " + destination);
-            if (_vm.IsRunning)
+            if (_vm.IsRunning || _eventVm.IsRunning)
             {
                 // A giShowWorldMap continuation is waiting; let it resume
                 // and start the travel once the surrounding script returns.
@@ -1511,8 +1518,9 @@ namespace Pal4.Core.Game
                 ? subBlock
                 : block;
 
-        private bool StartTrigger(EvfEvent trigger)
+        private bool StartTrigger(EvfEvent trigger, out string? acceptedFunction)
         {
+            acceptedFunction = null;
             string triggerName = trigger.Name;
             string functionName = trigger.Function.Function;
             if (IsTriggerSuppressed(triggerName)) return true;
@@ -1547,6 +1555,7 @@ namespace Pal4.Core.Game
                 }
 
                 _eventQueue.Enqueue((module, index, triggerName));
+                acceptedFunction = functionName;
                 Log?.Invoke($"[game] queue {triggerName} -> {functionName} " +
                     $"global0={GetSharedGlobal(0)} queued={_eventQueue.Count}");
                 return true;
@@ -1554,6 +1563,7 @@ namespace Pal4.Core.Game
 
             _eventTriggerName = triggerName;
             _eventVm.SetFunction(module, index);
+            acceptedFunction = functionName;
             return true;
         }
 
@@ -1911,7 +1921,7 @@ namespace Pal4.Core.Game
                 if (Prompts.Current == null) _promptVm = null;
                 return;
             }
-            if (_worldMapChoice is { } worldMapDestination && !_vm.IsRunning)
+            if (_worldMapChoice is { } worldMapDestination && !_vm.IsRunning && !_eventVm.IsRunning)
             {
                 // giShowWorldMap yielded until the player picked. Let the
                 // waiting script return first, then start the authored

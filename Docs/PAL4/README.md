@@ -22,7 +22,7 @@
 
 ## 运行和复测
 
-在 SharpDemo 根目录执行。`$data` 指向本机正版安装下的 `gamedata`。CLI 只依赖托管核心。在 UE 里运行前，先准备对应目标的原生绑定和托管程序集。[Windows 开发启动流程](../../README.md#windows-开发启动)
+在 SharpDemo 根目录执行。`$data` 指向本机正版安装下的 `gamedata`。CLI 只依赖托管核心。在 UE 里运行前，先准备对应目标的原生绑定和托管程序集。[构建和交付](../MANAGED_GAME_MODULES.md#构建和交付)
 
 ```powershell
 $data = 'E:\Program Files (x86)\Steam\steamapps\common\Chinese Paladin 4\gamedata'

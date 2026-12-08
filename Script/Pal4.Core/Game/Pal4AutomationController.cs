@@ -119,7 +119,11 @@ public sealed class Pal4AutomationController(Pal4GameSession game)
                 Require(game.TryRunMachineScript(Text(args,"target"),args.GetProperty("scriptIndex").GetInt32()),"Configured machine script unavailable");break;
             case "travel":
                 Require(Text(args,"reason").Length>0,"World-map shortcut requires a reason");
-                Require(game.TryTravelByWorldMap(Text(args,"destination")),"Authored world-map destination unavailable");break;
+                string destinationName = Text(args,"destination");
+                bool travelling = game.WorldMapOpen
+                    ? game.SelectWorldMapDestination(destinationName)
+                    : game.TryTravelByWorldMap(destinationName);
+                Require(travelling,"Authored world-map destination unavailable");break;
             case "fire":
                 Require(Text(args,"reason").Length>0,"Explicit trigger activation requires a reason");
                 Require(game.CanWalk&&game.FireTrigger(args.GetProperty("trigger").GetString()!),"Trigger refused");break;
@@ -147,11 +151,11 @@ public sealed class Pal4AutomationController(Pal4GameSession game)
             float distance=offset.Length();
             if(distance<.1f){_goals.Dequeue();continue;}
             if(++_frames>_budget){Finish("failed","Walk frame budget exceeded");return false;}
-            if(!game.TryWalkPlayer(offset*(Math.Min(_speed*delta,distance)/distance)))
+            if(!game.TryWalkPlayer(offset*(Math.Min(_speed*delta,distance)/distance),out string? eventFunction))
             {Finish("failed","Walk blocked");return false;}
-            if(game.Vm.IsRunning)
+            if(eventFunction!=null||game.Vm.IsRunning)
             {
-                string actual=game.Vm.CurrentFunctionName;
+                string actual=eventFunction??game.Vm.CurrentFunctionName;
                 bool expected=_expectedFunction.Length>0&&actual==_expectedFunction;
                 Finish(expected?"completed":"failed",expected?null:"Unexpected event: "+actual);
             }
@@ -167,11 +171,11 @@ public sealed class Pal4AutomationController(Pal4GameSession game)
     {
         scene=game.Scene,block=game.Block,dataBlock=game.DataBlock,progress=game.GetSharedGlobal(0),night=game.IsNight,
         canWalk=game.CanWalk,position=Position(game.PlayerPosition),angle=game.PlayerAngle,tick=game.Ticks,
-        function=game.Vm.CurrentFunctionName,running=game.Vm.IsRunning,parallelRunning=game.IsParallelScriptRunning,dialogs=game.DialogCount,
+        function=game.ActiveScriptFunction,running=game.Vm.IsRunning||game.IsEventScriptRunning,eventRunning=game.IsEventScriptRunning,parallelRunning=game.IsParallelScriptRunning,dialogs=game.DialogCount,
         dialog=game.IsDialogVisible?game.LastDialogText:null,movie=game.PendingMovie,poetry=game.IsPoetryVisible,
         prompt=game.Prompts.Current==null?null:new{id=game.Prompts.Current.Id,kind=game.Prompts.Current.Kind.ToString(),text=game.Prompts.Current.Text,choices=game.Prompts.Current.Choices},
         interaction=game.GetInteractionTarget()?.Name??game.GetNpcInteractionTarget()?.Name,faults=game.FaultCount,aborts=game.AbortCount,stubCalls=game.StubbedHostCalls,
-        worldLoading,operation=new{id=_operationId,status=_operationStatus,error=_error,frames=_frames},
+        worldLoading,worldMapOpen=game.WorldMapOpen,operation=new{id=_operationId,status=_operationStatus,error=_error,frames=_frames},
     };
     public static Vector3 ReadPosition(JsonElement value)
     {float[] v=value.EnumerateArray().Select(n=>n.GetSingle()).ToArray();Require(v.Length==3&&v.All(float.IsFinite),"Invalid position");return new(v[0],v[1],v[2]);}

@@ -15,11 +15,11 @@ def healthy(state):
 
 def matches(state, step, until="state"):
     healthy(state)
-    ready = {"state": True, "idle": state.get("canWalk") and not state.get("dialog") and not state.get("worldLoading"),
+    ready = {"state": True, "idle": state.get("canWalk") and not state.get("eventRunning") and not state.get("dialog") and not state.get("worldLoading"),
              "prompt": state.get("prompt") is not None, "dialog": state.get("dialog") is not None}.get(until)
     if ready is None:
         raise ValueError("Unknown wait condition: " + until)
-    return ready and all(state.get(k) == step[k] for k in ("scene", "block", "dataBlock", "progress", "canWalk", "night", "function", "parallelRunning") if k in step) and (
+    return ready and all(state.get(k) == step[k] for k in ("scene", "block", "dataBlock", "progress", "canWalk", "night", "function", "parallelRunning", "worldMapOpen") if k in step) and (
         "minProgress" not in step or state["progress"] >= step["minProgress"])
 
 
@@ -158,7 +158,7 @@ def validate_scenario(scenario):
         raise ValueError("Unknown scenario properties")
     if scenario["steps"][0]["action"] not in ("new", "checkpoint"):
         raise ValueError("Start with new or checkpoint")
-    state = {"scene", "block", "dataBlock", "progress", "canWalk", "night", "function", "parallelRunning", "minProgress"}
+    state = {"scene", "block", "dataBlock", "progress", "canWalk", "night", "function", "parallelRunning", "minProgress", "worldMapOpen"}
     fields = {"new": set(), "checkpoint": {"id", "point"}, "wait": state | {"until", "maxFrames"},
               "wait-object": {"target", "visible", "maxFrames"}, "machine-script": {"target", "scriptIndex", "reason"},
               "travel": {"destination", "reason"},

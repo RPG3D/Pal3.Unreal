@@ -66,7 +66,10 @@ if(!string.IsNullOrEmpty(data)&&File.Exists(Path.Combine(data,"script.cpk")))
         control.Execute("teleport",JsonSerializer.SerializeToElement(new{position=new[]{fixture.Item4.X,fixture.Item4.Y,fixture.Item4.Z},reason="test setup"}));
         control.Execute("walk-trigger",JsonSerializer.SerializeToElement(new{trigger=fixture.Item5}));
         for(int i=0;i<500&&control.IsMoving;i++){control.TickMovement(1f/60);if(control.IsMoving)walk.Tick(1f/60);}
-        Check(walk.Vm.CurrentFunctionName==fixture.Item6,"Authored event entered on foot: "+fixture.Item5);
+        var eventState=JsonSerializer.SerializeToElement(control.Snapshot());
+        Check(eventState.GetProperty("operation").GetProperty("status").GetString()=="completed" &&
+            eventState.GetProperty("eventRunning").GetBoolean() && eventState.GetProperty("function").GetString()==fixture.Item6,
+            $"Authored event {fixture.Item6} accepted on the event lane: {fixture.Item5}");
     }
 
     var interrupted=new Pal4GameSession(library){SceneData=scenes};
@@ -78,6 +81,21 @@ if(!string.IsNullOrEmpty(data)&&File.Exists(Path.Combine(data,"script.cpk")))
     var operation=JsonSerializer.SerializeToElement(movement.Snapshot()).GetProperty("operation");
     Check(operation.GetProperty("status").GetString()=="failed"&&operation.GetProperty("error").GetString()!.Contains("Unexpected event")&&interrupted.PlayerPosition.Z>-1500,
         "An undeclared event cannot make unfinished walking pass");
+
+    var mapGame = new Pal4GameSession(library) { SceneData = scenes };
+    Check(mapGame.StartAtStoryPoint(new("map", "world map event", "M03", "1", 120100)), "World map fixture starts");
+    mapGame.RunUntilIdle(20000);
+    Check(mapGame.FireTrigger("ev_M03_1_7"), "Authored exit opens its travel decision");
+    for (int i = 0; i < 600 && mapGame.Prompts.Current == null; i++) mapGame.Tick(1f / 60);
+    Check(mapGame.Prompts.Current is { } mapPrompt && mapGame.Prompts.Choose(mapPrompt.Id, 1),
+        "The original decision selects sword flight");
+    for (int i = 0; i < 600 && !mapGame.WorldMapOpen; i++) mapGame.Tick(1f / 60);
+    Check(mapGame.WorldMapOpen && mapGame.IsEventScriptRunning, "World map waits on the event lane");
+    new Pal4AutomationController(mapGame).Execute("travel",
+        JsonSerializer.SerializeToElement(new { destination = "Q06", reason = "test map destination" }));
+    for (int i = 0; i < 20000 && (mapGame.Scene != "Q06" || !mapGame.CanWalk); i++) mapGame.Tick(1f / 60);
+    Check(mapGame.Scene == "Q06" && mapGame.CanWalk && mapGame.FaultCount == 0 && mapGame.AbortCount == 0,
+        "Selecting an unlocked destination resumes the event before travelling");
 
     var posed=new Pal4GameSession(library){SceneData=scenes};
     posed.StartAtStoryPoint(Pal4StoryPoints.Find("flow-house-before-weapons")!);posed.RunUntilIdle(20000);

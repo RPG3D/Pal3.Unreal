@@ -166,4 +166,4 @@ PAL3 运行时从 WAV 或 MPEG 解码得到 PCM，C# 的 `AudioSource` wrapper �
 
 ## 9. 回归记录
 
-Win64 独立游戏中，景天 `z19` 和雪见 `c02` 分别取得至少三种 UE 网格姿势。雪见脚本移动取得水平位移，后续回归也通过了原生朝向与位移对齐检查。指纹取自 ProceduralMesh 本地顶点。当前复现命令见[开场回归](DIAGNOSTICS.md#回归开场-mv3-顶点动画)，构建命令见[项目入口](../README.md#windows-开发启动)。
+Win64 独立游戏中，景天 `z19` 和雪见 `c02` 分别取得至少三种 UE 网格姿势。雪见脚本移动取得水平位移，后续回归也通过了原生朝向与位移对齐检查。指纹取自 ProceduralMesh 本地顶点。当前复现命令见[开场回归](DIAGNOSTICS.md#回归开场-mv3-顶点动画)，构建命令见[构建和交付](MANAGED_GAME_MODULES.md#构建和交付)。
