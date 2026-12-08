@@ -79,6 +79,40 @@ Check(reloadedPaths.Get("pal4") == "/games/PAL4" && reloadedPaths.Get("pal3") ==
     "game data directories round-trip through the Saved ini");
 Check(!reloadedPaths.Set("pal4", "/games/PAL4"), "unchanged game data directory is not rewritten");
 
+string steamRoot = Path.Combine(fixture, "Steam");
+string alternateLibrary = Path.Combine(fixture, "Steam Library");
+string legacyLibrary = Path.Combine(fixture, "Legacy Steam Library");
+string steamApps = Path.Combine(steamRoot, "steamapps");
+string alternateApps = Path.Combine(alternateLibrary, "steamapps");
+Directory.CreateDirectory(steamApps);
+Directory.CreateDirectory(alternateApps);
+string EscapeVdf(string path) => path.Replace("\\", "\\\\").Replace("\"", "\\\"");
+File.WriteAllText(Path.Combine(steamApps, "libraryfolders.vdf"), $$"""
+    "libraryfolders" {
+        "0" { "path" "{{EscapeVdf(steamRoot)}}" }
+        "1" { "path" "{{EscapeVdf(alternateLibrary)}}" "apps" { "681820" "100" } }
+        // Old clients stored numeric keys as paths.
+        "2" "{{EscapeVdf(legacyLibrary)}}"
+    }
+    """);
+File.WriteAllText(Path.Combine(alternateApps, "appmanifest_681820.acf"),
+    "\"AppState\" { \"appid\" \"681820\" \"installdir\" \"Renamed PAL4\" }");
+string pal4Install = Path.Combine(alternateApps, "common", "Renamed PAL4");
+string pal3Install = Path.Combine(legacyLibrary, "steamapps", "common", "PAL3");
+Directory.CreateDirectory(Path.Combine(pal4Install, "gamedata"));
+Directory.CreateDirectory(Path.Combine(pal3Install, "basedata"));
+File.WriteAllText(Path.Combine(pal4Install, "gamedata", "script.cpk"), "fixture");
+File.WriteAllText(Path.Combine(pal3Install, "basedata", "basedata.cpk"), "fixture");
+Check(SteamGameInstallations.Find("pal4", [steamRoot], rootPath => File.Exists(Path.Combine(rootPath, "gamedata", "script.cpk"))) == pal4Install,
+    "Steam resolves a custom install folder in a separate modern library");
+Check(SteamGameInstallations.Find("pal3", [steamRoot], rootPath => File.Exists(Path.Combine(rootPath, "basedata", "basedata.cpk"))) == pal3Install,
+    "Steam resolves the default folder in a legacy library");
+File.WriteAllText(Path.Combine(alternateApps, "appmanifest_1536080.acf"),
+    "\"AppState\" { \"installdir\" \"../Renamed PAL4\" }");
+Check(SteamGameInstallations.Find("pal3a", [steamRoot],
+    rootPath => Path.GetFileName(rootPath) == "Renamed PAL4") == null,
+    "An invalid install folder cannot escape the Steam common directory");
+
 void WriteManifest(string directory, bool collectible, IEnumerable<string> names) =>
     File.WriteAllText(Path.Combine(directory, "UserCode.LoadOrder.json"),
         JsonSerializer.Serialize(new { Collectible = collectible, Priority = 0, LoadOrder = names }));

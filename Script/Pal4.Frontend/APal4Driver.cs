@@ -2683,24 +2683,12 @@ public partial class APal4Driver : AActor
     private const string DataPathEnvironmentVariable = "PAL4_DATA_PATH";
     private const int StoryRowsPerPage = 8;
 
-    /// <summary>The install root; <c>gamedata</c> is appended when resolving.</summary>
-    private static string DefaultGameRoot
+    private static string? MobileGameRoot(string platform) => platform switch
     {
-        get
-        {
-            string platform = UGameplayStatics.PlatformName;
-            if (platform == "Android") return "/sdcard/Download/PAL4";
-            if (platform == "IOS")
-            {
-                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "PAL4");
-            }
-
-            return platform == "Mac"
-                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                    "Library", "Application Support", "Steam", "steamapps", "common", "Chinese Paladin 4")
-                : @"E:\Program Files (x86)\Steam\steamapps\common\Chinese Paladin 4";
-        }
-    }
+        "Android" => "/sdcard/Download/PAL4",
+        "IOS" => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "PAL4"),
+        _ => null,
+    };
 
     private static string ToDataRoot(string gameRoot)
     {
@@ -2721,8 +2709,7 @@ public partial class APal4Driver : AActor
         File.Exists(Path.Combine(dataRoot, "scenedata.cpk"));
 
     /// <summary>
-    /// Environment variable, then the Saved/GameHost/GamePaths.ini entry, then
-    /// the platform default; only a folder that actually holds the CPKs counts.
+    /// A valid environment override or saved directory takes precedence over discovery.
     /// </summary>
     private static string? ResolveDataRoot()
     {
@@ -2739,7 +2726,8 @@ public partial class APal4Driver : AActor
             if (HasGameData(candidate)) return candidate;
         }
 
-        if (UGameplayStatics.PlatformName == "IOS")
+        string platform = UGameplayStatics.PlatformName;
+        if (platform == "IOS")
         {
             string granted = UProjectStorageLibrary.ResolveAuthorizedFolder(StorageKey);
             if (!string.IsNullOrEmpty(granted))
@@ -2749,8 +2737,14 @@ public partial class APal4Driver : AActor
             }
         }
 
-        string fallback = ToDataRoot(DefaultGameRoot);
-        return HasGameData(fallback) ? fallback : null;
+        if (platform is "Windows" or "Mac")
+        {
+            string? install = SteamGameInstallations.Find(GameId, root => HasGameData(ToDataRoot(root)));
+            return install == null ? null : ToDataRoot(install);
+        }
+
+        string? fallback = MobileGameRoot(platform);
+        return fallback != null && HasGameData(ToDataRoot(fallback)) ? ToDataRoot(fallback) : null;
     }
 
     /// <summary>PAL3-style desktop fallback when no configured folder holds the data.</summary>
@@ -2760,7 +2754,7 @@ public partial class APal4Driver : AActor
 
         string initial = GameHostServices.DataPaths?.Get(GameId)
             ?? Environment.GetEnvironmentVariable(DataPathEnvironmentVariable)
-            ?? DefaultGameRoot;
+            ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         initial = Path.TrimEndingDirectorySeparator(initial);
         if (!Directory.Exists(initial)) initial = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 

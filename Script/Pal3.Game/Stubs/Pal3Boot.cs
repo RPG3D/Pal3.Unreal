@@ -231,18 +231,12 @@ namespace Pal3.Game
             }
         }
 
-        /// <summary>
-        /// Default PAL3 game data location (Steam install). Overridable via the
-        /// PAL3_DATA_PATH / PAL3A_DATA_PATH environment variable.
-        /// </summary>
         // Data folder name follows the compiled variant: PAL3 (仙剑三) vs PAL3A (仙三外传).
 #if PAL3A
         private const string GameDataFolderName = "PAL3A";
 #else
         private const string GameDataFolderName = "PAL3";
 #endif
-        private static string DefaultDataPath =>
-            $@"E:\Program Files (x86)\Steam\steamapps\common\{GameDataFolderName}\";
         private static string AndroidDataPath => $"/sdcard/Download/{GameDataFolderName}";
 
         // Keep the existing PAL3 iOS bookmark, with a separate grant for PAL3A.
@@ -260,7 +254,7 @@ namespace Pal3.Game
         public static string? BootError { get; private set; }
         public static bool StoragePermissionRequired { get; private set; }
         public static bool CanSelectPal3Folder { get; private set; }
-        /// <summary>True when the desktop editor can browse for the data folder.</summary>
+        /// <summary>True when the desktop host can browse for the data folder.</summary>
         public static bool CanBrowseForDataFolder { get; private set; }
 
         private static string DesktopDataPathFile => System.IO.Path.Combine(
@@ -343,23 +337,36 @@ namespace Pal3.Game
             UnrealSharp.Log.UnrealLogger.Log("Pal3", $"[camera] Pal3Camera actor created at {CameraActor.ActorLocation}");
         }
 
-        private static string GetMacDataPath()
+        private static string? ResolveDesktopDataPath(string configuredPath)
         {
-            string localPath = System.IO.Path.Combine(Application.persistentDataPath, GameDataFolderName);
-            if (System.IO.File.Exists(System.IO.Path.Combine(localPath, FileConstants.BaseDataCpkFileRelativePath)))
+            string gameId = GameDataFolderName.ToLowerInvariant();
+            string?[] configured = [configuredPath, GameHostServices.DataPaths?.Get(gameId), ReadPersistedDesktopDataPath()];
+            foreach (string? candidate in configured)
             {
-                return localPath;
+                if (!string.IsNullOrWhiteSpace(candidate) && HasRequiredGameData(candidate.Trim())) return candidate.Trim();
             }
 
-            return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                "Library", "Application Support", "Steam", "steamapps", "common", GameDataFolderName);
+            string localData = System.IO.Path.Combine(Application.persistentDataPath, GameDataFolderName);
+            // Preserve the existing macOS Saved directory override, including symbolic links.
+            if (OperatingSystem.IsMacOS() && HasRequiredGameData(localData)) return localData;
+
+            string? steam = SteamGameInstallations.Find(gameId, HasRequiredGameData);
+            if (steam != null) return steam;
+
+            // Keep the usual loose-data locations available when Steam is absent.
+            string?[] looseData = [
+                localData,
+                System.IO.Path.Combine(Application.streamingAssetsPath, GameDataFolderName),
+                System.IO.Path.GetDirectoryName(Application.dataPath),
+            ];
+            return looseData.FirstOrDefault(candidate => candidate != null && HasRequiredGameData(candidate));
         }
 
         public static void RunFullBoot()
         {
             if (_fullBootStarted) return;
 
-            // Precedence: folder picked this session > env var > persisted pick > platform default.
+            // Precedence: folder picked this session > environment > saved pick > Steam or platform default.
             string dataPath = _sessionDataPath ??
                 Environment.GetEnvironmentVariable(GameDataFolderName + "_DATA_PATH") ?? string.Empty;
             string platform = UnrealSharp.Engine.UGameplayStatics.PlatformName;
@@ -369,32 +376,18 @@ namespace Pal3.Game
             CanBrowseForDataFolder = isDesktop &&
                 UnrealSharp.SharpDemo.UProjectStorageLibrary.SupportsDesktopFolderSelection();
 
-            if (string.IsNullOrWhiteSpace(dataPath) && isDesktop)
+            if (isDesktop)
             {
-                string? saved = GameHostServices.DataPaths?.Get(GameDataFolderName.ToLowerInvariant());
-                if (!string.IsNullOrWhiteSpace(saved)) dataPath = saved;
+                dataPath = ResolveDesktopDataPath(dataPath) ?? string.Empty;
             }
-
-            if (string.IsNullOrWhiteSpace(dataPath) && isDesktop)
-            {
-                string? persisted = ReadPersistedDesktopDataPath();
-                if (!string.IsNullOrWhiteSpace(persisted)) dataPath = persisted;
-            }
-
-            if (string.IsNullOrWhiteSpace(dataPath))
+            else if (string.IsNullOrWhiteSpace(dataPath))
             {
                 dataPath = platform switch
                 {
                     "Android" => AndroidDataPath,
                     "IOS" => GetIosDataPath(),
-                    "Mac" => GetMacDataPath(),
-                    _ => DefaultDataPath,
+                    _ => string.Empty,
                 };
-            }
-
-            if (isDesktop && !string.IsNullOrWhiteSpace(dataPath) && System.IO.Directory.Exists(dataPath))
-            {
-                GameHostServices.DataPaths?.Set(GameDataFolderName.ToLowerInvariant(), dataPath);
             }
 
             StoragePermissionRequired = isAndroid && dataPath == AndroidDataPath &&
@@ -420,9 +413,9 @@ namespace Pal3.Game
                 return;
             }
 
-            if (CanBrowseForDataFolder && !HasRequiredGameData(dataPath))
+            if (isDesktop && string.IsNullOrEmpty(dataPath))
             {
-                BootError = $"请选择包含原版 {GameDataFolderName} 数据（{RequiredDataFile}）的文件夹，或将其放到 {dataPath} 后重试。";
+                BootError = $"未找到原版 {GameDataFolderName} 数据。请选择包含 {RequiredDataFile} 的游戏目录。";
                 return;
             }
 

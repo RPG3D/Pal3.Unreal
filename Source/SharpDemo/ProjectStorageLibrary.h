@@ -48,7 +48,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "SharpDemo|Storage")
 	static EPal3FolderSelectionResult ConsumePal3FolderSelectionResult();
 
-	/** True when a native directory picker is available (desktop editor builds). */
+	/** True when the desktop host can show a native directory picker. */
 	UFUNCTION(BlueprintPure, Category = "SharpDemo|Storage")
 	static bool SupportsDesktopFolderSelection();
 

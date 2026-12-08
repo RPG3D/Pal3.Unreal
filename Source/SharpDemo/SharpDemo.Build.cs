@@ -36,6 +36,15 @@ public class SharpDemo : ModuleRules
 		// outputs without copying Game DLLs over the editor's development output.
 		if (!Target.bBuildEditor && (Target.Platform == UnrealTargetPlatform.Win64 || Target.Platform == UnrealTargetPlatform.Mac))
 		{
+			if (Target.Platform == UnrealTargetPlatform.Win64)
+			{
+				PublicSystemLibraries.AddRange(new[] { "ole32.lib", "shell32.lib" });
+			}
+			else
+			{
+				PublicFrameworks.Add("AppKit");
+			}
+
 			string ProjectDir = Target.ProjectFile!.Directory.FullName;
 			string Managed = Path.Combine(ProjectDir, "Content", "Managed", Target.Platform.ToString(), "Binaries", "Managed", "net10.0");
 			ExternalDependencies.Add(Path.Combine(ProjectDir, "Intermediate", "UnrealSharp", "Publish", Target.Platform + ".stamp"));
