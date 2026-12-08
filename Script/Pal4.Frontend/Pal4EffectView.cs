@@ -24,7 +24,8 @@ internal sealed class Pal4EffectView : IDisposable
     private const float AmbientRange = 2600f;
     private const float AmbientRangeSquared = AmbientRange * AmbientRange;
     private const int MaxAmbientInstances = 64;
-    private const int MaxParticlesPerEmitter = 40;
+    private const int MaxProceduralParticlesPerEmitter = 40;
+    private const int MaxProceduralWeatherParticlesPerEmitter = 400;
     private static readonly int[] QuadTriangles = [0, 1, 2, 0, 2, 3];
     private static readonly FVector2D[] QuadUv = [new(0, 0), new(1, 0), new(1, 1), new(0, 1)];
 
@@ -735,7 +736,7 @@ internal sealed class Pal4EffectView : IDisposable
                 int steps = (int)MathF.Ceiling(renderable.Definition.PreRenderTime / 0.05f);
                 for (int step = 0; step < steps; step++)
                 {
-                    AdvanceParticles(instance, renderable, 0.05f);
+                    AdvanceParticles(renderable, 0.05f);
                 }
             }
         }
@@ -817,11 +818,12 @@ internal sealed class Pal4EffectView : IDisposable
             };
             if (effectObject.Kind == Pal4EffectObjectKind.Particle)
             {
-                spriteRenderable.ParticleCapacity = Math.Min(effectObject.MaxParticles,
-                    instance.Weather ? 400 : MaxParticlesPerEmitter);
-                spriteRenderable.Particles = new List<Particle>(spriteRenderable.ParticleCapacity);
-                spriteRenderable.SpriteInstances = new List<FPal4EffectSpriteInstance>(
-                    spriteRenderable.ParticleCapacity);
+                // The vertex factory expands these quads on the GPU. Honor the
+                // EFT density, including additive effects that rely on overlap.
+                int particleCapacity = effectObject.MaxParticles;
+                spriteRenderable.ParticleCapacity = particleCapacity;
+                spriteRenderable.Particles = new List<Particle>(particleCapacity);
+                spriteRenderable.SpriteInstances = new List<FPal4EffectSpriteInstance>(particleCapacity);
             }
             else
             {
@@ -859,9 +861,11 @@ internal sealed class Pal4EffectView : IDisposable
         };
         if (effectObject.Kind == Pal4EffectObjectKind.Particle)
         {
-            renderable.ParticleCapacity = Math.Min(effectObject.MaxParticles,
-                instance.Weather ? 400 : MaxParticlesPerEmitter);
-            renderable.Particles = new List<Particle>(renderable.ParticleCapacity);
+            // This path still rebuilds and uploads complete quads on the CPU.
+            int particleCapacity = Math.Min(effectObject.MaxParticles,
+                instance.Weather ? MaxProceduralWeatherParticlesPerEmitter : MaxProceduralParticlesPerEmitter);
+            renderable.ParticleCapacity = particleCapacity;
+            renderable.Particles = new List<Particle>(particleCapacity);
         }
 
         instance.Renderables.Add(renderable);
@@ -1006,7 +1010,7 @@ internal sealed class Pal4EffectView : IDisposable
             {
                 if (renderable.Particles != null)
                 {
-                    if (deltaTime > 0f) AdvanceParticles(instance, renderable, deltaTime);
+                    if (deltaTime > 0f) AdvanceParticles(renderable, deltaTime);
                     if (rebuild && (renderable.Visible || wasVisible))
                     {
                         BuildParticleSpriteInstances(instance, renderable);
@@ -1032,7 +1036,7 @@ internal sealed class Pal4EffectView : IDisposable
             }
             else if (renderable.Particles != null)
             {
-                if (deltaTime > 0f) AdvanceParticles(instance, renderable, deltaTime);
+                if (deltaTime > 0f) AdvanceParticles(renderable, deltaTime);
                 if (rebuild && (renderable.Pose.Visible || renderable.Vertices == null))
                 {
                     BuildParticleMesh(instance, renderable, right, up);
@@ -1124,10 +1128,10 @@ internal sealed class Pal4EffectView : IDisposable
         }
     }
 
-    private void AdvanceParticles(Instance instance, Renderable renderable, float deltaTime)
+    private void AdvanceParticles(Renderable renderable, float deltaTime)
     {
         Pal4EffectObject definition = renderable.Definition;
-        int capacity = Math.Min(definition.MaxParticles, instance.Weather ? 400 : MaxParticlesPerEmitter);
+        int capacity = renderable.ParticleCapacity;
         // DecressTask lowers the allowed live-particle ceiling over time; the
         // existing particles are not removed, only new emission stops.
         int limit = renderable.Pose.EmissionLimit >= 1f
@@ -1152,6 +1156,7 @@ internal sealed class Pal4EffectView : IDisposable
 
         List<Particle> particles = renderable.Particles!;
         Vector3 acceleration = definition.Force;
+        bool keepAltitude = definition.KeepParticleAltitude;
         for (int i = particles.Count - 1; i >= 0; i--)
         {
             Particle particle = particles[i];
@@ -1166,6 +1171,7 @@ internal sealed class Pal4EffectView : IDisposable
             Vector3 gravity = attraction.LengthSquared() > 1e-6f
                 ? Vector3.Normalize(attraction) * definition.Gravity : Vector3.Zero;
             particle.Velocity += (acceleration + gravity) * deltaTime;
+            if (keepAltitude) particle.Velocity.Y = 0f;
             particle.Position += particle.Velocity * deltaTime;
         }
     }
@@ -1176,7 +1182,7 @@ internal sealed class Pal4EffectView : IDisposable
         float radius = MathF.Max(0f, definition.EmitRadius) *
                        MathF.Sqrt((float)_random.NextDouble());
         Vector3 position = origin + new Vector3(
-            MathF.Cos(angle) * radius, 0f, MathF.Sin(angle) * radius);
+            MathF.Cos(angle) * radius, definition.FlatCylinderEmitter ? 1f : 0f, MathF.Sin(angle) * radius);
         if (definition.BoxEmitter)
             position = origin + new Vector3(Range(-.5f, .5f) * definition.EmitBox.X,
                 Range(-.5f, .5f) * definition.EmitBox.Y, Range(-.5f, .5f) * definition.EmitBox.Z);

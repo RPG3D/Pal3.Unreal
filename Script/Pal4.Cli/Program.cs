@@ -2192,7 +2192,7 @@ namespace Pal4.Cli
                 $"tris={world.Sectors.Sum(sector => sector.Triangles.Length)} " +
                 $"mats={world.Materials.Count} lightmaps={world.Materials.Count(material => material.LightmapName.Length > 0)}");
             Console.WriteLine($"uv={string.Join(',', world.Sectors.Select(sector => sector.TexCoords.Length).Distinct())} " +
-                $"tint={lightmap.Tint} intensity={lightmap.Intensity}");
+                $"tint={lightmap.Tint} brightness={lightmap.Brightness}");
             if (Array.IndexOf(args, "--mats") >= 0)
             {
                 IReadOnlyList<BspDrawSection> sections = assets.BuildSections();

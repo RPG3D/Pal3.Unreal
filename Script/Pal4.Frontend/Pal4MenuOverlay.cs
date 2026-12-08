@@ -59,7 +59,7 @@ internal sealed class Pal4MenuOverlay : IDisposable
                 if (texture != null)
                 {
                     UMaterialInterface? material = Pal4SurfaceMaterial.Create(
-                        masked: false, diffuse: texture, lightmap: null, lighting: default, translucent: true);
+                        masked: false, diffuse: texture, translucent: true, twoSidedTranslucency: true);
                     if (material != null) mesh.SetMaterial(index, material);
                 }
 

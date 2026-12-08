@@ -50,6 +50,14 @@ internal static class Pal4PartyAndPropChecks
             "Original purple fog retains its 400-particle horizontal box and standard alpha blending");
         check(Math.Abs(fog.ParticleColor(.5f).W * 255 - 20) < .0001f && fog.ParticleColor(1).W == 0,
             "Weather auto-alpha multiplies the colour track, matching native peak alpha 20");
+        var iceMist = Pal4EffectDefinition.Parse("Y_006",
+            effects.ReadAllBytes(effects.FindByPath("script/Y_006.eft")!))!.Objects.Single();
+        check(iceMist.MaxParticles == 150 && iceMist.KeepParticleAltitude && iceMist.EmitRadius == 250f && !iceMist.AlphaBlend,
+            "Original ice mist retains its 150 additive particles and flat cylinder radius");
+        var rain = Pal4EffectDefinition.Parse("w_rain_L",
+            effects.ReadAllBytes(effects.FindByPath("script/w_rain_L.eft")!))!.Objects.Single(o => o.FlatCylinderEmitter);
+        check(!rain.KeepParticleAltitude && rain.InitDirection.Y < 0f,
+            "A flat cylinder with a downward launch still lets rain fall");
         check(Pal4SceneAtmosphere.WeatherEffect("m04", true) == "w_fog_L3" &&
             Pal4SceneAtmosphere.WeatherEffect("M04", false) == null && Pal4SceneAtmosphere.WeatherEffect("M03", true) == null,
             "Liu's recovered night weather policy cannot spill into day or other scenes");

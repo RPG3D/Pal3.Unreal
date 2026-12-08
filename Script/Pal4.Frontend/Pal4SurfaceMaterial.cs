@@ -10,7 +10,7 @@ internal static class Pal4SurfaceMaterial
     private static readonly FName Diffuse = new("Diffuse");
     private static readonly FName Lightmap = new("Lightmap");
     private static readonly FName LightmapEnabled = new("LightmapEnabled");
-    private static readonly FName LightmapIntensity = new("LightmapIntensity");
+    private static readonly FName LightmapBrightness = new("LightmapBrightness");
     private static readonly FName LightmapTint = new("LightmapTint");
 
     /// <summary>Swaps the diffuse texture of a dynamic instance (PAL3-style water flipbook).</summary>
@@ -18,7 +18,8 @@ internal static class Pal4SurfaceMaterial
         material.SetTextureParameterValue(Diffuse, texture);
 
     public static UMaterialInstanceDynamic Create(bool masked, UTexture2D? diffuse, UTexture2D? lightmap = null,
-        BspLightmapSettings lighting = default, bool translucent = false, bool sky = false)
+        BspLightmapSettings lighting = default, bool translucent = false, bool sky = false,
+        bool twoSidedTranslucency = false)
     {
         string name;
         if (sky)
@@ -29,7 +30,7 @@ internal static class Pal4SurfaceMaterial
         }
         else
         {
-            name = translucent ? "M_Pal4Surface_Trans"
+            name = translucent ? (twoSidedTranslucency ? "M_Pal4Surface_Trans" : "M_Pal4Surface_TransCulled")
                 : masked ? "M_Pal4Surface_Masked" : "M_Pal4Surface";
         }
         UMaterialInterface? parent = UObject.StaticLoadObject<UMaterialInterface>(
@@ -40,7 +41,7 @@ internal static class Pal4SurfaceMaterial
             // fall back to cutout so an un-refreshed content folder still
             // shows the water/cloud layers.
             UnrealSharp.Log.UnrealLogger.LogWarning(
-                "Pal4", "[pal4] M_Pal4Surface_Trans is missing; using the masked material");
+                "Pal4", $"[pal4] {name} is missing; using the masked material");
             name = "M_Pal4Surface_Masked";
             parent = UObject.StaticLoadObject<UMaterialInterface>($"/Game/PAL4/Materials/{name}.{name}");
         }
@@ -57,7 +58,7 @@ internal static class Pal4SurfaceMaterial
         {
             material.SetTextureParameterValue(Lightmap, lightmap);
             material.SetScalarParameterValue(LightmapEnabled, 1);
-            material.SetScalarParameterValue(LightmapIntensity, Math.Max(0, lighting.Intensity));
+            material.SetScalarParameterValue(LightmapBrightness, lighting.Brightness);
             var tint = lighting.Tint;
             material.SetVectorParameterValue(LightmapTint, new FLinearColor(tint.X, tint.Y, tint.Z, 1));
         }

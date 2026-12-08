@@ -62,7 +62,7 @@ namespace Pal4.Core.Game
 
             Pal4CpkEntry? config = archive.FindByPath(Path[..^4] + "_ltMap.cfg");
             Lighting = config == null
-                ? BspLightmapSettings.Identity
+                ? BspLightmapSettings.Default
                 : BspLightmapSettings.Read(archive.ReadAllBytes(config));
         }
 

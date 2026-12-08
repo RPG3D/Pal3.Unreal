@@ -10,13 +10,14 @@ float3 diffuseCode = lerp(Diffuse * 12.92, 1.055 * pow(max(Diffuse, 0), 1.0 / 2.
                           step(0.0031308, Diffuse));
 float3 lightmapCode = lerp(Lightmap * 12.92, 1.055 * pow(max(Lightmap, 0), 1.0 / 2.4) - 0.055,
                            step(0.0031308, Lightmap));
-float3 baked = 0.3 + lightmapCode * (1.5 * Intensity);
+// The original BSP pixel shader adds Brightness times the diffuse-lightmap product.
+float3 baked = lightmapCode * (1.0 + Brightness);
 float3 displayColor = saturate(diffuseCode * lerp(1.0, baked * Tint, LightmapEnabled));
 return lerp(displayColor / 12.92, pow((displayColor + 0.055) / 1.055, 2.4), step(0.04045, displayColor));
 """
 
 
-def build(name, masked=False, translucent=False):
+def build(name, masked=False, translucent=False, two_sided_translucency=False):
     mel = unreal.MaterialEditingLibrary
     path = f"{DIRECTORY}/{name}"
     material = unreal.load_asset(path) if unreal.EditorAssetLibrary.does_asset_exist(path) else None
@@ -33,7 +34,7 @@ def build(name, masked=False, translucent=False):
              else unreal.BlendMode.BLEND_MASKED if masked
              else unreal.BlendMode.BLEND_OPAQUE)
     material.set_editor_property("blend_mode", blend)
-    material.set_editor_property("two_sided", masked or translucent)
+    material.set_editor_property("two_sided", masked or two_sided_translucency)
     material.set_editor_property("opacity_mask_clip_value", 0.5)
 
     def node(kind, x, y, **properties):
@@ -53,13 +54,13 @@ def build(name, masked=False, translucent=False):
     mel.connect_material_expressions(uv1, "", lightmap, "UVs")
     use_lightmap = node(unreal.MaterialExpressionScalarParameter, -600, 250,
                        parameter_name="LightmapEnabled", default_value=0.0)
-    intensity = node(unreal.MaterialExpressionScalarParameter, -600, 350,
-                     parameter_name="LightmapIntensity", default_value=1.0)
+    brightness = node(unreal.MaterialExpressionScalarParameter, -600, 350,
+                      parameter_name="LightmapBrightness", default_value=0.3)
     tint = node(unreal.MaterialExpressionVectorParameter, -600, 450,
                 parameter_name="LightmapTint", default_value=unreal.LinearColor(1.0, 1.0, 1.0, 1.0))
 
     sources = [("Diffuse", diffuse, "RGB"), ("Lightmap", lightmap, "RGB"),
-               ("LightmapEnabled", use_lightmap, ""), ("Intensity", intensity, ""), ("Tint", tint, "RGB")]
+               ("LightmapEnabled", use_lightmap, ""), ("Brightness", brightness, ""), ("Tint", tint, "RGB")]
     inputs = []
     for label, _, _ in sources:
         entry = unreal.CustomInput()
@@ -75,16 +76,26 @@ def build(name, masked=False, translucent=False):
     if masked:
         mel.connect_material_property(diffuse, "A", unreal.MaterialProperty.MP_OPACITY_MASK)
     elif translucent:
-        mel.connect_material_property(diffuse, "A", unreal.MaterialProperty.MP_OPACITY)
+        if two_sided_translucency:
+            mel.connect_material_property(diffuse, "A", unreal.MaterialProperty.MP_OPACITY)
+        else:
+            material.set_editor_property("translucency_pass", unreal.MaterialTranslucencyPass.MTP_BEFORE_DOF)
+            # PAL4 blended these surfaces in display space. Approximate the
+            # opacity of light surfaces over a darker background in UE's linear pass.
+            opacity = node(unreal.MaterialExpressionMultiply, -180, 220)
+            mel.connect_material_expressions(diffuse, "A", opacity, "A")
+            mel.connect_material_expressions(diffuse, "A", opacity, "B")
+            mel.connect_material_property(opacity, "", unreal.MaterialProperty.MP_OPACITY)
 
     if not unreal.EditorAssetLibrary.save_loaded_asset(material):
         raise RuntimeError(f"Cannot save material {path}")
 
 
-for name, masked, translucent in [("M_Pal4Surface", False, False),
-                                  ("M_Pal4Surface_Masked", True, False),
-                                  ("M_Pal4Surface_Trans", False, True)]:
-    build(name, masked, translucent)
+build("M_Pal4Surface")
+build("M_Pal4Surface_Masked", masked=True)
+build("M_Pal4Surface_Trans", translucent=True, two_sided_translucency=True)
+# RenderWare culls backfaces, including on shells with duplicated opposite-facing triangles.
+build("M_Pal4Surface_TransCulled", translucent=True)
 
 
 def build_water():

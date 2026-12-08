@@ -196,6 +196,7 @@ DdsImage dxt1Transparent = DdsReader.Read(Dds(4, 4, 0x4, "DXT1", 0, 0, 0, 0, 0, 
     0x1F, 0x00, 0x00, 0xF8, 0xFF, 0xFF, 0xFF, 0xFF));
 Check(dxt1Transparent.Pixels[3] == 0 && dxt1Transparent.UsesAlphaCutout,
     "DXT1 three-color index 3 is transparent");
+Check(!dxt1Transparent.UsesAlphaBlend, "Binary alpha stays on the cutout path");
 
 // DXT3: first two pixels opaque, the rest fully transparent; green palette.
 DdsImage dxt3 = DdsReader.Read(Dds(4, 4, 0x4, "DXT3", 0, 0, 0, 0, 0, 0,
@@ -211,6 +212,24 @@ DdsImage dxt5 = DdsReader.Read(Dds(4, 4, 0x4, "DXT5", 0, 0, 0, 0, 0, 0,
     0x00, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00));
 Check(dxt5.Pixels[0] == 255 && dxt5.Pixels[1] == 0 && dxt5.Pixels[3] == 255,
     "DXT5 block decodes");
+Check(!dxt5.UsesAlphaBlend, "Opaque DXT5 stays opaque");
+
+DdsImage gradedIce = DdsReader.Read(Dds(4, 4, 0x4, "DXT5", 0, 0, 0, 0, 0, 0,
+    0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00));
+Check(gradedIce.Pixels[3] == 192 && !gradedIce.UsesAlphaCutout && gradedIce.UsesAlphaBlend,
+    "Partial ice opacity above the cutout threshold is blended");
+
+// BC3 uses alpha endpoint 0 for graded coverage and endpoint 1 for a clear texel.
+DdsImage cutoutAtlas = DdsReader.Read(Dds(4, 4, 0x4, "DXT5", 0, 0, 0, 0, 0, 0,
+    0xC0, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00));
+Check(cutoutAtlas.UsesAlphaCutout && !cutoutAtlas.UsesAlphaBlend,
+    "A graded atlas with a clear silhouette stays on the cutout path");
+
+byte[] lightmapConfig = Convert.FromHexString("0000803F0000803F0000803F00000000");
+Check(BspLightmapSettings.Read(lightmapConfig) == new BspLightmapSettings(Vector3.One, 0),
+    "An explicit zero lightmap brightness leaves the authored lightmap unscaled");
 
 // Uncompressed 24-bit RGB, 8-byte pitch for a 2x1 image.
 DdsImage rgb = DdsReader.Read(Dds(2, 1, 0x40, "", 24, 0xFF0000, 0xFF00, 0xFF, 0, 8,

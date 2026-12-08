@@ -4,7 +4,7 @@ using UnrealSharp.SharpDemo;
 
 namespace ManagedSharpDemo;
 
-internal readonly record struct Pal4DiffuseTexture(UTexture2D Texture, bool Cutout)
+internal readonly record struct Pal4DiffuseTexture(UTexture2D Texture, bool Cutout, bool Translucent = false)
 {
     private static readonly Lazy<byte[]> LakeColorMap = new(BuildLakeColorMap);
 
@@ -19,7 +19,7 @@ internal readonly record struct Pal4DiffuseTexture(UTexture2D Texture, bool Cuto
                 ? UPal3AssetHelper.CreateMippedTextureFromRgba(image.Width, image.Height, image.Pixels)
                 : UPal3AssetHelper.CreateTextureFromRgba(image.Width, image.Height, image.Pixels))
                 ?? throw new InvalidDataException("Cannot upload PAL4 DDS texture");
-            return new Pal4DiffuseTexture(texture, image.UsesAlphaCutout);
+            return new Pal4DiffuseTexture(texture, image.UsesAlphaCutout, image.UsesAlphaBlend);
         }
 
         UTexture2D imported = RenderingLibrary.ImportBufferAsTexture2D(bytes) ??
@@ -27,7 +27,8 @@ internal readonly record struct Pal4DiffuseTexture(UTexture2D Texture, bool Cuto
         return new Pal4DiffuseTexture(imported, Cutout: true);
     }
 
-    public UMaterialInterface CreateMaterial() => Pal4SurfaceMaterial.Create(Cutout, Texture);
+    public UMaterialInterface CreateMaterial(bool blendAlpha = false) =>
+        Pal4SurfaceMaterial.Create(Cutout, Texture, translucent: blendAlpha && Translucent);
 
     private static void AdjustLakeColor(Span<byte> rgba)
     {

@@ -6,7 +6,27 @@ namespace Pal4.Core.Formats
     using System.Numerics;
     using System.Text;
 
-    public sealed record DdsImage(int Width, int Height, byte[] Pixels, bool UsesAlphaCutout);
+    public sealed record DdsImage(int Width, int Height, byte[] Pixels, bool UsesAlphaCutout)
+    {
+        /// <summary>Infers blending for surfaces dominated by continuous opacity.</summary>
+        public bool UsesAlphaBlend
+        {
+            get
+            {
+                int partial = 0;
+                for (int i = 3; i < Pixels.Length; i += 4)
+                {
+                    byte alpha = Pixels[i];
+                    // Clear texels often mark foliage silhouettes or unused atlas space.
+                    if (alpha == 0) return false;
+                    if (alpha < 255) partial++;
+                }
+
+                int texelCount = Pixels.Length / 4;
+                return partial > texelCount / 2;
+            }
+        }
+    }
 
     /// <summary>
     /// Decodes the first mip of a legacy DDS 2D texture into RGBA8. PAL4 ships

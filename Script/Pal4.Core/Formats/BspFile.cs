@@ -15,9 +15,9 @@ namespace Pal4.Core.Formats
     public sealed record BspWorld(uint Flags, int PlaneCount,
         IReadOnlyList<BspMaterial> Materials, IReadOnlyList<BspSector> Sectors);
 
-    public readonly record struct BspLightmapSettings(Vector3 Tint, float Intensity)
+    public readonly record struct BspLightmapSettings(Vector3 Tint, float Brightness)
     {
-        public static BspLightmapSettings Identity => new(Vector3.One, 1f);
+        public static BspLightmapSettings Default => new(Vector3.One, 0.3f);
 
         public static BspLightmapSettings Read(byte[] data)
         {
@@ -29,14 +29,13 @@ namespace Pal4.Core.Formats
             float r = BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(0, 4));
             float g = BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(4, 4));
             float b = BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(8, 4));
-            float intensity = BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(12, 4));
-            if (!float.IsFinite(r) || !float.IsFinite(g) || !float.IsFinite(b) || !float.IsFinite(intensity))
+            float brightness = BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(12, 4));
+            if (!float.IsFinite(r) || !float.IsFinite(g) || !float.IsFinite(b) || !float.IsFinite(brightness))
             {
                 throw new InvalidDataException("PAL4 lightmap configuration contains a non-finite value");
             }
 
-            // M01/1 uses 0 to leave the baked lighting intensity unscaled.
-            return new BspLightmapSettings(new Vector3(r, g, b), intensity == 0 ? 1f : intensity);
+            return new BspLightmapSettings(new Vector3(r, g, b), brightness);
         }
     }
 

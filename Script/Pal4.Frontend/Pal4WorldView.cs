@@ -229,7 +229,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
                     {
                         material = Pal4SurfaceMaterial.Create(
                             masked: false, diffuse: diffuse.Texture, lightmap: null,
-                            lighting: assets.Lighting, translucent: true);
+                            lighting: assets.Lighting, translucent: true, twoSidedTranslucency: true);
                         _waterMaterials.Add(materialKey, material);
                         // PAL3 drives w0001 water as a 30-frame flipbook at
                         // 20 fps (PolyModelRenderer.AnimateWaterTextureAsync).
@@ -352,7 +352,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
 
         UMaterialInterface material = Pal4SurfaceMaterial.Create(diffuse?.UsesAlphaCutout == true,
             diffuse?.Texture, sky ? null : lightmap?.Texture,
-            sky ? default : assets.Lighting, sky: sky);
+            sky ? default : assets.Lighting, translucent: !sky && diffuse?.UsesAlphaBlend == true, sky: sky);
         _mesh!.SetMaterial(index, material);
     }
 
@@ -377,7 +377,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
             if (bytes != null)
             {
                 Pal4DiffuseTexture image = Pal4DiffuseTexture.Upload(bytes, generateMips, legacyLakeBlend);
-                result = new TextureBinding(image.Texture, image.Texture.SizeX, image.Texture.SizeY, image.Cutout);
+                result = new TextureBinding(image.Texture, image.Texture.SizeX, image.Texture.SizeY, image.Cutout, image.Translucent);
             }
         }
         catch (Exception error) when (error is InvalidDataException or IOException)
@@ -554,5 +554,5 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         }
     }
 
-    private sealed record TextureBinding(UTexture2D Texture, int Width, int Height, bool UsesAlphaCutout);
+    private sealed record TextureBinding(UTexture2D Texture, int Width, int Height, bool UsesAlphaCutout, bool UsesAlphaBlend);
 }

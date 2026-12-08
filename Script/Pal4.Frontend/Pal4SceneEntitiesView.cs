@@ -550,7 +550,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
 
             Pal4DiffuseTexture texture = Pal4DiffuseTexture.Upload(bytes);
             _propTextures.Add(texture.Texture);
-            material = texture.CreateMaterial();
+            material = texture.CreateMaterial(blendAlpha: true);
             _propMaterials.Add(key, material);
         }
 

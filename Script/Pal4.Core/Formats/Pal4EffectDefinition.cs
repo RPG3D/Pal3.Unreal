@@ -124,6 +124,8 @@ namespace Pal4.Core.Formats
         public int EmitCountBias { get; init; }
         public float EmitRadius { get; init; }
         public bool BoxEmitter { get; init; }
+        public bool FlatCylinderEmitter { get; init; }
+        public bool KeepParticleAltitude => FlatCylinderEmitter && InitDirection.Y == 0f && InitDirectionBias.Y == 0f;
         public Vector3 EmitBox { get; init; }
         public bool AlphaBlend { get; init; }
         public bool AutoAlphaFade { get; init; }
@@ -460,6 +462,12 @@ namespace Pal4.Core.Formats
                 Number(values, "Prt_Atomic_Position_x"),
                 Number(values, "Prt_Atomic_Position_y"),
                 Number(values, "Prt_Atomic_Position_z"));
+            string emitterType = TextValue(values, "Prt_EmitterType");
+            // Rtk dimensions are X/Z/Y. A cylinder with both other sizes at
+            // zero uses Size_y as the diameter of its horizontal emission disc.
+            Vector3 emitterSize = new(Number(values, "Prt_Size_x"), Number(values, "Prt_Size_z"),
+                Number(values, "Prt_Size_y"));
+            bool flatCylinder = emitterType == "圆柱体" && emitterSize.X == 0f && emitterSize.Y == 0f && emitterSize.Z > 0f;
 
             return new Pal4EffectObject
             {
@@ -473,11 +481,10 @@ namespace Pal4.Core.Formats
                 EmitGap = MathF.Max(0, Number(values, "Prt_EmitGap", 0.1f)),
                 EmitCount = Math.Clamp(Int(values, "Prt_PrtEmit", 1), 1, 100),
                 EmitCountBias = Math.Clamp(Int(values, "Prt_PrtEmit_Bias", 0), 0, 50),
-                EmitRadius = MathF.Max(0f, Number(values, "Prt_Size_x", 0f) * 0.5f),
-                BoxEmitter = TextValue(values, "Prt_EmitterType") == "长方体",
-                // Rtk's emitter dimensions are X/Z/Y; the native weather cloud
-                // has Size_x=Size_y=1000, Size_z=0 and a horizontal 1000-square band.
-                EmitBox = new Vector3(Number(values, "Prt_Size_x"), Number(values, "Prt_Size_z"), Number(values, "Prt_Size_y")),
+                EmitRadius = MathF.Max(0f, (flatCylinder ? emitterSize.Z : emitterSize.X) * 0.5f),
+                BoxEmitter = emitterType == "长方体",
+                FlatCylinderEmitter = flatCylinder,
+                EmitBox = emitterSize,
                 // The native bool is stored as "alpha blend" but its destination
                 // factor is ONE, i.e. additive. Only AlphaBlend_off=1 selects
                 // standard SRC_ALPHA/INV_SRC_ALPHA blending.
