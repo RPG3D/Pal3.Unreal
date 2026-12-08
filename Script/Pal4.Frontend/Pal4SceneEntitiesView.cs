@@ -21,6 +21,10 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
     private readonly Queue<NpcPlacement> _stagingNpcs = new();
     private readonly Queue<Pal4PartyMember> _stagingParty = new();
     private readonly Dictionary<int, CharacterView> _party = new();
+    private readonly Pal4SkinCache _npcSkins = new();
+    private readonly Pal4SkinCache _partySkins = new();
+    private readonly Queue<Pal4PlayerView> _skinningChanges = new();
+    private (CharacterView View, int? PartySlot)? _loadingCharacter;
     private Pal4ScenePopulation? _population;
     private bool _building;
     private int _visibilityRevision = -1;
@@ -36,6 +40,29 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
     public int PropCount => _props.Count;
     public int NpcCount => _npcs.Count;
     public bool CompanionVisible => _party.Values.Any(view => view.Visible);
+    public int CharacterCount => _npcs.Count + _party.Count;
+    public int GpuReadyCharacters => _npcs.Count(view => view.Model.GpuReady) + _party.Values.Count(view => view.Model.GpuReady);
+    public int GpuActiveCharacters => _npcs.Count(view => view.Model.GpuActive) + _party.Values.Count(view => view.Model.GpuActive);
+    public int PendingSkinningChanges => _skinningChanges.Count;
+
+    public void QueueSkinningChanges()
+    {
+        _skinningChanges.Clear();
+        foreach (CharacterView view in _npcs.Concat(_party.Values))
+        {
+            if (view.Model.GpuReady) _skinningChanges.Enqueue(view.Model);
+        }
+    }
+
+    public void StepSkinningChanges()
+    {
+        // CPU components are created lazily. Distribute that setup without
+        // using up the animation sample budget or advancing a pose clock.
+        for (int i = 0; i < 4 && _skinningChanges.TryDequeue(out var view); i++)
+        {
+            view.ApplySkinningMode();
+        }
+    }
 
     public object PartySnapshot(Pal4GameSession game) => Pal4PartyMembers.All.Where(m => m.Slot != 0)
         .Select(member =>
@@ -265,6 +292,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
     public void BeginScene(Pal4GameSession game)
     {
         ClearScene();
+        QueueSkinningChanges();
         _population = game.Population;
         foreach (GobPlacement placement in _population.Objects)
         {
@@ -302,36 +330,43 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
             // throw out of the driver tick; log it and keep stepping.
             try
             {
-                if (_stagingProps.Count > 0)
+                if (_loadingCharacter == null)
                 {
-                    GobPlacement prop = _stagingProps.Dequeue();
-                    CurrentTask = $"物件 {prop.Name}";
-                    LoadProp(prop);
-                }
-                else if (_stagingNpcs.Count > 0)
-                {
-                    NpcPlacement placement = _stagingNpcs.Dequeue();
-                    CurrentTask = $"角色 {placement.Name} · 模型 {placement.Model}";
-                    if (LoadCharacter(placement.Name, placement.Model, placement.IdleAnimation) is { } view)
+                    if (_stagingProps.TryDequeue(out GobPlacement? prop))
                     {
-                        _npcs.Add(view);
+                        CurrentTask = $"物件 {prop.Name}";
+                        LoadProp(prop);
+                    }
+                    else if (_stagingNpcs.TryDequeue(out NpcPlacement? placement))
+                    {
+                        CurrentTask = $"角色 {placement.Name} · 模型 {placement.Model}";
+                        if (LoadCharacter(placement.Name, placement.Model, placement.IdleAnimation, _npcSkins) is { } view)
+                            _loadingCharacter = (view, null);
+                    }
+                    else if (_stagingParty.TryDequeue(out Pal4PartyMember? member))
+                    {
+                        CurrentTask = $"队友 {member.Name} · 模型 {member.Model}";
+                        if (LoadCharacter($"player slot {member.Slot}", member.Model, "C01", _partySkins) is { } view)
+                            _loadingCharacter = (view, member.Slot);
+                    }
+                    else
+                    {
+                        _building = false;
+                        break;
                     }
                 }
-                else if (_stagingParty.Count > 0)
+                if (_loadingCharacter is { } pending)
                 {
-                    Pal4PartyMember member = _stagingParty.Dequeue();
-                    CurrentTask = $"队友 {member.Name} · 模型 {member.Model}";
-                    if (LoadCharacter($"player slot {member.Slot}", member.Model, "C01") is { } view)
-                        _party.Add(member.Slot, view);
-                }
-                else
-                {
-                    _building = false;
-                    break;
+                    if (!pending.View.Model.TryFinishLoading()) break;
+                    if (pending.PartySlot is int slot) _party.Add(slot, pending.View);
+                    else _npcs.Add(pending.View);
+                    _loadingCharacter = null;
                 }
             }
             catch (Exception error)
             {
+                _loadingCharacter?.View.Dispose();
+                _loadingCharacter = null;
                 UnrealSharp.Log.UnrealLogger.LogError("Pal4",
                     $"[pal4] scene entity load failed: {error}");
             }
@@ -522,13 +557,13 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         return material;
     }
 
-    private CharacterView? LoadCharacter(string name, string model, string idle)
+    private CharacterView? LoadCharacter(string name, string model, string idle, Pal4SkinCache skins)
     {
         AActor actor = SpawnActor();
         actor.ActorHiddenInGame = true;
         try
         {
-            var view = new Pal4PlayerView(actor, _actorArchive, model, idle);
+            var view = new Pal4PlayerView(actor, _actorArchive, model, idle, skins);
             UnrealSharp.Log.UnrealLogger.Log("Pal4", $"[pal4] character {name} model {model}");
             return new CharacterView(name, actor, view);
         }
@@ -593,6 +628,9 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
 
     private void ClearScene()
     {
+        _skinningChanges.Clear();
+        _loadingCharacter?.View.Dispose();
+        _loadingCharacter = null;
         foreach (CharacterView player in _party.Values)
         {
             player.Visible = false;
@@ -623,6 +661,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
 
         _props.Clear();
         _npcs.Clear();
+        _npcSkins.Clear();
         _propMaterials.Clear();
         _propTextures.Clear();
         _stagingProps.Clear();
@@ -640,6 +679,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         ClearScene();
         foreach (CharacterView player in _party.Values) player.Dispose();
         _party.Clear();
+        _partySkins.Clear();
         _objects.Dispose();
     }
 

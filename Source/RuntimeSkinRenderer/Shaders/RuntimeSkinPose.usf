@@ -1,0 +1,155 @@
+#include "/Engine/Public/Platform.ush"
+
+StructuredBuffer<float4> Animation;
+RWStructuredBuffer<float4> SkinMatrices;
+uint NumFrames;
+uint NumBones;
+uint ClipId;
+float ClipTime;
+
+#define SKIN_THREADS 64
+#define SKIN_MAX_FRAMES 256
+
+struct FAffine
+{
+	float4 X;
+	float4 Y;
+	float4 Z;
+};
+
+groupshared float4 LocalRows[SKIN_MAX_FRAMES * 3];
+
+FAffine ReadAffine(uint Offset)
+{
+	FAffine Result;
+	Result.X = Animation[Offset];
+	Result.Y = Animation[Offset + 1];
+	Result.Z = Animation[Offset + 2];
+	return Result;
+}
+
+FAffine ReadLocal(uint Frame)
+{
+	FAffine Result;
+	Result.X = LocalRows[Frame * 3];
+	Result.Y = LocalRows[Frame * 3 + 1];
+	Result.Z = LocalRows[Frame * 3 + 2];
+	return Result;
+}
+
+// Affine rows multiply column vectors. The right transform is applied first.
+FAffine Compose(FAffine A, FAffine B)
+{
+	FAffine Result;
+	Result.X = A.X.x * B.X + A.X.y * B.Y + A.X.z * B.Z + float4(0, 0, 0, A.X.w);
+	Result.Y = A.Y.x * B.X + A.Y.y * B.Y + A.Y.z * B.Z + float4(0, 0, 0, A.Y.w);
+	Result.Z = A.Z.x * B.X + A.Z.y * B.Y + A.Z.z * B.Z + float4(0, 0, 0, A.Z.w);
+	return Result;
+}
+
+float4 InterpolateRotation(float4 A, float4 B, float Fraction)
+{
+	float CosAngle = dot(A, B);
+	B = CosAngle < 0 ? -B : B;
+	CosAngle = abs(CosAngle);
+	if (CosAngle > 0.999999)
+	{
+		return lerp(A, B, Fraction);
+	}
+	float Angle = acos(CosAngle);
+	return (sin((1 - Fraction) * Angle) * A + sin(Fraction * Angle) * B) / sin(Angle);
+}
+
+FAffine SampleTrack(uint TrackOffset, float Time)
+{
+	float2 Track = Animation[TrackOffset].xy;
+	uint First = uint(Track.x);
+	uint Left = 0;
+	uint Right = uint(Track.y) - 1;
+	if (Time >= Animation[First + Right * 2 + 1].w)
+	{
+		Left = Right;
+	}
+	else if (Time <= Animation[First + 1].w)
+	{
+		Right = Left;
+	}
+	else
+	{
+		while (Right - Left > 1)
+		{
+			uint Middle = (Left + Right) / 2;
+			if (Time < Animation[First + Middle * 2 + 1].w)
+			{
+				Right = Middle;
+			}
+			else
+			{
+				Left = Middle;
+			}
+		}
+	}
+
+	float4 A = Animation[First + Left * 2 + 1];
+	float4 B = Animation[First + Right * 2 + 1];
+	float4 Q = Animation[First + Left * 2];
+	float3 T = A.xyz;
+	if (Left != Right)
+	{
+		float Fraction = (Time - A.w) / (B.w - A.w);
+		Q = InterpolateRotation(Q, Animation[First + Right * 2], Fraction);
+		T = lerp(A.xyz, B.xyz, Fraction);
+	}
+	float3 Doubled = 2 * Q.xyz;
+	float3 Squared = Doubled * Q.xyz;
+	float XY = Doubled.x * Q.y;
+	float XZ = Doubled.x * Q.z;
+	float YZ = Doubled.y * Q.z;
+	float3 W = Doubled * Q.w;
+	FAffine Result;
+	Result.X = float4(1 - Squared.y - Squared.z, XY - W.z, XZ + W.y, T.x);
+	Result.Y = float4(XY + W.z, 1 - Squared.x - Squared.z, YZ - W.x, T.y);
+	Result.Z = float4(XZ - W.y, YZ + W.x, 1 - Squared.x - Squared.y, T.z);
+	return Result;
+}
+
+[numthreads(SKIN_THREADS, 1, 1)]
+void EvaluatePose(uint Lane : SV_GroupIndex)
+{
+	uint3 Header = uint3(Animation[0].xyz);
+	int ClipTrackStart = int(Animation[Header.z + ClipId].x);
+	for (uint Frame = Lane; Frame < NumFrames; Frame += SKIN_THREADS)
+	{
+		uint FrameOffset = Header.x + Frame * 4;
+		int Track = int(Animation[FrameOffset].y);
+		FAffine Local = ReadAffine(FrameOffset + 1);
+		if (ClipTrackStart >= 0 && Track >= 0)
+		{
+			Local = SampleTrack(uint(ClipTrackStart + Track), ClipTime);
+		}
+		LocalRows[Frame * 3] = Local.X;
+		LocalRows[Frame * 3 + 1] = Local.Y;
+		LocalRows[Frame * 3 + 2] = Local.Z;
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	for (uint Bone = Lane; Bone < NumBones; Bone += SKIN_THREADS)
+	{
+		uint BoneOffset = Header.y + Bone * 4;
+		uint Frame = uint(Animation[BoneOffset].x);
+		FAffine World = ReadLocal(Frame);
+		// The loader rejects cyclic or invalid hierarchies. Self-parented roots
+		// are valid in RenderWare and are treated the same as parent -1.
+		int Parent = int(Animation[Header.x + Frame * 4].x);
+		for (uint Depth = 0; Depth < NumFrames && Parent >= 0 && Parent != int(Frame); ++Depth)
+		{
+			Frame = uint(Parent);
+			World = Compose(ReadLocal(Frame), World);
+			Parent = int(Animation[Header.x + Frame * 4].x);
+		}
+		FAffine Matrix = Compose(World, ReadAffine(BoneOffset + 1));
+		SkinMatrices[Bone * 3] = Matrix.X;
+		SkinMatrices[Bone * 3 + 1] = Matrix.Y;
+		SkinMatrices[Bone * 3 + 2] = Matrix.Z;
+	}
+}

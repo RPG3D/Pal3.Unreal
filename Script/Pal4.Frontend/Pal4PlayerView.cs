@@ -4,6 +4,7 @@ using UnrealSharp.Core;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
 using UnrealSharp.ProceduralMeshComponent;
+using UnrealSharp.RuntimeSkinRenderer;
 using UnrealSharp.SharpDemo;
 
 namespace ManagedSharpDemo;
@@ -14,49 +15,57 @@ internal sealed class Pal4PlayerView : IDisposable
     private readonly Pal4ActorAssets _assets;
     private readonly string _actorId;
     private readonly string _idleAnimation;
+    private readonly Pal4SkinCache _skinCache;
+    private readonly bool _ownsSkinCache;
     private readonly Dictionary<string, Pal4DiffuseTexture> _textures = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _badClips = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _weaponTextures = new(StringComparer.OrdinalIgnoreCase);
     private Pal4WeaponAssets? _weapons;
     private readonly List<PoseUpload> _sections = new();
-    private readonly List<int> _weaponSections = new();
+    private readonly List<UMaterialInterface> _materials = new();
+    private readonly int _bodySections;
     private UProceduralMeshComponent? _mesh;
+    private URuntimeSkinComponent? _gpuMesh;
+    private Pal4SkinCache.Skin? _skin;
+    private Pal4SkinCache.Preparation? _preparation;
+    private Task? _archiveWork;
+    private Task<Pal4Animation?>? _idleWork;
+    private Pal4Animation? _initialIdle;
+    private bool _initialIdleReady;
+    private int _gpuClip;
+    private float _gpuTime;
     private Pal4PlayerAction? _action;
     private float _actionTime;
     private float _locomotionTime;
     private float _sinceSample;
     private string? _locomotion;
     private string? _sampledClip;
-    private bool _weaponVisible = true;
+    private string? _renderedClip;
+    private float _renderedTime;
+    private bool _weaponVisible;
+    private bool _disposed;
 
     public string ActorId => _actorId;
+    public bool Ready { get; private set; }
+    public bool GpuReady => _skin != null;
+    public bool GpuActive { get; private set; }
 
-    public Pal4PlayerView(AActor owner, string actorCpk, string actorId = "101", string idleAnimation = "C01")
+    public Pal4PlayerView(AActor owner, string actorCpk, string actorId = "101", string idleAnimation = "C01",
+        Pal4SkinCache? skinCache = null)
     {
         _owner = owner;
         _actorId = actorId;
         _idleAnimation = idleAnimation;
         _assets = new Pal4ActorAssets(actorCpk, actorId);
+        _skinCache = skinCache ?? new Pal4SkinCache();
+        _ownsSkinCache = skinCache == null;
         try
         {
-            _mesh = owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
-            _mesh.CastShadow = false; // Character diffuse/tint is evaluated by the unlit PAL4 material.
             Pal4ActorModel model = _assets.Model;
-            int bodySections = model.Sections.Count;
+            _bodySections = model.Sections.Count;
             AttachWeapon(actorCpk, model);
-            for (int i = bodySections; i < model.Sections.Count; i++) _weaponSections.Add(i);
-            model.Sample(LoadClip(_idleAnimation), 0);
-            for (int i = 0; i < model.Sections.Count; i++)
-            {
-                CreateSection(i, model.Sections[i]);
-            }
-
-            // Script actions decide when a weapon is drawn; normal walking/idle
-            // keeps the welded weapon sections hidden.
-            SetWeaponVisible(false);
-
-            UnrealSharp.Log.UnrealLogger.Log("Pal4",
-                $"[pal4] actor {_actorId} uploaded {model.Sections.Count} sections, {model.BoneCount} HAnim bones");
+            _preparation = _skinCache.BeginPrepare(_assets, actorId, idleAnimation);
+            _archiveWork = _preparation?.Work;
         }
         catch
         {
@@ -65,9 +74,80 @@ internal sealed class Pal4PlayerView : IDisposable
         }
     }
 
+    public bool TryFinishLoading()
+    {
+        if (Ready) return true;
+        if (_preparation != null)
+        {
+            if (!_skinCache.TryFinish(_preparation, _actorId, out _skin)) return false;
+            _preparation = null;
+            _archiveWork = null;
+        }
+        if (_idleWork != null && !TryLoadInitialIdle()) return false;
+
+        if (_materials.Count == 0)
+        {
+            if (_skin == null && !TryLoadInitialIdle()) return false;
+            foreach (Pal4ActorSection section in _assets.Model.Sections) _materials.Add(CreateMaterial(section));
+            if (_skin != null)
+            {
+                _gpuMesh = _owner.AddComponentByClass<URuntimeSkinComponent>(false, new FTransform());
+                _gpuMesh.SetVisibility(false);
+                if (!_gpuMesh.BindSkin(_skin.Asset, _materials, _bodySections))
+                {
+                    _gpuMesh.DestroyComponent(_owner);
+                    _gpuMesh = null;
+                    _skin = null;
+                }
+            }
+        }
+
+        if (FindGpuClip(_idleAnimation) is { } idle)
+        {
+            _renderedClip = _idleAnimation;
+            ApplyGpuPose(idle, 0);
+        }
+        else
+        {
+            if (!TryLoadInitialIdle())
+            {
+                // A native bind can fail after material creation. Keep the
+                // materials referenced by the CPU component while waiting.
+                if (_gpuMesh == null && _mesh == null) ApplyCpuPose(null, 0);
+                return false;
+            }
+            _renderedClip = _initialIdle != null ? _idleAnimation : null;
+            ApplyCpuPose(_initialIdle, 0);
+        }
+
+        Ready = true;
+        var model = _assets.Model;
+        UnrealSharp.Log.UnrealLogger.Log("Pal4",
+            $"[pal4] actor {_actorId} uploaded {model.Sections.Count} sections, {model.BoneCount} HAnim bones, skin={(GpuActive ? "gpu" : "cpu")}");
+        return true;
+    }
+
+    private bool TryLoadInitialIdle()
+    {
+        if (_initialIdleReady) return true;
+        _idleWork ??= Task.Run(() => _assets.ReadAnimation(_idleAnimation));
+        _archiveWork = _idleWork;
+        if (!_idleWork.IsCompleted) return false;
+        try { _initialIdle = _idleWork.GetAwaiter().GetResult(); }
+        catch (Exception error) when (error is IOException or InvalidDataException)
+        {
+            UnrealSharp.Log.UnrealLogger.LogError("Pal4", $"[pal4] actor {_actorId} animation {_idleAnimation}: {error.Message}");
+        }
+        _idleWork = null;
+        _archiveWork = null;
+        _initialIdleReady = true;
+        return true;
+    }
+
     public bool Tick(float deltaTime, bool walking, bool running, Pal4PlayerAction? action,
         float sampleInterval = 1f / 30f, bool allowSample = true)
     {
+        if (!Ready) return false;
         if (!ReferenceEquals(_action, action))
         {
             _action = action;
@@ -93,10 +173,8 @@ internal sealed class Pal4PlayerView : IDisposable
         string clipName = locomotion;
         float clipTime = _locomotionTime;
         bool holdFinal = false;
-        Pal4Animation? clip = null;
-        Pal4Animation? actionClip = action is { } requestedAction
-            ? LoadClip(requestedAction.Animation)
-            : null;
+        PlaybackClip? clip = null;
+        PlaybackClip? actionClip = action is { } requestedAction ? FindClip(requestedAction.Animation) : null;
         if (action is { } requested && actionClip is { Duration: > 0 } actionClipValue &&
             (requested.RepeatCount <= 0 || _actionTime < actionClipValue.Duration * requested.RepeatCount))
         {
@@ -106,11 +184,11 @@ internal sealed class Pal4PlayerView : IDisposable
             holdFinal = requested.RepeatCount < 0;
         }
 
-        clip ??= LoadClip(locomotion);
+        clip ??= FindClip(locomotion);
         if (clip == null && clipName != _idleAnimation)
         {
             clipName = _idleAnimation;
-            clip = LoadClip(_idleAnimation);
+            clip = FindClip(_idleAnimation);
         }
 
         _sinceSample += deltaTime;
@@ -119,7 +197,7 @@ internal sealed class Pal4PlayerView : IDisposable
             return false;
         }
 
-        // The entities view caps how many characters may upload a pose in one
+        // The entities view caps how many characters may apply a pose in one
         // frame. Time keeps advancing here, so the next allowed frame samples
         // the current phase instead of replaying skipped frames.
         if (!allowSample)
@@ -134,20 +212,68 @@ internal sealed class Pal4PlayerView : IDisposable
 
         _sampledClip = clipName;
         _sinceSample = 0;
-        _assets.Model.Sample(clip, clip is { Duration: > 0 }
-            ? holdFinal ? Math.Min(clipTime, clip.Duration) : clipTime % clip.Duration
-            : 0);
-
-        for (int i = 0; i < _sections.Count; i++)
+        float time = clip is { Duration: > 0 } active
+            ? holdFinal ? Math.Min(clipTime, active.Duration) : clipTime % active.Duration : 0;
+        _renderedClip = clip != null ? clipName : null;
+        _renderedTime = time;
+        if (clip is { GpuId: >= 0 } gpu)
         {
-            PoseUpload upload = _sections[i];
-            upload.CopyPose();
-            _mesh!.UpdateMeshSection(i, upload.Positions, upload.Normals, Array.Empty<FVector2D>(),
-                Array.Empty<FVector2D>(), Array.Empty<FVector2D>(), Array.Empty<FVector2D>(),
-                Array.Empty<FLinearColor>(), Array.Empty<FProcMeshTangent>());
+            ApplyGpuPose(gpu.GpuId, time);
         }
-
+        else
+        {
+            ApplyCpuPose(clip?.Animation, time);
+        }
         return true;
+    }
+
+    // Re-render the last sampled pose without changing any animation clocks.
+    // This also switches frozen, distant, or hidden actors during an A/B run.
+    public void ApplySkinningMode()
+    {
+        if (!Ready) return;
+        int? gpu = FindGpuClip(_renderedClip);
+        if (gpu.HasValue == GpuActive) return;
+        if (gpu is int id) ApplyGpuPose(id, _renderedTime);
+        else ApplyCpuPose(_renderedClip != null ? LoadClip(_renderedClip) : null, _renderedTime);
+    }
+
+    private int? FindGpuClip(string? name) => Pal4SkinCache.Enabled && name != null && _skin != null &&
+        _skin.Clips.TryGetValue(name, out var clip) ? clip.Id : null;
+
+    private void ApplyGpuPose(int clip, float time)
+    {
+        SetGpuPose(clip, time);
+        if (GpuActive) return;
+        _mesh?.SetVisibility(false);
+        _gpuMesh!.SetVisibility(true);
+        GpuActive = true;
+    }
+
+    private void ApplyCpuPose(Pal4Animation? clip, float time)
+    {
+        _assets.Model.Sample(clip, time);
+        if (_mesh == null)
+        {
+            CreateCpuMesh();
+        }
+        else
+        {
+            for (int i = 0; i < _sections.Count; i++)
+            {
+                PoseUpload upload = _sections[i];
+                upload.CopyPose();
+                _mesh.UpdateMeshSection(i, upload.Positions, upload.Normals, Array.Empty<FVector2D>(),
+                    Array.Empty<FVector2D>(), Array.Empty<FVector2D>(), Array.Empty<FVector2D>(),
+                    Array.Empty<FLinearColor>(), Array.Empty<FProcMeshTangent>());
+            }
+        }
+        if (GpuActive)
+        {
+            _gpuMesh!.SetVisibility(false);
+            _mesh!.SetVisibility(true);
+            GpuActive = false;
+        }
     }
 
     /// <summary>Script equipment state controls whether the welded weapon renders.</summary>
@@ -157,11 +283,19 @@ internal sealed class Pal4PlayerView : IDisposable
     {
         if (_weaponVisible == visible) return;
         _weaponVisible = visible;
+        if (_gpuMesh != null) _gpuMesh.SetSkinPose(_gpuClip, _gpuTime, visible);
         if (_mesh == null) return;
-        foreach (int section in _weaponSections)
+        for (int section = _bodySections; section < _sections.Count; section++)
         {
             _mesh.SetMeshSectionVisible(section, visible);
         }
+    }
+
+    private void SetGpuPose(int clip, float time)
+    {
+        _gpuClip = clip;
+        _gpuTime = time;
+        _gpuMesh!.SetSkinPose(clip, time, _weaponVisible);
     }
 
     /// <summary>
@@ -222,6 +356,10 @@ internal sealed class Pal4PlayerView : IDisposable
 
     private Pal4Animation? LoadClip(string name)
     {
+        if (_initialIdleReady && string.Equals(_idleAnimation, name, StringComparison.OrdinalIgnoreCase))
+        {
+            return _initialIdle;
+        }
         if (_badClips.Contains(name))
         {
             return null;
@@ -243,20 +381,40 @@ internal sealed class Pal4PlayerView : IDisposable
         return null;
     }
 
-    private void CreateSection(int index, Pal4ActorSection section)
+    private PlaybackClip? FindClip(string name)
     {
-        var upload = new PoseUpload(section);
-        upload.CopyPose();
-        _sections.Add(upload);
-        var uv = new List<FVector2D>(section.Uv.Length);
-        foreach (var value in section.Uv)
+        if (Pal4SkinCache.Enabled && _skin != null && _skin.Clips.TryGetValue(name, out var gpu))
         {
-            uv.Add(new FVector2D(value.X, value.Y));
+            return new PlaybackClip(gpu.Duration, gpu.Id, null);
         }
+        return LoadClip(name) is { } clip ? new PlaybackClip(clip.Duration, -1, clip) : null;
+    }
 
-        UPal3DebugOverlay.CreateProceduralSection(_mesh!, index, upload.Positions, section.Triangles, upload.Normals,
-            uv, Array.Empty<FVector2D>(), false);
+    private void CreateCpuMesh()
+    {
+        _mesh = _owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
+        _mesh.CastShadow = false;
+        for (int index = 0; index < _assets.Model.Sections.Count; index++)
+        {
+            Pal4ActorSection section = _assets.Model.Sections[index];
+            var upload = new PoseUpload(section);
+            upload.CopyPose();
+            _sections.Add(upload);
+            var uv = new List<FVector2D>(section.Uv.Length);
+            foreach (var value in section.Uv)
+            {
+                uv.Add(new FVector2D(value.X, value.Y));
+            }
 
+            UPal3DebugOverlay.CreateProceduralSection(_mesh, index, upload.Positions, section.Triangles, upload.Normals,
+                uv, Array.Empty<FVector2D>(), false);
+            _mesh.SetMaterial(index, _materials[index]);
+            if (index >= _bodySections) _mesh.SetMeshSectionVisible(index, _weaponVisible);
+        }
+    }
+
+    private UMaterialInterface CreateMaterial(Pal4ActorSection section)
+    {
         string name = section.Material.TextureName;
         if (!_textures.TryGetValue(name, out Pal4DiffuseTexture texture))
         {
@@ -266,15 +424,20 @@ internal sealed class Pal4PlayerView : IDisposable
             _textures.Add(name, texture);
         }
 
-        UMaterialInterface material = texture.CreateMaterial();
-        _mesh!.SetMaterial(index, material);
+        return texture.CreateMaterial();
     }
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         if (_mesh is { } mesh && mesh.IsValid())
         {
             mesh.DestroyComponent(_owner);
+        }
+        if (_gpuMesh is { } gpuMesh && gpuMesh.IsValid())
+        {
+            gpuMesh.DestroyComponent(_owner);
         }
 
         foreach (Pal4DiffuseTexture texture in _textures.Values)
@@ -283,11 +446,30 @@ internal sealed class Pal4PlayerView : IDisposable
         }
 
         _mesh = null;
+        _gpuMesh = null;
+        _skin = null;
+        _materials.Clear();
         _textures.Clear();
-        _assets.Dispose();
+        if (_ownsSkinCache) _skinCache.Clear();
+        if (_archiveWork is { } pending)
+        {
+            // Loading has exclusive use of the CPK stream. A cancelled scene
+            // can drop its view now and release the stream when that work exits.
+            _ = pending.ContinueWith(static (task, state) =>
+            {
+                _ = task.Exception;
+                ((Pal4ActorAssets)state!).Dispose();
+            }, _assets, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+        else _assets.Dispose();
+        _archiveWork = null;
+        _preparation = null;
+        _idleWork = null;
         _weapons?.Dispose();
         _weapons = null;
     }
+
+    private readonly record struct PlaybackClip(float Duration, int GpuId, Pal4Animation? Animation);
 
     private sealed class PoseUpload(Pal4ActorSection section)
     {

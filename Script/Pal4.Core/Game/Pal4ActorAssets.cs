@@ -41,14 +41,35 @@ public sealed class Pal4ActorAssets : IDisposable
     {
         if (!_animations.TryGetValue(animation, out Pal4Animation? clip))
         {
-            byte[]? data = ReadAsset(animation + ".anm");
-            clip = data != null ? Pal4Animation.Read(data) : null;
-            if (clip != null && clip.Tracks.Count != Model.BoneCount)
-            {
-                throw new InvalidDataException($"PAL4 actor {_actor}/{animation} has {clip.Tracks.Count} ANM tracks for {Model.BoneCount} bones");
-            }
-
+            clip = ReadAnimation(animation);
             _animations[animation] = clip;
+        }
+
+        return clip;
+    }
+
+    public IEnumerable<string> AnimationNames()
+    {
+        string prefix = _actor + "/";
+        foreach (Pal4CpkEntry entry in _archive.Entries)
+        {
+            if (entry.IsFile && !entry.IsDeleted && entry.FullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                entry.FullPath.EndsWith(".anm", StringComparison.OrdinalIgnoreCase))
+            {
+                string name = entry.FullPath[prefix.Length..^4];
+                if (!name.Contains('/')) yield return name;
+            }
+        }
+    }
+
+    // Loading the GPU atlas does not need to retain the original key arrays.
+    public Pal4Animation? ReadAnimation(string animation)
+    {
+        byte[]? data = ReadAsset(animation + ".anm");
+        Pal4Animation? clip = data != null ? Pal4Animation.Read(data) : null;
+        if (clip != null && clip.Tracks.Count != Model.BoneCount)
+        {
+            throw new InvalidDataException($"PAL4 actor {_actor}/{animation} has {clip.Tracks.Count} ANM tracks for {Model.BoneCount} bones");
         }
 
         return clip;
@@ -65,7 +86,7 @@ public sealed class Pal4ActorAssets : IDisposable
 
 public sealed record Pal4ActorSection(DffMaterial Material, Vector2[] Uv, int[] Triangles, Vector3[] Positions, Vector3[] Normals);
 
-public sealed class Pal4ActorModel
+public sealed partial class Pal4ActorModel
 {
     private readonly DffFrame[] _frames;
     private readonly int[] _trackFrames;
@@ -76,6 +97,7 @@ public sealed class Pal4ActorModel
     private readonly List<WeldedMesh> _welded = new();
     private readonly IReadOnlyList<(string Name, int Frame)> _hooks;
     private readonly Matrix4x4[] _local;
+    private readonly Matrix4x4[] _bindLocals;
     private readonly Matrix4x4[] _world;
     private readonly Matrix4x4[] _skin;
     private readonly int[] _frameOrder;
@@ -92,6 +114,7 @@ public sealed class Pal4ActorModel
         _sections = new List<Pal4ActorSection>(sections);
         _hooks = hooks;
         _local = new Matrix4x4[frames.Length];
+        _bindLocals = frames.Select(DffTransforms.Local).ToArray();
         _world = new Matrix4x4[frames.Length];
         _skin = new Matrix4x4[inverseBind.Length];
         _frameOrder = BuildFrameOrder(frames);
@@ -190,10 +213,7 @@ public sealed class Pal4ActorModel
 
     public void Sample(Pal4Animation? clip, float time)
     {
-        for (int i = 0; i < _frames.Length; i++)
-        {
-            _local[i] = DffTransforms.Local(_frames[i]);
-        }
+        Array.Copy(_bindLocals, _local, _bindLocals.Length);
 
         if (clip != null)
         {
@@ -213,7 +233,6 @@ public sealed class Pal4ActorModel
         {
             _skin[i] = _inverseBind[i] * _world[_indexToFrame[i]];
         }
-
         for (int section = 0; section < _vertices.Count; section++)
         {
             Vector3[] positions = _sections[section].Positions;

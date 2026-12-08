@@ -287,6 +287,7 @@ Pal4EffectChecks.Run(Check);
 Pal4SoundChecks.Run(Check);
 Pal4AudioChecks.Run(Check);
 Pal4WeaponChecks.Run(Check);
+Pal4SkinChecks.Run(Check);
 Pal4WaterChecks.Run(Check);
 Pal4MainlineChecks.Run(Check);
 

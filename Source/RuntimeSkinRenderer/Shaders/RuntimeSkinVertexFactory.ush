@@ -1,0 +1,169 @@
+#include "/Engine/Private/VertexFactoryCommon.ush"
+
+struct FVertexFactoryInput
+{
+	float3 Position : ATTRIBUTE0;
+	float3 Normal : ATTRIBUTE1;
+	float2 UV : ATTRIBUTE2;
+	uint4 Bones : ATTRIBUTE3;
+	float4 Weights : ATTRIBUTE4;
+	VF_INSTANCED_STEREO_DECLARE_INPUT_BLOCK()
+	VF_MOBILE_MULTI_VIEW_DECLARE_INPUT_BLOCK()
+};
+
+struct FVertexFactoryIntermediates
+{
+	FSceneDataIntermediates SceneData;
+	float3 Position;
+	float3 SkinnedNormal;
+};
+
+struct FVertexFactoryInterpolantsVSToPS
+{
+	float2 UV : TEXCOORD0;
+	half3 Normal : TEXCOORD1;
+};
+
+float3 SkinToLocal(float3 Source)
+{
+	return float3(Source.z, -Source.x, Source.y);
+}
+
+FVertexFactoryIntermediates GetVertexFactoryIntermediates(FVertexFactoryInput Input)
+{
+	FVertexFactoryIntermediates Skin;
+	Skin.SceneData = VF_GPUSCENE_GET_INTERMEDIATES(Input);
+	Skin.Position = SkinToLocal(Input.Position);
+	Skin.SkinnedNormal = SkinToLocal(Input.Normal);
+	if (dot(Input.Weights, float4(1, 1, 1, 1)) > 0)
+	{
+		float3 Position = 0;
+		float3 Normal = 0;
+
+		UNROLL
+		for (uint Influence = 0; Influence < 4; ++Influence)
+		{
+			const float Weight = Input.Weights[Influence];
+			if (Weight > 0)
+			{
+				const uint Bone = min(Input.Bones[Influence], RuntimeSkinVF.BoneCount - 1) * 3;
+				const float4 X = RuntimeSkinVF.Matrices[Bone];
+				const float4 Y = RuntimeSkinVF.Matrices[Bone + 1];
+				const float4 Z = RuntimeSkinVF.Matrices[Bone + 2];
+				const float4 P = float4(Input.Position, 1);
+				Position += Weight * float3(dot(P, X), dot(P, Y), dot(P, Z));
+				Normal += Weight * float3(dot(Input.Normal, X.xyz), dot(Input.Normal, Y.xyz), dot(Input.Normal, Z.xyz));
+			}
+		}
+
+		Skin.Position = SkinToLocal(Position);
+		if (dot(Normal, Normal) > 1e-8)
+		{
+			Skin.SkinnedNormal = normalize(SkinToLocal(Normal));
+		}
+	}
+	return Skin;
+}
+
+float4 VertexFactoryGetWorldPosition(FVertexFactoryInput Input, FVertexFactoryIntermediates Skin)
+{
+	return TransformLocalToTranslatedWorld(Skin.Position, Skin.SceneData.InstanceData.LocalToWorld);
+}
+
+float4 VertexFactoryGetPreviousWorldPosition(FVertexFactoryInput Input, FVertexFactoryIntermediates Skin)
+{
+	return TransformPreviousLocalPositionToTranslatedWorld(Skin.Position, Skin.SceneData.InstanceData.PrevLocalToWorld);
+}
+
+float4 VertexFactoryGetRasterizedWorldPosition(FVertexFactoryInput Input,
+	FVertexFactoryIntermediates Skin, float4 WorldPosition)
+{
+	return WorldPosition;
+}
+
+float3 VertexFactoryGetPositionForVertexLighting(FVertexFactoryInput Input,
+	FVertexFactoryIntermediates Skin, float3 WorldPosition)
+{
+	return WorldPosition;
+}
+
+float3x3 SkinTangentBasis(float3 Normal)
+{
+	Normal = dot(Normal, Normal) > 1e-8 ? normalize(Normal) : float3(0, 0, 1);
+	const float3 Axis = abs(Normal.z) < 0.99 ? float3(0, 0, 1) : float3(0, 1, 0);
+	const float3 Tangent = normalize(cross(Axis, Normal));
+	return float3x3(Tangent, cross(Normal, Tangent), Normal);
+}
+
+float3x3 VertexFactoryGetTangentToLocal(FVertexFactoryInput Input, FVertexFactoryIntermediates Skin)
+{
+	return SkinTangentBasis(Skin.SkinnedNormal);
+}
+
+float3 VertexFactoryGetWorldNormal(FVertexFactoryInput Input, FVertexFactoryIntermediates Skin)
+{
+	return normalize(mul(Skin.SkinnedNormal, DFToFloat3x3(Skin.SceneData.InstanceData.LocalToWorld)));
+}
+
+FMaterialVertexParameters GetMaterialVertexParameters(FVertexFactoryInput Input,
+	FVertexFactoryIntermediates Skin, float3 WorldPosition, float3x3 TangentToLocal,
+	bool bIsPreviousFrame = false)
+{
+	FMaterialVertexParameters Material = MakeInitializedMaterialVertexParameters();
+	Material.SceneData = Skin.SceneData;
+	Material.WorldPosition = WorldPosition;
+	Material.PositionPrimitiveSpace = Skin.Position;
+	Material.PositionInstanceSpace = Skin.Position;
+	Material.PrevFrameLocalToWorld = Skin.SceneData.InstanceData.PrevLocalToWorld;
+	Material.TangentToWorld = SkinTangentBasis(VertexFactoryGetWorldNormal(Input, Skin));
+	Material.VertexColor = 1;
+#if NUM_MATERIAL_TEXCOORDS_VERTEX
+	UNROLL
+	for (int Index = 0; Index < NUM_MATERIAL_TEXCOORDS_VERTEX; ++Index)
+	{
+		Material.TexCoords[Index] = Input.UV;
+	}
+#endif
+	Material.LWCData = MakeMaterialLWCData(Material);
+#if ENABLE_NEW_HLSL_GENERATOR
+	EvaluateVertexMaterialAttributes(Material);
+#endif
+	return Material;
+}
+
+FVertexFactoryInterpolantsVSToPS VertexFactoryGetInterpolantsVSToPS(FVertexFactoryInput Input,
+	FVertexFactoryIntermediates Skin, FMaterialVertexParameters Material)
+{
+	FVertexFactoryInterpolantsVSToPS Output;
+	Output.UV = Input.UV;
+	Output.Normal = Material.TangentToWorld[2];
+	return Output;
+}
+
+FMaterialPixelParameters GetMaterialPixelParameters(FVertexFactoryInterpolantsVSToPS Input, float4 ScreenPosition)
+{
+	FMaterialPixelParameters Material = MakeInitializedMaterialPixelParameters();
+	Material.VertexColor = 1;
+	Material.UnMirrored = 1;
+	Material.TangentToWorld = SkinTangentBasis(Input.Normal);
+#if NUM_TEX_COORD_INTERPOLATORS
+	UNROLL
+	for (int Index = 0; Index < NUM_TEX_COORD_INTERPOLATORS; ++Index)
+	{
+		Material.TexCoords[Index] = Input.UV;
+	}
+#endif
+	return Material;
+}
+
+uint VertexFactoryGetPrimitiveId(FVertexFactoryInterpolantsVSToPS Input)
+{
+	return 0;
+}
+
+float4 VertexFactoryGetTranslatedPrimitiveVolumeBounds(FVertexFactoryInterpolantsVSToPS Input)
+{
+	return 0;
+}
+
+#include "/Engine/Private/VertexFactoryDefaultInterface.ush"

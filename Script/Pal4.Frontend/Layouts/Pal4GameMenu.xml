@@ -30,7 +30,7 @@
       </Window>
       <Window Type="PushButton" Name="pal4_menu_audio">
         <Property Name="UnifiedAreaRect" Value="{{0,40},{0,486},{1,-40},{0,554}}" />
-        <Property Name="Text" Value="声音设置" />
+        <Property Name="Text" Value="表现设置" />
       </Window>
       <Window Type="PushButton" Name="pal4_menu_resume">
         <Property Name="UnifiedAreaRect" Value="{{0,40},{0,563},{0,315},{0,631}}" />

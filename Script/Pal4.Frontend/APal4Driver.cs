@@ -49,7 +49,7 @@ public partial class APal4Driver : AActor
     private Pal4MusicPlayback? _music;
     private Pal4SoundPlayback? _sounds;
     private Pal4AudioSettings? _audioSettings;
-    private Pal4AudioMenu? _audioMenu;
+    private Pal4PresentationMenu? _presentationMenu;
     private float _voiceVolume = 1f;
     private Pal4DialogPortraits? _portraits;
     private AActor? _player;
@@ -380,6 +380,7 @@ public partial class APal4Driver : AActor
             // delta; without a cap the scripted moves jump to their targets
             // in one tick and the characters appear to teleport.
             float simulationDelta = Math.Min(deltaTime, 0.05f);
+            _sceneEntities?.StepSkinningChanges();
             if (game.GotoLogoRequested)
             {
                 // M19's ending calls giGotoLogo after the final movie and the
@@ -682,10 +683,10 @@ public partial class APal4Driver : AActor
         if (save) settings.Save(AudioSettingsPath);
     }
 
-    private void CloseAudioMenu()
+    private void ClosePresentationMenu()
     {
-        _audioMenu?.Dispose();
-        _audioMenu = null;
+        _presentationMenu?.Dispose();
+        _presentationMenu = null;
     }
 
     public string ExecutePal4Command(string command, string argument)
@@ -791,6 +792,36 @@ public partial class APal4Driver : AActor
                 $"enabled={Pal4EffectView.SpriteRendererEnabled} batches=0 instances=0 updates=0 submittedInstances=0";
             UnrealSharp.Log.UnrealLogger.Log("Pal4", "[pal4] effects-renderer " + renderer);
             return renderer;
+        }
+
+        if (command == "skinning")
+        {
+            if (argument is "gpu" or "cpu")
+            {
+                bool enabled = argument == "gpu";
+                if (enabled != Pal4SkinCache.Enabled)
+                {
+                    Pal4SkinCache.SelectGpu(enabled);
+                    _playerView?.ApplySkinningMode();
+                    _sceneEntities?.QueueSkinningChanges();
+                }
+            }
+            else if (argument != "" && argument != "stats") return "bad-skinning-action";
+            int pending = _sceneEntities?.PendingSkinningChanges ?? 0;
+            int sceneTotal = _sceneEntities?.CharacterCount ?? 0;
+            int sceneActive = _sceneEntities?.GpuActiveCharacters ?? 0;
+            return System.Text.Json.JsonSerializer.Serialize(new
+            {
+                enabled = Pal4SkinCache.Enabled,
+                switching = pending > 0 || _worldLoadActive || _playerView is { Ready: false },
+                pending,
+                playerReady = _playerView?.GpuReady ?? false,
+                playerActive = _playerView?.GpuActive ?? false,
+                sceneTotal,
+                sceneReady = _sceneEntities?.GpuReadyCharacters ?? 0,
+                sceneActive,
+                sceneFallback = Pal4SkinCache.Enabled ? sceneTotal - sceneActive : 0
+            });
         }
 
         if (_game is not { } game)
@@ -1251,7 +1282,7 @@ public partial class APal4Driver : AActor
 
     private bool TickGameMenu(Pal4GameSession game, bool openFromTouch)
     {
-        if (_audioMenu is { } audio)
+        if (_presentationMenu is { } presentation)
         {
             // The game menu stays behind the panel; drop any clicks/Tab action
             // it captured so closing the panel cannot replay a stale command.
@@ -1260,7 +1291,7 @@ public partial class APal4Driver : AActor
                 while (behind.ConsumeClickedButton(out _)) { }
             }
 
-            if (!audio.Tick()) CloseAudioMenu();
+            if (presentation.TryConsumeAction(out string action)) HandleGameMenuAction(game, action);
             return true;
         }
         if (_gameMenu is { } menu)
@@ -1326,18 +1357,13 @@ public partial class APal4Driver : AActor
                 OpenStoryMenu(withMazeExits: true);
                 return "ok";
             case "pal4_menu_audio" when _gameMenu != null:
-                if (_audioMenu != null) return "ok";
-                _audioMenu = Pal4AudioMenu.TryCreate(AudioSettings,
+                _presentationMenu ??= Pal4PresentationMenu.TryCreate(AudioSettings,
                     () => ApplyAudioSettings(save: true));
-                return _audioMenu != null ? "ok" : "unavailable";
-            case "pal4_audio_close" when _audioMenu != null:
-                CloseAudioMenu();
+                return _presentationMenu != null ? "ok" : "unavailable";
+            case "pal4_audio_close" when _presentationMenu != null:
+                ClosePresentationMenu();
                 return "ok";
-            case "pal4_audio_bgm_minus" when _audioMenu != null:
-            case "pal4_audio_bgm_plus" when _audioMenu != null:
-            case "pal4_audio_voice_minus" when _audioMenu != null:
-            case "pal4_audio_voice_plus" when _audioMenu != null:
-                return _audioMenu.HandleAction(action) ? "ok" : "unavailable";
+            case "pal4_presentation_resume" when _presentationMenu != null:
             case "pal4_menu_resume" when _gameMenu != null:
                 RemoveGameMenu();
                 RestoreGameplayInput();
@@ -1347,6 +1373,8 @@ public partial class APal4Driver : AActor
                 ReturnToPal4Title();
                 return "ok";
             default:
+                if (_presentationMenu is { } settings)
+                    return settings.HandleAudioAction(action) ? "ok" : settings.HandleGraphicsAction(action) ?? "unavailable";
                 return "unavailable";
         }
     }
@@ -1375,7 +1403,7 @@ public partial class APal4Driver : AActor
 
     private void RemoveGameMenu()
     {
-        CloseAudioMenu();
+        ClosePresentationMenu();
         if (_gameMenu == null) return;
         URuntimeJsonWidgetLibrary.RemoveJsonWidget(_gameMenu);
         _gameMenu = null;
@@ -1526,23 +1554,30 @@ public partial class APal4Driver : AActor
         // Keep the frame under ~8ms; each item may decode a DDS and create a
         // procedural mesh section, so check the clock between items.
         _worldLoadClock.Restart();
+        bool playerDone = TryFinishPlayerLoading();
         while (_worldLoadClock.ElapsedMilliseconds < 8)
         {
             bool worldDone = _worldView?.UploadComplete != false;
             bool entitiesDone = _sceneEntities is not { } entities || !entities.BuildActive;
             if (worldDone && entitiesDone)
             {
-                CompleteWorldLoading();
-                return;
+                if (playerDone)
+                {
+                    CompleteWorldLoading();
+                    return;
+                }
+                break;
             }
 
             if (!worldDone)
             {
                 _worldView!.StepUpload(1);
             }
-            else if (_sceneEntities is { } pendingEntities)
+            else if (_sceneEntities is { } pendingEntities && pendingEntities.StepScene(1) == 0)
             {
-                pendingEntities.StepScene(1);
+                // Give the Loading UI another frame when a worker is still
+                // preparing the next model.
+                break;
             }
         }
 
@@ -1573,7 +1608,9 @@ public partial class APal4Driver : AActor
         int worldDone = _worldView?.UploadDone ?? 0;
         int entityTotal = _sceneEntities?.BuildTotal ?? 0;
         int entityDone = _sceneEntities?.BuildDone ?? 0;
-        int total = worldTotal + entityTotal;
+        bool playerDone = _playerView?.Ready != false;
+        int playerTotal = _playerView != null ? 1 : 0;
+        int total = worldTotal + entityTotal + playerTotal;
         if (total <= 0) return;
 
         bool worldComplete = worldDone >= worldTotal;
@@ -1590,6 +1627,11 @@ public partial class APal4Driver : AActor
             phase = "角色与物件加载中";
             detail = _sceneEntities?.CurrentTask ?? string.Empty;
         }
+        else if (!playerDone)
+        {
+            phase = "角色与物件加载中";
+            detail = "正在准备主角动作";
+        }
         else
         {
             phase = "场景就绪";
@@ -1598,7 +1640,7 @@ public partial class APal4Driver : AActor
         }
 
         _sceneLoading.SetTask(phase, detail);
-        _sceneLoading.SetProgress((float)(worldDone + entityDone) / total);
+        _sceneLoading.SetProgress((float)(worldDone + entityDone + (playerDone ? playerTotal : 0)) / total);
     }
 
     private void PlayEffect(Pal4EffectPlay request)
@@ -2870,8 +2912,27 @@ public partial class APal4Driver : AActor
             UnrealSharp.Log.UnrealLogger.LogError("Pal4", $"[pal4] player model unavailable: {error.Message}");
         }
 
+        CreateFallbackPlayerMesh();
+    }
+
+    private bool TryFinishPlayerLoading()
+    {
+        if (_playerView == null) return true;
+        try { return _playerView.TryFinishLoading(); }
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException)
+        {
+            UnrealSharp.Log.UnrealLogger.LogError("Pal4", $"[pal4] player model unavailable: {error.Message}");
+            _playerView.Dispose();
+            _playerView = null;
+            CreateFallbackPlayerMesh();
+            return true;
+        }
+    }
+
+    private void CreateFallbackPlayerMesh()
+    {
         UStaticMeshComponent mesh =
-            _player.AddComponentByClass<UStaticMeshComponent>(false, new FTransform());
+            _player!.AddComponentByClass<UStaticMeshComponent>(false, new FTransform());
         mesh.SetStaticMesh(UObject.StaticLoadObject<UStaticMesh>("/Engine/BasicShapes/Cylinder.Cylinder"));
         mesh.RelativeScale3D = new FVector(0.6f, 0.6f, 1.8f);
         mesh.RelativeLocation = new FVector(0, 0, 90);

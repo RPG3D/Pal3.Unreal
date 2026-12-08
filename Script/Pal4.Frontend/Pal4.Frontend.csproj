@@ -15,6 +15,9 @@
     <Reference Include="Pal4EffectRenderer">
       <HintPath>../../Binaries/Managed/net10.0/Pal4EffectRenderer.dll</HintPath>
     </Reference>
+    <Reference Include="RuntimeSkinRenderer">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeSkinRenderer.dll</HintPath>
+    </Reference>
     <Reference Include="RuntimeWidgetLayout">
       <HintPath>../../Binaries/Managed/net10.0/RuntimeWidgetLayout.dll</HintPath>
     </Reference>

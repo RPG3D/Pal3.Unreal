@@ -18,6 +18,11 @@
 			"LoadingPhase": "PostConfigInit"
 		},
 		{
+			"Name": "RuntimeSkinRenderer",
+			"Type": "Runtime",
+			"LoadingPhase": "PostConfigInit"
+		},
+		{
 			"Name": "RuntimeWidgetLayout",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"

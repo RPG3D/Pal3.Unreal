@@ -1,6 +1,14 @@
 # PAL4 GPU 蒙皮研究（2026-12-05）
 
-状态：研究归档，未实施。LOD 后 CPU 蒙皮已不是主瓶颈；建议先做 BSP draw 合并，再择机评估本方案。
+2026-12-08 已接入运行时 GPU 蒙皮。Loading 阶段在后台读取原版 ANM 并打包网格、关节层级和关键帧，游戏线程轮询结果并提交 UE 资源。同地图内使用同一模型的角色共享数据。C# 提交动作编号、时间和武器显示状态，计算着色器在 GPU 上求骨骼姿势，顶点着色器执行蒙皮。
+
+以 `-Pal4GpuSkinning` 启动可在 Loading 阶段准备 GPU 数据。常规启动默认走 CPU。在已预载数据的同一现场用 `skinning cpu` 或 `skinning gpu` 切换。先用 `skinning stats` 确认 `switching=false` 和 `pending=0`，再开始采样。CPU 模式的 `sceneActive` 应为 0。GPU 模式的 `sceneFallback` 显示仍走 CPU 的队友和 NPC 数量，主角通过 `playerActive` 单独确认。
+
+独立 Vulkan 测试覆盖云天河原版 56 个动作的 225 个姿势，包含 134 根骨骼及挂点。RX 6800 XT 和 Adreno 830 与 CPU 参考值的最大矩阵分量差分别为 0.000376 和 0.000084。四名队员的 193 个原版动作全部装入当次预载，总关键帧与骨架数据约 59 MiB。
+
+Android 首包在索引绘制时出现 Vulkan 存储缓冲区描述符缺失，角色不可见。蒙皮矩阵改由顶点工厂 uniform buffer 的资源表绑定。修复包在 Adreno 830 的寿阳城同一机位完成 GPU、CPU、GPU 切换，主角和视野内 NPC 正常显示，日志中未再出现该告警。Win64 编辑器 PIE 在同一场景也通过了 GPU、CPU 画面对照。Android 同机位性能仍待测量。
+
+以下为 2026-12-05 的研究记录，当时拟由 CPU 写入骨骼矩阵。
 
 ## 1. 背景与当前数据
 
