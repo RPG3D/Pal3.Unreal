@@ -11,14 +11,12 @@ SharpDemo accompanies the UnrealSharp mobile port. It uses real gameplay to test
 | Sword and Fairy 3 | Sword and Fairy 3 Gaiden |
 |:---:|:---:|
 | <a href="Docs/images/pal3-android-2x.png"><img src="Docs/images/pal3-android-2x-thumb.jpg" width="400" alt="Sword and Fairy 3 gameplay on Android"></a> | <a href="Docs/images/pal3a-android-2x.png"><img src="Docs/images/pal3a-android-2x-thumb.jpg" width="400" alt="Sword and Fairy 3 Gaiden gameplay on Android"></a> |
-| **Sword and Fairy 4 · Chenzhou** | **Sword and Fairy 4 · Forbidden Grounds** |
-| <a href="Docs/images/pal4-android-2x.png"><img src="Docs/images/pal4-android-2x-thumb.jpg" width="400" alt="Sword and Fairy 4 dialogue in Chenzhou"></a> | <a href="Docs/images/pal4-ice-sanctum-android-2x.png"><img src="Docs/images/pal4-ice-sanctum-android-2x-thumb.jpg" width="400" alt="Sword and Fairy 4: Xuanxiao encased in ice at the Qionghua Sect's forbidden grounds"></a> |
 
 ## iPad gameplay (Mono interpreter)
 
-**Sword and Fairy 4 · Chenzhou**
-
-<a href="Docs/images/pal4-chenzhou-ipad.png"><img src="Docs/images/pal4-chenzhou-ipad-thumb.jpg" width="600" alt="Sword and Fairy 4 dialogue in Chenzhou on iPad"></a>
+| Sword and Fairy 4 · Chenzhou | Sword and Fairy 4 · Forbidden Grounds |
+|:---:|:---:|
+| <a href="Docs/images/pal4-chenzhou-ipad.png"><img src="Docs/images/pal4-chenzhou-ipad-thumb.jpg" width="400" alt="Sword and Fairy 4 dialogue in Chenzhou on iPad"></a> | <a href="Docs/images/pal4-ice-sanctum-ipad.png"><img src="Docs/images/pal4-ice-sanctum-ipad-thumb.jpg" width="400" alt="Sword and Fairy 4 on iPad: Xuanxiao encased in ice at the Qionghua Sect's forbidden grounds"></a> |
 
 ## Why UnrealSharp and Pal3.Unity
 
