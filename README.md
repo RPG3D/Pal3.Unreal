@@ -6,13 +6,19 @@
 
 SharpDemo 是 UnrealSharp 移动端移植的配套工程，通过实际游戏验证 C# 与 UE5 的绑定、托管程序集打包，以及 Mono 和移动端 CoreCLR 运行时。游戏菜单可选择《仙剑奇侠传三》《仙剑奇侠传三外传·问情篇》和《仙剑奇侠传四》。[UnrealSharp 上游](https://github.com/UnrealSharp/UnrealSharp)
 
-## Android 实机画面
+## Android 实机画面（Mono JIT）
 
 | 仙剑奇侠传三 | 问情篇 |
 |:---:|:---:|
 | <a href="Docs/images/pal3-android-2x.png"><img src="Docs/images/pal3-android-2x-thumb.jpg" width="400" alt="仙剑奇侠传三 Android 实机画面"></a> | <a href="Docs/images/pal3a-android-2x.png"><img src="Docs/images/pal3a-android-2x-thumb.jpg" width="400" alt="问情篇 Android 实机画面"></a> |
 | **仙剑奇侠传四 · 陈州城** | **仙剑奇侠传四 · 后山禁地** |
 | <a href="Docs/images/pal4-android-2x.png"><img src="Docs/images/pal4-android-2x-thumb.jpg" width="400" alt="仙剑奇侠传四，陈州城剧情画面"></a> | <a href="Docs/images/pal4-ice-sanctum-android-2x.png"><img src="Docs/images/pal4-ice-sanctum-android-2x-thumb.jpg" width="400" alt="仙剑奇侠传四，琼华派后山禁地与冰中的玄霄"></a> |
+
+## iPad 实机画面（Mono interp）
+
+**仙剑奇侠传四 · 陈州城**
+
+<a href="Docs/images/pal4-chenzhou-ipad.png"><img src="Docs/images/pal4-chenzhou-ipad-thumb.jpg" width="600" alt="仙剑奇侠传四在 iPad 上的陈州城剧情画面"></a>
 
 ## 为什么选择 UnrealSharp 和 Pal3.Unity
 
