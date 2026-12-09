@@ -15,6 +15,8 @@ public sealed class Pal3GameModule : IGameModule
     {
         private APal3Driver? _driver;
 
+        public bool ReturnToLauncherRequested => _driver?.ReturnToLauncherRequested == true;
+
         public void Start()
         {
             _driver = UGameplayStatics.SpawnActor(actorType: new TSubclassOf<APal3Driver>(typeof(APal3Driver)),

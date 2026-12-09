@@ -14,5 +14,20 @@
     <ProjectReference Include="../Pal4.Core/Pal4.Core.csproj" />
     <!-- Same wire server as UE, without bringing the UE-facing host assembly into CLI. -->
     <Compile Include="../GameHost.Contracts/FileCommandServer.cs" Link="Automation/FileCommandServer.cs" />
+    <Reference Include="RuntimeBinkVideo">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeBinkVideo.dll</HintPath>
+    </Reference>
+    <Reference Include="RuntimeWidgetLayout">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeWidgetLayout.dll</HintPath>
+    </Reference>
+    <Reference Include="RuntimeSkinRenderer">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeSkinRenderer.dll</HintPath>
+    </Reference>
+    <Reference Include="Pal4EffectRenderer">
+      <HintPath>../../Binaries/Managed/net10.0/Pal4EffectRenderer.dll</HintPath>
+    </Reference>
+    <Reference Include="SharpDemo">
+      <HintPath>../../Binaries/Managed/net10.0/SharpDemo.dll</HintPath>
+    </Reference>
   </ItemGroup>
 </Project>

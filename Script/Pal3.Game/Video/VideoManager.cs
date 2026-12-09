@@ -151,7 +151,6 @@ namespace Pal3.Game.Video
         {
             if (_waiter != waiter) yield break;
             var cache = new FileInfo(path);
-            bool usesBinkCache = true;
             if (!cache.Exists || cache.Length == 0)
             {
                 if (!_preparations.TryGetValue(path, out Preparation? preparation))
@@ -173,15 +172,14 @@ namespace Pal3.Game.Video
                     yield break;
                 }
 
-                usesBinkCache = preparation.PlaybackPath == path;
                 path = preparation.PlaybackPath!;
             }
 
             if (_waiter != waiter) yield break;
-            // The 640x480 opening movie has 60-pixel black bands above and below the image.
-            bool isOpening = name.Equals("pal3op", StringComparison.OrdinalIgnoreCase);
-            FVector2D verticalUvRange = isOpening && usesBinkCache ? new(0.125, 0.875) : new(0, 1);
-            _video = URuntimeBinkVideoWidget.OpenVideo(path, 77, verticalUvRange, isOpening);
+            // Match the PAL4 widget: show the complete frame and letterbox it.
+            // The opening's 640x480 source already carries 60px bands; filling
+            // the viewport used to crop their edges away.
+            _video = URuntimeBinkVideoWidget.OpenVideo(path, 77, new FVector2D(0, 1), false);
             if (_video == null)
             {
                 Fail(waiter, $"UE could not open {path}");

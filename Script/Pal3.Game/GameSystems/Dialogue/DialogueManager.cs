@@ -246,7 +246,8 @@ namespace Pal3.Game.GameSystems.Dialogue
             _isSkipDialogueRequested = false;
 
             yield return PlayDialogueBackgroundPopAnimationAsync(true);
-            _isSkipDialogueRequested = false; // Ignore skip request during dialogue rendering animation
+            // Keep a continue request made during the short pop animation; it
+            // will be handled as soon as the text page starts.
 
             if (trackReactionTime) // Setup timer and start flashing animation
             {
@@ -276,7 +277,9 @@ namespace Pal3.Game.GameSystems.Dialogue
                     _isDialogueRenderingAnimationInProgress = false;
                     Pal3.Instance.StopCoroutine(renderDialogue);
                     dialogueTextUI.text = dialogue;
-                    yield return WaitForDialoguePageAsync();
+                    // The same continue press that interrupted typing now also
+                    // advances to the next line/page instead of being consumed
+                    // as "reveal full text only".
                 }
             }
 

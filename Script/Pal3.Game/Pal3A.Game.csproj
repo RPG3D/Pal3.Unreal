@@ -20,6 +20,12 @@
     <Reference Include="RuntimeBinkVideo">
       <HintPath>..\..\Binaries\Managed\net10.0\RuntimeBinkVideo.dll</HintPath>
     </Reference>
+    <Reference Include="RuntimeSkinRenderer">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeSkinRenderer.dll</HintPath>
+    </Reference>
+    <Reference Include="Pal4EffectRenderer">
+      <HintPath>../../Binaries/Managed/net10.0/Pal4EffectRenderer.dll</HintPath>
+    </Reference>
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Pal3.Core/Pal3A.Core.csproj" />

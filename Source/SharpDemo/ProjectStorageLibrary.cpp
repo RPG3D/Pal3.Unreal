@@ -132,6 +132,7 @@ FString UProjectStorageLibrary::SelectDesktopFolder(const FString& Title, const 
 			return SelectedFolder;
 		}
 	}
+	return FString();
 #elif PLATFORM_WINDOWS
 	if (!FWindowsPlatformMisc::CoInitialize()) return {};
 	ON_SCOPE_EXIT { FWindowsPlatformMisc::CoUninitialize(); };
@@ -163,6 +164,7 @@ FString UProjectStorageLibrary::SelectDesktopFolder(const FString& Title, const 
 	return SelectedFolder;
 #elif PLATFORM_MAC
 	return SelectMacDesktopFolder(Title, DefaultPath);
-#endif
+#else
 	return FString();
+#endif
 }

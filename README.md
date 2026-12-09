@@ -25,8 +25,27 @@ Pal3.Unity 有完整的 Unity 版本可作对照，代码分层清晰，便于�
 游戏需要自备原版数据。选中游戏后，按平台准备数据：
 
 - **Windows、macOS** 会自动查找 Steam 主库和其他游戏库。找不到有效数据时，在游戏中选择原版游戏目录。
-- **Android** 将数据放在下载目录下的 `PAL3`、`PAL3A` 或 `PAL4/gamedata`。Windows 可运行 `CopyGameDataToAndroid.bat all` 复制；首次运行按游戏提示授予文件访问权限。
-- **iOS** 通过游戏中的目录选择器选取已下载到本机的原版数据。
+- **Android** 读取下载目录下的 `PAL3`、`PAL3A`、`PAL4/gamedata`；**iOS** 读取应用 Documents 下的同名目录，也可用游戏内目录选择器。
+
+复制数据（目标文件大小一致时自动跳过）：
+
+Windows：
+
+```bat
+CopyGameDataToMobile.bat
+CopyGameDataToMobile.bat android all
+CopyGameDataToMobile.bat ios pal4
+```
+
+macOS：
+
+```bash
+./CopyGameDataToMobile.sh
+./CopyGameDataToMobile.sh android all
+./CopyGameDataToMobile.sh ios pal4
+```
+
+Windows 复制到 iOS 需要 Python + pymobiledevice3；PAL4 可选 MP4 放在 `Saved/Movies/PAL4-movies`。旧的 `CopyGameDataToAndroid.bat` / `CopyGameDataToIOS.*` 仍然可用。
 
 ## 开发
 

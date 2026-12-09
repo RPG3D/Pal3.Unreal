@@ -106,6 +106,19 @@ internal sealed class Pal4MoviePlayback(string dataRoot, string cacheDirectory, 
         }
 
         string key = name.ToLowerInvariant();
+
+        // PAL4 ships Bink 1 movies; the iOS BinkMedia SDK only decodes Bink 2,
+        // and iOS has no ffmpeg/VLC to transcode on device. A movies folder
+        // next to gamedata may hold pre-converted H.264 MP4s; prefer it so the
+        // same PAL4 data layout works on every platform.
+        string movieRoot = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(dataRoot)) ?? dataRoot;
+        string preparedPath = Path.Combine(movieRoot, "movies", key + ".mp4");
+        if (new FileInfo(preparedPath) is { Exists: true, Length: > 0 })
+        {
+            _cachePath = preparedPath;
+            return;
+        }
+
         string cachePath = Path.Combine(cacheDirectory, key + ".mp4");
         _cachePath = cachePath;
         if (new FileInfo(cachePath) is { Exists: true, Length: > 0 }) return;

@@ -12,6 +12,21 @@
     <!-- Shared managed LZO1X decompressor already used by the PAL3 CPK reader.
          PAL4 CPK entries are LZO-compressed with the same variant. -->
     <Compile Include="../Pal3.Core/DataReader/Cpk/Lzo/MiniLzo.cs" Link="Archive/MiniLzo.cs" />
+    <Reference Include="RuntimeBinkVideo">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeBinkVideo.dll</HintPath>
+    </Reference>
+    <Reference Include="RuntimeWidgetLayout">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeWidgetLayout.dll</HintPath>
+    </Reference>
+    <Reference Include="RuntimeSkinRenderer">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeSkinRenderer.dll</HintPath>
+    </Reference>
+    <Reference Include="Pal4EffectRenderer">
+      <HintPath>../../Binaries/Managed/net10.0/Pal4EffectRenderer.dll</HintPath>
+    </Reference>
+    <Reference Include="SharpDemo">
+      <HintPath>../../Binaries/Managed/net10.0/SharpDemo.dll</HintPath>
+    </Reference>
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Pal4Tests" />

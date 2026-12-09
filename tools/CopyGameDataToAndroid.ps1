@@ -6,7 +6,10 @@ param(
     [string]$Pal3Path = $env:PAL3_DATA_PATH,
     [string]$Pal3APath = $env:PAL3A_DATA_PATH,
     [string]$Pal4Path = $env:PAL4_DATA_PATH,
+    [string]$Pal4MoviesPath = $env:PAL4_MOVIES_PATH,
     [string]$AdbPath,
+    [switch]$IfAvailable,
+    [switch]$AllDevices,
     [switch]$DryRun,
     [switch]$Help
 )
@@ -24,7 +27,11 @@ CopyGameDataToAndroid.bat [all|pal3|pal3a|pal4] [options]
   -Pal3Path PATH       Override the original PAL3 install directory.
   -Pal3APath PATH      Override the original PAL3A install directory.
   -Pal4Path PATH       Override the PAL4 install directory or gamedata itself.
+  -Pal4MoviesPath PATH Pre-converted PAL4 MP4 directory
+                       (default: Saved\Movies\PAL4-movies when present).
   -AdbPath PATH        Override adb.exe (otherwise PATH/Android SDK).
+  -IfAvailable         Exit 2 if adb or Android devices are unavailable.
+  -AllDevices          Sync every connected device unless -Serial is set.
 
 Scans X:\Program Files (x86)\Steam\steamapps\common on each mounted drive.
 PAL3_DATA_PATH/PAL3A_DATA_PATH/PAL4_DATA_PATH are also accepted as overrides.
@@ -64,70 +71,9 @@ function Read-RemoteSizes([string]$Directory) {
     return ,$sizes
 }
 
-try {
-    if ($AdbPath) { $script:adb = (Get-Item -LiteralPath $AdbPath).FullName }
-    elseif (Get-Command adb.exe -ErrorAction SilentlyContinue) { $script:adb = (Get-Command adb.exe).Source }
-    else {
-        $sdkRoots = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, "$env:LOCALAPPDATA\Android\Sdk")
-        $script:adb = $sdkRoots | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'platform-tools\adb.exe' } |
-            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-        if (-not $script:adb) { throw 'adb.exe not found. Install Android platform-tools or pass -AdbPath.' }
-    }
-    $script:deviceArgs = @()
-    $deviceList = @(Invoke-Adb -Arguments @('devices'))
-    $devices = @($deviceList | ForEach-Object { if ($_ -match '^(\S+)\s+device(?:\s|$)') { $Matches[1] } })
-    if (-not $Serial) {
-        if ($devices.Count -ne 1) { throw 'Connect exactly one authorized device, or pass -Serial. Check adb devices.' }
-        $Serial = $devices[0]
-    }
-    if ($devices -cnotcontains $Serial) { throw "Device $Serial is not online/authorized. Check adb devices." }
-    $script:deviceArgs = @('-s', $Serial)
-    $tar = Get-Command tar.exe -ErrorAction SilentlyContinue
-    Write-Host "Device: $Serial"
-
-    $libraries = @(Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -match '^[A-Za-z]:\\$' } |
-        ForEach-Object { Join-Path $_.Root 'Program Files (x86)\Steam\steamapps\common' } |
-        Where-Object { Test-Path -LiteralPath $_ -PathType Container })
-    $definitions = @(
-        @{ Id = 'pal3'; Folder = 'PAL3'; Override = $Pal3Path; Marker = 'basedata\basedata.cpk' },
-        @{ Id = 'pal3a'; Folder = 'PAL3A'; Override = $Pal3APath; Marker = 'basedata\basedata.cpk' },
-        @{ Id = 'pal4'; Folder = 'Chinese Paladin 4'; Override = $Pal4Path; Marker = 'gamedata\script.cpk' }
-    )
-    $plans = @()
-    # Validate all selected sources before writing anything to the device.
-    foreach ($definition in $definitions) {
-        if ($Game -ne 'all' -and $Game -ne $definition.Id) { continue }
-        $candidates = if ($definition.Override) { @($definition.Override) }
-            else { @($libraries | ForEach-Object { Join-Path $_ $definition.Folder }) }
-        $source = $null
-        foreach ($candidate in $candidates) {
-            if ($definition.Id -eq 'pal4' -and (Test-Path -LiteralPath (Join-Path $candidate 'script.cpk') -PathType Leaf)) {
-                $source = (Get-Item -LiteralPath $candidate).FullName; break
-            }
-            if (Test-Path -LiteralPath (Join-Path $candidate $definition.Marker) -PathType Leaf) {
-                $source = (Get-Item -LiteralPath $candidate).FullName
-                if ($definition.Id -eq 'pal4') { $source = Join-Path $source 'gamedata' }
-                break
-            }
-        }
-        if (-not $source) { throw "Cannot find $($definition.Id) data. Use -$($definition.Id)Path to select its source." }
-        $source = $source.TrimEnd([char[]]'\/')
-        if ($definition.Id -eq 'pal4') {
-            if (-not (Test-Path -LiteralPath (Join-Path $source 'scenedata.cpk') -PathType Leaf)) { throw 'PAL4 scenedata.cpk is missing.' }
-            $files = @(Get-ChildItem -LiteralPath $source -Recurse -File)
-            $destination = '/sdcard/Download/PAL4/gamedata'
-        }
-        else {
-            $files = @(foreach ($folder in @('basedata', 'scene', 'music', 'movie', 'snd')) {
-                $path = Join-Path $source $folder
-                if (-not (Test-Path -LiteralPath $path -PathType Container)) { throw "Missing data folder: $path" }
-                Get-ChildItem -LiteralPath $path -Recurse -File
-            })
-            $destination = '/sdcard/Download/' + $definition.Id.ToUpperInvariant()
-        }
-        $plans += @{ Id = $definition.Id; Source = $source; Destination = $destination; Files = $files }
-    }
-
+function Copy-ToDevice([string]$TargetSerial, [object[]]$Plans, $Tar) {
+    $script:deviceArgs = @('-s', $TargetSerial)
+    Write-Host "Device: $TargetSerial"
     [long]$totalCopied = 0; [long]$totalSkipped = 0; [long]$totalBytes = 0
     foreach ($plan in $plans) {
         Write-Host "`n[$($plan.Id)] $($plan.Source) -> $($plan.Destination)"
@@ -207,6 +153,118 @@ try {
     }
     $mode = if ($DryRun) { 'DRY RUN (no writes)' } else { 'DONE' }
     Write-Host ("`n{0}: {1} skipped; {2} copied/planned; {3:N1} MiB transferred/planned." -f $mode, $totalSkipped, $totalCopied, ($totalBytes / 1MB))
+}
+
+try {
+    try {
+        if ($AdbPath) { $script:adb = (Get-Item -LiteralPath $AdbPath).FullName }
+        elseif (Get-Command adb.exe -ErrorAction SilentlyContinue) { $script:adb = (Get-Command adb.exe).Source }
+        else {
+            $sdkRoots = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, "$env:LOCALAPPDATA\Android\Sdk")
+            $script:adb = $sdkRoots | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'platform-tools\adb.exe' } |
+                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+            if (-not $script:adb) { throw 'adb.exe not found. Install Android platform-tools or pass -AdbPath.' }
+        }
+    }
+    catch {
+        if ($IfAvailable -and -not $AdbPath) {
+            Write-Host 'Android: no adb/device, skipped.'
+            exit 2
+        }
+        throw
+    }
+    $script:deviceArgs = @()
+    $deviceList = @(Invoke-Adb -Arguments @('devices'))
+    $devices = @($deviceList | ForEach-Object { if ($_ -match '^(\S+)\s+device(?:\s|$)') { $Matches[1] } })
+    if ($devices.Count -eq 0 -and $IfAvailable) {
+        Write-Host 'Android: no connected device, skipped.'
+        exit 2
+    }
+    if ($Serial) {
+        if ($devices -cnotcontains $Serial) { throw "Device $Serial is not online/authorized. Check adb devices." }
+        $targetSerials = @($Serial)
+    }
+    elseif ($AllDevices -and $devices.Count -gt 0) {
+        $targetSerials = $devices
+    }
+    else {
+        if ($devices.Count -ne 1) { throw 'Connect exactly one authorized device, or pass -Serial. Check adb devices.' }
+        $targetSerials = @($devices[0])
+    }
+    $tar = Get-Command tar.exe -ErrorAction SilentlyContinue
+
+    $libraries = @(Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -match '^[A-Za-z]:\\$' } |
+        ForEach-Object { Join-Path $_.Root 'Program Files (x86)\Steam\steamapps\common' } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+    $definitions = @(
+        @{ Id = 'pal3'; Folder = 'PAL3'; Override = $Pal3Path; Marker = 'basedata\basedata.cpk' },
+        @{ Id = 'pal3a'; Folder = 'PAL3A'; Override = $Pal3APath; Marker = 'basedata\basedata.cpk' },
+        @{ Id = 'pal4'; Folder = 'Chinese Paladin 4'; Override = $Pal4Path; Marker = 'gamedata\script.cpk' }
+    )
+    $plans = @()
+    # Validate all selected sources before writing anything to the device.
+    foreach ($definition in $definitions) {
+        if ($Game -ne 'all' -and $Game -ne $definition.Id) { continue }
+        $candidates = if ($definition.Override) { @($definition.Override) }
+            else { @($libraries | ForEach-Object { Join-Path $_ $definition.Folder }) }
+        $source = $null
+        foreach ($candidate in $candidates) {
+            if ($definition.Id -eq 'pal4' -and (Test-Path -LiteralPath (Join-Path $candidate 'script.cpk') -PathType Leaf)) {
+                $source = (Get-Item -LiteralPath $candidate).FullName; break
+            }
+            if (Test-Path -LiteralPath (Join-Path $candidate $definition.Marker) -PathType Leaf) {
+                $source = (Get-Item -LiteralPath $candidate).FullName
+                if ($definition.Id -eq 'pal4') { $source = Join-Path $source 'gamedata' }
+                break
+            }
+        }
+        if (-not $source) { throw "Cannot find $($definition.Id) data. Use -$($definition.Id)Path to select its source." }
+        $source = $source.TrimEnd([char[]]'\/')
+        if ($definition.Id -eq 'pal4') {
+            if (-not (Test-Path -LiteralPath (Join-Path $source 'scenedata.cpk') -PathType Leaf)) { throw 'PAL4 scenedata.cpk is missing.' }
+            $files = @(Get-ChildItem -LiteralPath $source -Recurse -File)
+            $destination = '/sdcard/Download/PAL4/gamedata'
+        }
+        else {
+            $files = @(foreach ($folder in @('basedata', 'scene', 'music', 'movie', 'snd')) {
+                $path = Join-Path $source $folder
+                if (-not (Test-Path -LiteralPath $path -PathType Container)) { throw "Missing data folder: $path" }
+                Get-ChildItem -LiteralPath $path -Recurse -File
+            })
+            $destination = '/sdcard/Download/' + $definition.Id.ToUpperInvariant()
+        }
+        $plans += @{ Id = $definition.Id; Source = $source; Destination = $destination; Files = $files }
+    }
+
+    if ($Game -eq 'all' -or $Game -eq 'pal4') {
+        $movies = if ($Pal4MoviesPath) { $Pal4MoviesPath } else {
+            Join-Path (Split-Path -Parent $PSScriptRoot) 'Saved\Movies\PAL4-movies'
+        }
+        if ($Pal4MoviesPath -and -not (Test-Path -LiteralPath $movies -PathType Container)) {
+            throw "PAL4 movie directory not found: $movies"
+        }
+        if (Test-Path -LiteralPath $movies -PathType Container) {
+            $movieFiles = @(Get-ChildItem -LiteralPath $movies -Filter '*.mp4' -File)
+            if ($movieFiles.Count -gt 0) {
+                $plans += @{
+                    Id = 'pal4'; Source = (Get-Item -LiteralPath $movies).FullName
+                    Destination = '/sdcard/Download/PAL4/movies'; Files = $movieFiles
+                }
+            }
+        }
+    }
+
+    $failed = $false
+    foreach ($targetSerial in $targetSerials) {
+        try {
+            Copy-ToDevice $targetSerial $plans $tar
+        }
+        catch {
+            Write-Host "[ERROR] Android device ${targetSerial}: $($_.Exception.Message)" -ForegroundColor Red
+            $failed = $true
+        }
+    }
+    if ($failed) { exit 1 }
     exit 0
 }
 catch {

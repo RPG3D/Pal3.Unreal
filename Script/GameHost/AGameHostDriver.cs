@@ -14,6 +14,8 @@ namespace GameHost;
 [UClass]
 public partial class AGameHostDriver : AActor
 {
+    private const string ShowLauncherOption = "GameHostShowLauncher";
+
     private GameCatalog? _catalog;
     private IGameSession? _session;
     private string? _runningGame;
@@ -34,7 +36,9 @@ public partial class AGameHostDriver : AActor
                 Path.Combine(UProjectFileLibrary.SavedDirectory, "GameHost/GamePaths.ini"));
             _catalog = new GameCatalog();
             GameHostServices.Catalog = _catalog;
-            if (!UnrealSharp.Engine.SystemLibrary.ParseParam(UnrealSharp.Engine.SystemLibrary.CommandLine, "GameHostAutostart"))
+            bool showLauncher = UGameplayStatics.GameMode is { } gameMode &&
+                UGameplayStatics.HasOption(gameMode.OptionsString, ShowLauncherOption);
+            if (showLauncher || !SystemLibrary.ParseParam(SystemLibrary.CommandLine, "GameHostAutostart"))
             {
                 ShowLauncher();
                 return;
@@ -180,6 +184,18 @@ public partial class AGameHostDriver : AActor
         if (_session?.ReturnToLauncherRequested == true)
         {
             StopSession();
+
+            // A game session can create actors outside its session actor (PAL3's
+            // scene geometry, camera and resource initializer). Reloading the map
+            // gives the next launcher a clean world; AScriptGameMode respawns this
+            // driver on BeginPlay, which shows the launcher again.
+            string level = UGameplayStatics.GetCurrentLevelName();
+            if (!string.IsNullOrEmpty(level))
+            {
+                UGameplayStatics.OpenLevel(new FName(level), true, ShowLauncherOption);
+                return;
+            }
+
             ShowLauncher();
             return;
         }

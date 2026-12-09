@@ -29,16 +29,21 @@ namespace ManagedSharpDemo
     {
         private double _lastWorldRealTime;
 
+        /// <summary>Set by the menu's "back to game list" action; the host then stops this session.</summary>
+        internal bool ReturnToLauncherRequested { get; private set; }
+
 #if PAL3A
         public APal3ADriver()
 #else
         public APal3Driver()
 #endif
         {
-            _startMenu = new(_touchStick);
+            _startMenu = new(_touchStick, RequestReturnToLauncher);
             _automation = new(_touchStick);
             // AActor ticks by default (CanEverTick/StartWithTickEnabled) - nothing to enable.
         }
+
+        private void RequestReturnToLauncher() => ReturnToLauncherRequested = true;
 
         public override void BeginPlay()
         {

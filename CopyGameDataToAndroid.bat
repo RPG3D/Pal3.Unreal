@@ -1,12 +1,7 @@
 @echo off
 setlocal
-if /i "%~1"=="--help" goto help
-if "%~1"=="/?" goto help
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\CopyGameDataToAndroid.ps1" %*
+rem Compatibility wrapper; use CopyGameDataToMobile.bat android for the unified entry.
+call "%~dp0CopyGameDataToMobile.bat" android %*
 set "COPY_RESULT=%ERRORLEVEL%"
 if "%~1"=="" pause
 exit /b %COPY_RESULT%
-
-:help
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\CopyGameDataToAndroid.ps1" -Help
-exit /b %ERRORLEVEL%

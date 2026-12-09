@@ -7,6 +7,7 @@ using Pal3.Game;
 using Pal3.Game.Data;
 using Pal3.Game.Dev;
 using Pal3.Game.Scene;
+using Pal3.Game.Settings;
 using Pal3.Game.State;
 using UnrealSharp.Engine;
 using UnrealSharp.CoreUObject;
@@ -17,7 +18,7 @@ using UnrealSharp.Core;
 
 namespace ManagedSharpDemo
 {
-    internal sealed class Pal3StartMenu(Pal3TouchStick touchStick)
+    internal sealed class Pal3StartMenu(Pal3TouchStick touchStick, Action requestReturnToLauncher)
     {
         private enum Page { Home, Scenes, Story, Saves }
 
@@ -43,6 +44,7 @@ namespace ManagedSharpDemo
         ];
 
         private URuntimeJsonWidget? _widget;
+        private Pal3PresentationMenu? _presentation;
         private Page _page;
         private int _storyPage;
         private (string City, string Scene)[]? _sceneEntries;
@@ -93,6 +95,23 @@ namespace ManagedSharpDemo
                     Show(pc, Page.Home);
                 }
                 return atTitle || _widget != null;
+            }
+
+            if (_presentation != null)
+            {
+                if (_presentation.TryConsumeAction(out string presentationAction))
+                {
+                    if (presentationAction is "pal3_audio_close" or "pal3_presentation_resume")
+                    {
+                        ClosePresentation(pc, presentationAction == "pal3_presentation_resume");
+                        return true;
+                    }
+
+                    if (!_presentation.HandleAudioAction(presentationAction))
+                        _presentation.HandleGraphicsAction(presentationAction);
+                }
+                // The settings panel is modal: do not let clicks reach the menu behind it.
+                return true;
             }
 
             string id = Pal3UiLayout.ConsumeClick(_widget);
@@ -146,9 +165,8 @@ namespace ManagedSharpDemo
                     Pal3Boot.AutoDialogueEnabled = !Pal3Boot.AutoDialogueEnabled;
                     Show(pc, _page);
                     return;
-                case "transparent_sticks" when Pal3TouchStick.IsSupported:
-                    touchStick.FullyTransparent = !touchStick.FullyTransparent;
-                    Show(pc, _page);
+                case "presentation":
+                    OpenPresentation(pc);
                     return;
                 case "language":
                     string language = URuntimeJsonWidgetLibrary.Language.StartsWith("en", StringComparison.OrdinalIgnoreCase)
@@ -167,6 +185,10 @@ namespace ManagedSharpDemo
                     return;
                 }
                 case "resume": Close(pc); return;
+                case "exit_host":
+                    requestReturnToLauncher();
+                    Close(pc);
+                    return;
             }
             if (!_canTransition) return;
 
@@ -501,8 +523,29 @@ namespace ManagedSharpDemo
             if (pc != null) Show(pc, _page);
         }
 
+        private void OpenPresentation(APlayerController pc)
+        {
+            if (_presentation != null) return;
+            GameSettings settings = ServiceLocator.Instance.Get<GameSettings>();
+            _presentation = Pal3PresentationMenu.TryCreate(settings, touchStick);
+            if (_presentation == null)
+            {
+                _status = new FText("无法显示表现设置。");
+                Show(pc, _page);
+            }
+        }
+
+        private void ClosePresentation(APlayerController pc, bool resume)
+        {
+            _presentation?.Dispose();
+            _presentation = null;
+            if (resume) Close(pc);
+        }
+
         public void Close(APlayerController pc)
         {
+            _presentation?.Dispose();
+            _presentation = null;
             if (_widget == null) return;
             RemoveWidget();
             _status = null;
@@ -540,15 +583,15 @@ namespace ManagedSharpDemo
                 bool available = GameHostServices.Catalog.IsAvailable(variant);
                 string state = variant;
                 if (!variant.Equals(Pal3.Game.Constants.GameConstants.AppName, StringComparison.OrdinalIgnoreCase))
-                    state += " · 重启生效";
+                    state += " · 返回游戏列表后生效";
                 if (!available) state += " · 未安装";
                 Pal3UiText.Set(widget, "variant", "menu.variant_state", "游戏版本 · {State}",
                     Pal3UiText.Text("State", state));
             }
-            widget.SetElementVisible("transparent_sticks", Pal3TouchStick.IsSupported);
-            if (Pal3TouchStick.IsSupported)
-                Pal3UiText.Set(widget, "transparent_sticks", "menu.sticks_state", "摇杆全透明 · {State}",
-                    Pal3UiText.Text("State", OnOff(touchStick.FullyTransparent)));
+            widget.SetElementVisible("exit_host", true);
+            Pal3UiText.Set(widget, "exit_host", "host.back_to_list", "返回游戏列表");
+            widget.SetElementVisible("presentation", true);
+            Pal3UiText.Set(widget, "presentation", "menu.presentation", "表现设置");
             widget.SetElementVisible("resume", !atTitle);
             widget.SetElementVisible("new", _canTransition);
             widget.SetElementVisible("saves", _canTransition);

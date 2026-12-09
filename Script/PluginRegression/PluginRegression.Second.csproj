@@ -17,5 +17,11 @@
     <Reference Include="SharpDemo">
       <HintPath>../../Binaries/Managed/net10.0/SharpDemo.dll</HintPath>
     </Reference>
+    <Reference Include="RuntimeSkinRenderer">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeSkinRenderer.dll</HintPath>
+    </Reference>
+    <Reference Include="Pal4EffectRenderer">
+      <HintPath>../../Binaries/Managed/net10.0/Pal4EffectRenderer.dll</HintPath>
+    </Reference>
   </ItemGroup>
 </Project>

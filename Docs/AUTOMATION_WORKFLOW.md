@@ -24,7 +24,9 @@
 | 入口 | 职责 | 使用边界 |
 |---|---|---|
 | [`BuildAndroid.bat`](../BuildAndroid.bat) | Win64 Game glue → Android 托管发布 → Editor 前置 → Android 原生 → cook/pak/stage/archive/Gradle | 本轮实际成功的 Android 主入口；关闭测试编辑器后串行执行。`--skip-editor` 不是冷工作树的通用捷径 |
-| [`CopyGameDataToAndroid.bat`](../CopyGameDataToAndroid.bat) | 扫描固定 Steam 库目录，将 PAL3/PAL3A/PAL4 数据增量复制到设备 Download | 相同相对路径且大小相同即跳过；支持 `all/pal3/pal3a/pal4`、`-DryRun` 和 `-Serial`，不授予存储权限或删除额外文件 |
+| [`CopyGameDataToMobile.sh`](../CopyGameDataToMobile.sh) / [`CopyGameDataToMobile.bat`](../CopyGameDataToMobile.bat) | 统一数据复制入口。省略平台或指定 `both` 时逐台复制。平台可选 `android`、`ios`、`both`，游戏可选 `all`、`pal3`、`pal3a`、`pal4` | 两个平台均跳过目标大小一致的文件。自动模式会跳过缺少设备或工具的平台。iOS 要求设备已配对并解锁，Windows 还需 Python、pymobiledevice3 和 Apple Mobile Device Support |
+| [`CopyGameDataToAndroid.bat`](../CopyGameDataToAndroid.bat) | 兼容入口，转发到 `CopyGameDataToMobile.bat android`；实际逻辑在 `tools/CopyGameDataToAndroid.ps1` | 相同相对路径且大小相同即跳过；支持 `all/pal3/pal3a/pal4`、`-DryRun` 和 `-Serial`，不授予存储权限或删除额外文件 |
+| [`CopyGameDataToIOS.sh`](../CopyGameDataToIOS.sh) / [`CopyGameDataToIOS.bat`](../CopyGameDataToIOS.bat) | 兼容入口，转发到 `CopyGameDataToMobile ios`。两个入口共享 `tools/CopyGameDataToIOS.py` 中的传输逻辑 | 复制到应用 Documents 目录，跳过大小一致的文件。要求设备已配对并解锁，Windows 还需 Python、pymobiledevice3 和 Apple Mobile Device Support |
 | [`tools/PackageGame.ps1`](../tools/PackageGame.ps1) | 参数化目标平台、配置、架构及 archive 的包装入口 | 声明支持的平台不等于都在本轮验证；其 `BuildCookRun -Build` 路径与 Android bat 的预构建/`-NoCompile` 不同，不能随意互换 |
 | [`ModulePublisher`](../tools/ManagedModules/Program.cs) | 普通 UnrealSharp 方案发布及启动布局验证 | `--verify` 只检查既有布局，不能证明配置、架构、后端或 APK 中的文件正确；当前没有旧工具使用过的 `--output-root` 参数 |
 | [`ManagedModules.Tests`](../tools/ManagedModules/Tests/ManagedModules.Tests.csproj) | 托管构建计划、元数据等检查 | 当前工程引用插件托管绑定，干净 CI 需先满足依赖，不能假设只 checkout 就可跑 |

@@ -19,25 +19,30 @@ internal sealed class Pal4PresentationMenu : IDisposable
     private readonly URuntimeJsonWidget _widget;
     private readonly Pal4AudioSettings _settings;
     private readonly Action _audioChanged;
+    private readonly Pal4TouchStick _stick;
     private readonly bool _mobile = UGameplayStatics.PlatformName is "Android" or "IOS";
     private float _mobileScale;
     private (int Width, int Height, float Scale)? _shownResolution;
     private bool _disposed;
 
-    private Pal4PresentationMenu(URuntimeJsonWidget widget, Pal4AudioSettings settings, Action audioChanged)
+    private Pal4PresentationMenu(URuntimeJsonWidget widget, Pal4AudioSettings settings, Action audioChanged,
+        Pal4TouchStick stick)
     {
         _widget = widget;
         _settings = settings;
         _audioChanged = audioChanged;
+        _stick = stick;
     }
 
-    public static Pal4PresentationMenu? TryCreate(Pal4AudioSettings settings, Action audioChanged)
+    public static Pal4PresentationMenu? TryCreate(Pal4AudioSettings settings, Action audioChanged,
+        Pal4TouchStick stick)
     {
         URuntimeJsonWidget? widget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(LayoutPath, 110, true);
         if (widget == null) return null;
-        var menu = new Pal4PresentationMenu(widget, settings, audioChanged);
+        var menu = new Pal4PresentationMenu(widget, settings, audioChanged, stick);
         menu.RefreshAudio();
         menu.RefreshGraphics();
+        menu.RefreshStick();
         return menu;
     }
 
@@ -73,6 +78,15 @@ internal sealed class Pal4PresentationMenu : IDisposable
 
     public string? HandleGraphicsAction(string action)
     {
+        if (action == "pal4_presentation_stick_toggle")
+        {
+            _stick.Hidden = !_stick.Hidden;
+            RefreshStick();
+            _widget.SetElementText("pal4_presentation_status",
+                _stick.Hidden ? "摇杆已隐藏，触摸与按键仍可操作" : "摇杆已显示");
+            return "ok";
+        }
+
         (string? variable, int value) = action switch
         {
             "pal4_presentation_scale_1" when _mobile => (MobileScale, 1),
@@ -141,6 +155,18 @@ internal sealed class Pal4PresentationMenu : IDisposable
     }
 
     private static string Percent(float volume) => $"{MathF.Round(volume * 100f)}%";
+
+    private void RefreshStick()
+    {
+        bool supported = Pal4TouchStick.IsSupported;
+        _widget.SetElementVisible("pal4_presentation_stick_label", supported);
+        _widget.SetElementVisible("pal4_presentation_stick_toggle", supported);
+        if (!supported) return;
+
+        _widget.SetElementText("pal4_presentation_stick_toggle",
+            _stick.Hidden ? "摇杆显隐 · 隐藏" : "摇杆显隐 · 显示");
+        SetChoice("pal4_presentation_stick_toggle", !_stick.Hidden);
+    }
 
     private void RefreshGraphics()
     {

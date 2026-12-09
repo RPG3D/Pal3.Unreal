@@ -20,10 +20,22 @@ internal sealed class Pal4TouchStick : IDisposable
     private URuntimeJsonWidget? _widget;
     private bool _visible;
     private bool _cameraVisible;
+    private bool _hidden;
     private int _pressedPointers;
 
     /// <summary>True while the movement stick widget is shown.</summary>
     public bool Visible => _visible;
+
+    /// <summary>Hide both sticks everywhere (input still works).</summary>
+    public bool Hidden
+    {
+        get => _hidden;
+        set
+        {
+            _hidden = value;
+            if (_widget != null) _widget.RenderOpacity = value ? 0f : 1f;
+        }
+    }
 
     public static bool IsSupported { get; } =
         UGameplayStatics.PlatformName is "Android" or "IOS" ||
@@ -37,6 +49,9 @@ internal sealed class Pal4TouchStick : IDisposable
         {
             _widget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(LayoutPath, 60, false);
             if (_widget == null) return default;
+            _movement.ResetVisualState();
+            _camera.ResetVisualState();
+            _widget.RenderOpacity = _hidden ? 0f : 1f;
             SetCameraVisible(cameraEnabled);
         }
 
@@ -99,6 +114,9 @@ internal sealed class Pal4TouchStick : IDisposable
     private sealed class Stick(string zoneId, string floatId, string thumbId)
     {
         private const float MovementRange = BaseDiameter * (90f / 160f);
+        // The visible base is 320 units, but thumb travel on phones works best
+        // with a wider activation band: allow a horizontal 480-unit rectangle.
+        private const float ActivationHalfWidth = BaseDiameter * 0.75f;
         private FVector2D _zoneOrigin;
         private FVector2D _zoneSize;
         private Vector2 _float;
@@ -127,7 +145,9 @@ internal sealed class Pal4TouchStick : IDisposable
             var point = new Vector2(
                 (float)((x - _zoneOrigin.X) / _zoneSize.X - 0.5) * BaseDiameter,
                 (float)(0.5 - (y - _zoneOrigin.Y) / _zoneSize.Y) * BaseDiameter);
-            bool startsHere = justPressed && point.LengthSquared() <= BaseDiameter * BaseDiameter / 4;
+            bool startsHere = justPressed &&
+                MathF.Abs(point.X) <= ActivationHalfWidth &&
+                MathF.Abs(point.Y) <= BaseDiameter * 0.5f;
             if (startsHere) Begin(finger, point);
             Move(finger, point);
             return startsHere;
@@ -163,6 +183,13 @@ internal sealed class Pal4TouchStick : IDisposable
             Displacement = Vector2.Zero;
             Value = Vector2.Zero;
             _center = Vector2.Zero;
+        }
+
+        public void ResetVisualState()
+        {
+            _shown = true;
+            _float = Vector2.Zero;
+            _thumb = Vector2.Zero;
         }
 
         public void UpdateVisuals(URuntimeJsonWidget? widget)

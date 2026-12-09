@@ -1358,7 +1358,7 @@ public partial class APal4Driver : AActor
                 return "ok";
             case "pal4_menu_audio" when _gameMenu != null:
                 _presentationMenu ??= Pal4PresentationMenu.TryCreate(AudioSettings,
-                    () => ApplyAudioSettings(save: true));
+                    () => ApplyAudioSettings(save: true), _touchStick);
                 return _presentationMenu != null ? "ok" : "unavailable";
             case "pal4_audio_close" when _presentationMenu != null:
                 ClosePresentationMenu();

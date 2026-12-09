@@ -92,6 +92,12 @@ namespace Pal3.Game.Settings
             }
         }
 
+        /// <summary>Presentation menu entry point; the property setter is host-internal.</summary>
+        public void SetMusicVolume(float value) => MusicVolume = Math.Clamp(value, 0.0f, 1.0f);
+
+        /// <summary>Presentation menu entry point; the property setter is host-internal.</summary>
+        public void SetSfxVolume(float value) => SfxVolume = Math.Clamp(value, 0.0f, 1.0f);
+
         public void InitOrLoadSettings()
         {
             if (SettingsStore.TryGet(nameof(Language), out Language language))

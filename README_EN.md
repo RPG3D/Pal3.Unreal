@@ -23,8 +23,27 @@ Pal3.Unity provides a working Unity reference and a layered codebase suited to r
 ## Play with your original game data
 
 - **Windows and macOS** check the main Steam library and any additional libraries. If discovery finds no valid data, choose the original game directory in the app.
-- **Android** reads from `PAL3`, `PAL3A`, or `PAL4/gamedata` under Downloads. On Windows, `CopyGameDataToAndroid.bat all` copies the data to a connected device. Grant file access when prompted.
-- **iOS** uses the in-game folder picker to select original data stored locally on the device.
+- **Android** reads `PAL3`, `PAL3A`, and `PAL4/gamedata` under Downloads; **iOS** reads the same folders under the app's Documents, or use the in-game folder picker.
+
+Copy game data (files whose destination size already matches are skipped):
+
+Windows:
+
+```bat
+CopyGameDataToMobile.bat
+CopyGameDataToMobile.bat android all
+CopyGameDataToMobile.bat ios pal4
+```
+
+macOS:
+
+```bash
+./CopyGameDataToMobile.sh
+./CopyGameDataToMobile.sh android all
+./CopyGameDataToMobile.sh ios pal4
+```
+
+Copying to iOS on Windows requires Python + pymobiledevice3; optional PAL4 MP4s live in `Saved/Movies/PAL4-movies`. The older `CopyGameDataToAndroid.bat` / `CopyGameDataToIOS.*` entries still work.
 
 ## Development
 
