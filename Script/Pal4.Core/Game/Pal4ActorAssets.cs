@@ -119,10 +119,22 @@ public sealed partial class Pal4ActorModel
         _skin = new Matrix4x4[inverseBind.Length];
         _frameOrder = BuildFrameOrder(frames);
         Sample(null, 0);
+
+        // Cache the top of the bind-pose body before any animation or welded attachments.
+        float top = float.NegativeInfinity;
+        foreach (Pal4ActorSection section in sections)
+        {
+            foreach (Vector3 vertex in section.Positions)
+            {
+                if (float.IsFinite(vertex.Y) && vertex.Y > top) top = vertex.Y;
+            }
+        }
+        HeadAnchorHeight = float.IsFinite(top) ? top : null;
     }
 
     public int BoneCount => _trackFrames.Length;
     public IReadOnlyList<Pal4ActorSection> Sections => _sections;
+    public float? HeadAnchorHeight { get; }
 
     /// <summary>
     /// Finds an attachment hook by geometry user data ("hook_RHWeapon",

@@ -15,6 +15,15 @@ internal static class Pal4SkinChecks
 
         using var actor = new Pal4ActorAssets(Path.Combine(root, "PALActor.cpk"), "101");
         using var weapon = new Pal4WeaponAssets(Path.Combine(root, "palweapon.cpk"), "WTA");
+        using var dialogueNpc = new Pal4ActorAssets(Path.Combine(root, "PALActor.cpk"), "310");
+        float? headAnchor = dialogueNpc.Model.HeadAnchorHeight;
+        dialogueNpc.Model.Sample(dialogueNpc.GetAnimation("C01"), 0);
+        float idleTop = dialogueNpc.Model.Sections.SelectMany(section => section.Positions).Max(position => position.Y);
+        var npcSkin = dialogueNpc.Model.PrepareSkin(dialogueNpc.AnimationNames(), dialogueNpc.ReadAnimation, 20 * 1024 * 1024);
+        check(headAnchor is float height && MathF.Abs(height - idleTop) < 1f &&
+              npcSkin != null && npcSkin.Radius > height + 50f && dialogueNpc.Model.HeadAnchorHeight == headAnchor,
+            "NPC dialogue anchor stays near the head when GPU skinning has larger culling bounds");
+
         var model = actor.Model;
         int body = model.Sections.Count;
         weapon.Weapon.Attach(model, "hook_LHWeapon", false, false);

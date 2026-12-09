@@ -90,24 +90,16 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
 
     public bool BuildActive => _building;
 
-    /// <summary>
-    /// World-space point just above an NPC's current mesh bounds. PAL4
-    /// characters are roughly 65-77 units tall, so the old fixed +105 offset
-    /// floated about half a body above the head.
-    /// </summary>
-    public bool TryGetNpcHintPosition(string name, out FVector position)
+    /// <summary>Model-local head anchor used by dialogue hints.</summary>
+    public float? GetNpcHeadAnchorHeight(string name)
     {
         foreach (CharacterView npc in _npcs)
         {
             if (!string.Equals(npc.Name, name, StringComparison.OrdinalIgnoreCase)) continue;
-            if (!npc.Actor.IsValid()) break;
-            npc.Actor.GetActorBounds(false, out FVector origin, out FVector extent, false);
-            position = new FVector(origin.X, origin.Y, origin.Z + extent.Z + 8f);
-            return true;
+            return npc.Actor.IsValid() ? npc.Model.HeadAnchorHeight : null;
         }
 
-        position = default;
-        return false;
+        return null;
     }
 
     public bool TryGetPropHintPosition(string name, out FVector position)

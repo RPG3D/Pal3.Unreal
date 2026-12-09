@@ -11,7 +11,7 @@
 - **加载与过场**。首次 CG 转换和 `giArenaLoad(loading=True)` 场景切换显示原版 `layouts/loading.xml`：全屏 `heitiao` 暗底、四帧 `juaner` 精灵跟随亮条前沿、`loadinglight`/`loadingblank` 光带与进度缓动；场景切换先挂起约 0.25s 显示 loading，进入块后按帧提交 BSP 分区、GOB 和 NPC，暂停脚本与输入直到加载结束，再停留 0.5s。`giArenaLoad`、标题菜单剧情点/存档直启都会先写入「前往<地图>」和场景/块明细；后两条路径此前只创建 loading 屏、没有 seed 目的地，已补。无 init 的房间只加载数据，由 EVF/GOB 驱动。
 - **拾取与天空**。GOB `GET_ITEM` 的 `PropID`/`EquipID`/`num` 参数直接驱动内置拾取：靠近按 E 入包并隐藏对象，石头/草药不再依赖 `ExamineFunction`。`_sky.dff` 的 `yj01`/`yun` 贴图 alpha 全为 255；把它改成双面半透明材质（`M_Pal4Surface_Trans`）后，M02/1 实机天空仍有黑色区域，说明不是（或不只是）背面剔除，已记录为已知问题，按决定本轮不修。
 - **场景与镜头**。地图、物件和角色走 PAL4 独立的 RenderWare 材质。UE 适配统一使用 `(z, -x, y)`，`.cam` 控制剧情机位，PAL4 相机使用固定手动曝光。桌面端光标常驻，按住右键拖动转镜头（2.0°/px；Q/R 120°/s，触屏 200°/s）；手动移动用 225 跑速和 C03，剧情 walk/run 用原版 75/150，避免短距离走位瞬移；移动时 locomotion 优先于剧情动作（动作只在站立时播放），避免动作姿势滑步。模拟 tick 的 delta 上限 0.05s。EVF 行走触发器跑在独立的 event VM 车道（队列，最多 8 条），不占用前台 VM；`CanWalk` 只由显式控制状态决定（玩家锁定/脚本移动、对白、电影、场景加载、提示框、剧情相机/镜头运动、跳跃、诗词、大地图），因此跨过 no-op 触发区不会卡移动或把自由镜头转回角色背后（客栈门口、青鸾峰木屋前的反复触发即属此类）。触发器需要接管时通过对话/镜头/加载/`giPlayerLock` 等各自的状态生效；队列在换块时清空，正在执行的换场脚本不重置。序章室内已与 Rust 做同帧比对。
-- **人物与路段实体**。云天河模型、133 根骨骼和站立、走跑及多个开场动作已接入，当前使用 CPU 蒙皮。GOB 和 NPC 跟随剧情指令显隐、移动和播放动作，覆盖青鸾峰追逐与洞口选定路段。
+- **人物与路段实体**。云天河模型、133 根骨骼和站立、走跑及多个开场动作已接入。支持的平台默认使用 GPU 蒙皮，平台或动作无法使用时回退到 CPU。GOB 和 NPC 跟随剧情指令显隐、移动和播放动作，覆盖青鸾峰追逐与洞口选定路段。NPC 对话提示使用独立的头顶锚点。
 
 
 - **存档与诊断**。标题页的「旧的回忆」和游戏菜单的「存档与读档」打开同一份列表：自动槽 0、手动槽 1–20，写入 UE Saved 下的 `PAL4Saves`。条目连续显示「槽位 · 章节/剧情 · 地图 · 保存时间」，只按可用宽度自然换行；只在角色可操作时存档，不保存 VM 执行栈或计时器的指令位置。快照包含玩家队伍、NPC、物件覆盖和数据块。诊断面板在 Tab/Menu 中开关，不占用 UE 的 F1 渲染快捷键。
@@ -106,7 +106,9 @@ GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`�
 
 ### C# 性能插桩
 
-第一批仅标记 driver 总体、特效、场景人物、主角四个范围。通过现有 `ExecuteGameCommand("tick-profile", "trace-on")` / `"trace-off"` 开关 Insights 插桩，默认关闭；再经控制台开启 `Trace.File <Saved绝对路径>.utrace cpu,frame,bookmark,counters,ThreadIdleScope` 采集。`tick-profile on` 仍为独立的 Stopwatch/分配统计，`off` 关闭两种收集。范围必须同步配对，不跨 await。
+Insights 插桩覆盖 driver 总体、特效、场景人物、主角、移动和相机。通过 `ExecuteGameCommand("tick-profile", "trace-on")` / `"trace-off"` 控制，默认关闭；经控制台开启 `Trace.File <Saved绝对路径>.utrace cpu,frame,bookmark,counters,ThreadIdleScope` 采集。`tick-profile on` 单独启用 Stopwatch 和分配统计，`off` 关闭两种收集。范围同步配对。
+
+移动排查可对照站定和走动。`movement` 包含输入和移动，`walk` 覆盖手动走路查询和自动走路步进。`walkFloor`、`walkWall` 分别累计探地与墙面碰撞，次数包含贴边重试；`walkTriggers` 记录 EVF 与触碰物件检查。`jumpProbe` 记录定时跳跃探测，`cameraCollision` 记录跟随相机的避障查询。汇总时，走路的三个子项计入 `walk`，`walk` 计入 `movement`，`cameraCollision` 计入 `camera`。Insights 中的手动和自动走路区间为 `PAL4.Movement.TryWalkPlayer` 和 `PAL4.Movement.AutomatedWalk`。
 
 Android 设备已得到第一批真实事件，随后增加 `PAL4.Effects.Build/Submit`。项目现已改为 Vulkan Mobile 唯一后端；诊断启动参数可接通 GPU timers，但时间戳顺序/校准警告尚未解决，暂不宣称已得到可信的逐 pass 成本。[采样与限制](PAL4_ANDROID_RHI_2026-12-05.md)。
 
@@ -336,7 +338,7 @@ PIE 实测（2026-12-06，柳府 `liu-residence`）：`sound WJ001,1` 与 `sound
 
 Q08 清风涧的原版 D3D9 抓帧（水面混合/alpha test/z-write/线性雾、植被层、粒子预算）见 [原版 Trace 分析（2026-12-08）](PAL4_ORIGINAL_TRACE_ANALYSIS_2026-12-08.md)。
 
-角色的运行时 GPU 蒙皮可通过 `-Pal4GpuSkinning` 启用。Loading 阶段上传原版网格、骨骼和动画数据，GPU 按动作编号和时间求姿并蒙皮。保持现有角色采样节奏。启用及对照测试见 [GPU 蒙皮记录](PAL4_GPU_SKINNING_RESEARCH_2026-12-05.md)。
+角色默认使用运行时 GPU 蒙皮。支持的平台在加载阶段上传原版网格、骨骼和动画数据，GPU 按动作编号和时间求姿并蒙皮。平台或动作无法使用 GPU 蒙皮时回退到 CPU。运行时对照方法见 [GPU 蒙皮记录](PAL4_GPU_SKINNING_RESEARCH_2026-12-05.md)。
 
 GPU 特效（扩大 billboard 材质化、自定义 VF/实例化、粒子/VAT）与 DreamShader 必要性评估见 [GPU 特效研究（2026-12-06，归档）](PAL4_GPU_EFFECT_RESEARCH_2026-12-06.md)。结论：DreamShader 不解决本项目 GPU 特效运行时，且 UE5.9/Android Vulkan Mobile 不在其支持范围；暂不引入。
 项目自有 Vertex Factory、逐帧 EFT 求值和平台验证方法见 [特效 GPU 实例化](PAL4_EFFECT_CUSTOM_RENDERER_2026-12-07.md)。

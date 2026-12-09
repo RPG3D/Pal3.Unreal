@@ -46,6 +46,7 @@ internal sealed class Pal4PlayerView : IDisposable
     private bool _disposed;
 
     public string ActorId => _actorId;
+    public float? HeadAnchorHeight => _assets.Model.HeadAnchorHeight;
     public bool Ready { get; private set; }
     public bool GpuReady => _skin != null;
     public bool GpuActive { get; private set; }

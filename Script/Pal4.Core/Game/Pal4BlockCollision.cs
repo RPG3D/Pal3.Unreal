@@ -2,6 +2,7 @@ namespace Pal4.Core.Game
 {
     using System;
     using System.Collections.Generic;
+    using System.Diagnostics;
     using System.IO;
     using System.Numerics;
     using Pal4.Core.Formats;
@@ -23,18 +24,18 @@ namespace Pal4.Core.Game
             $"landing={(HasLanding ? $"{LandingDistance:0.#}@y{LandingFloorY:0.#}" : "none")}";
     }
 
-    internal sealed class Pal4BlockCollision
+    internal sealed partial class Pal4BlockCollision
     {
-        private readonly List<Triangle> _floor;
-        private readonly List<Triangle> _walls;
+        private readonly TriangleMesh _floor;
+        private readonly TriangleMesh _walls;
 
         public Pal4BlockCollision(IReadOnlyList<DffClump> floor, IReadOnlyList<DffClump> walls)
         {
-            _floor = BuildTriangles(floor);
-            _walls = BuildTriangles(walls);
+            _floor = new TriangleMesh(BuildTriangles(floor));
+            _walls = new TriangleMesh(BuildTriangles(walls));
         }
 
-        public bool TryWalk(Vector3 from, Vector2 delta, out Vector3 to)
+        public bool TryWalk(Vector3 from, Vector2 delta, out Vector3 to, Action<string, long>? recordTiming = null)
         {
             const float stepUp = 30f;
             const float stepDown = 45f;
@@ -42,14 +43,9 @@ namespace Pal4.Core.Game
             to = from + new Vector3(delta.X, 0, delta.Y);
             var rayStart = to + Vector3.UnitY * stepUp;
             var ray = -Vector3.UnitY * (stepUp + stepDown);
-            float floorHit = float.PositiveInfinity;
-            foreach (Triangle triangle in _floor)
-            {
-                if (triangle.TryHit(rayStart, ray, out float t) && t < floorHit)
-                {
-                    floorHit = t;
-                }
-            }
+            long floorStart = recordTiming != null ? Stopwatch.GetTimestamp() : 0;
+            float floorHit = _floor.FindHit(rayStart, ray);
+            recordTiming?.Invoke("walkFloor", floorStart);
 
             if (float.IsPositiveInfinity(floorHit))
             {
@@ -58,15 +54,11 @@ namespace Pal4.Core.Game
 
             to = rayStart + ray * floorHit;
             Vector3 wallStart = from + Vector3.UnitY * bodyHeight;
-            foreach (Triangle triangle in _walls)
-            {
-                if (triangle.TryHit(wallStart, to - from, out _))
-                {
-                    return false;
-                }
-            }
+            long wallStartTime = recordTiming != null ? Stopwatch.GetTimestamp() : 0;
+            float wallHit = _walls.FindHit(wallStart, to - from, stopAtFirstHit: true);
+            recordTiming?.Invoke("walkWall", wallStartTime);
 
-            return true;
+            return float.IsPositiveInfinity(wallHit);
         }
 
         /// <summary>
@@ -93,7 +85,7 @@ namespace Pal4.Core.Game
             const float bodyHeight = 20f;
             var eye = from + Vector3.UnitY * bodyHeight;
             float nearest = float.PositiveInfinity;
-            foreach (Triangle triangle in _walls)
+            foreach (Triangle triangle in _walls.Triangles)
             {
                 if (!triangle.TryHit(eye, direction * probeDistance, out float t)) continue;
                 float distance = t * probeDistance;
@@ -117,7 +109,7 @@ namespace Pal4.Core.Game
             // least one side clear.
             var side = new Vector3(direction.Z, 0, -direction.X);
             bool leftHit = false, rightHit = false;
-            foreach (Triangle triangle in _walls)
+            foreach (Triangle triangle in _walls.Triangles)
             {
                 if (!leftHit &&
                     triangle.TryHit(eye + side * 16f, direction * probeDistance, out float tl) &&
@@ -381,11 +373,7 @@ namespace Pal4.Core.Game
             floorY = 0;
             var start = position + Vector3.UnitY * maxDrop;
             var ray = -Vector3.UnitY * (2f * maxDrop);
-            float nearest = float.PositiveInfinity;
-            foreach (Triangle triangle in _floor)
-            {
-                if (triangle.TryHit(start, ray, out float t) && t < nearest) nearest = t;
-            }
+            float nearest = _floor.FindHit(start, ray);
 
             if (float.IsPositiveInfinity(nearest)) return false;
             floorY = start.Y + ray.Y * nearest;
@@ -395,18 +383,8 @@ namespace Pal4.Core.Game
         public Vector3 ConstrainCamera(Vector3 focus, Vector3 desiredEye)
         {
             Vector3 offset = desiredEye - focus;
-            float hit = 1f;
-            bool blocked = false;
-            foreach (Triangle triangle in _walls)
-            {
-                if (triangle.TryHit(focus, offset, out float t) && t < hit)
-                {
-                    hit = t;
-                    blocked = true;
-                }
-            }
-
-            if (!blocked)
+            float hit = _walls.FindHit(focus, offset);
+            if (hit >= 1f)
             {
                 return desiredEye;
             }
@@ -500,38 +478,34 @@ namespace Pal4.Core.Game
 
         private static Vector3 ToVector(Vec3f v) => new(v.X, v.Y, v.Z);
 
-        private readonly record struct Triangle(Vector3 A, Vector3 B, Vector3 C)
+        private readonly struct Triangle(Vector3 a, Vector3 b, Vector3 c)
         {
-            public bool TryHit(Vector3 origin, Vector3 displacement, out float t)
+            public readonly Vector3 A = a;
+            public readonly Vector3 B = b;
+            public readonly Vector3 C = c;
+            public readonly Bounds Box = new(Vector3.Min(a, Vector3.Min(b, c)), Vector3.Max(a, Vector3.Max(b, c)));
+
+            public bool TryHit(Vector3 origin, Vector3 displacement, out float t) =>
+                TryHit(new Segment(origin, displacement), out t);
+
+            public bool TryHit(in Segment segment, out float t)
             {
                 t = 0;
-                // Conservative segment-AABB rejection: camera probes test many
-                // wall triangles, and most are nowhere near the boom.
-                Vector3 triangleMin = Vector3.Min(A, Vector3.Min(B, C));
-                Vector3 triangleMax = Vector3.Max(A, Vector3.Max(B, C));
-                Vector3 end = origin + displacement;
-                Vector3 segmentMin = Vector3.Min(origin, end);
-                Vector3 segmentMax = Vector3.Max(origin, end);
-                if (triangleMax.X < segmentMin.X || triangleMin.X > segmentMax.X ||
-                    triangleMax.Y < segmentMin.Y || triangleMin.Y > segmentMax.Y ||
-                    triangleMax.Z < segmentMin.Z || triangleMin.Z > segmentMax.Z)
-                {
-                    return false;
-                }
+                if (!Box.Overlaps(segment.Box)) return false;
 
                 Vector3 u = B - A;
                 Vector3 v = C - A;
-                Vector3 p = Vector3.Cross(displacement, v);
+                Vector3 p = Vector3.Cross(segment.Displacement, v);
                 float det = Vector3.Dot(u, p);
                 if (MathF.Abs(det) < 1e-6f)
                 {
                     return false;
                 }
 
-                Vector3 offset = origin - A;
+                Vector3 offset = segment.Origin - A;
                 float b = Vector3.Dot(offset, p) / det;
                 Vector3 q = Vector3.Cross(offset, u);
-                float c = Vector3.Dot(displacement, q) / det;
+                float c = Vector3.Dot(segment.Displacement, q) / det;
                 t = Vector3.Dot(v, q) / det;
                 return b >= 0 && c >= 0 && b + c <= 1 && t > 1e-5f && t <= 1;
             }

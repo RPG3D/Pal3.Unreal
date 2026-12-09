@@ -3,7 +3,6 @@ using System.Numerics;
 using Pal4.Core.Formats;
 using Pal4.Core.Game;
 using UnrealSharp.CoreUObject;
-using UnrealSharp.Engine;
 using UnrealSharp.RuntimeSkinRenderer;
 
 namespace ManagedSharpDemo;
@@ -16,19 +15,14 @@ internal sealed class Pal4SkinCache
     private CancellationTokenSource? _cancel;
     private int _bytes;
 
-    public static bool Enabled { get; private set; } = SystemLibrary.ParseParam(SystemLibrary.CommandLine, "Pal4GpuSkinning");
-    private static bool PrepareGpu { get; set; } = Enabled;
+    public static bool Enabled { get; private set; } = true;
 
-    public static void SelectGpu(bool enabled)
-    {
-        Enabled = enabled;
-        // Once requested, keep preparing both paths for comparisons in later maps.
-        PrepareGpu |= enabled;
-    }
+    public static void SelectGpu(bool enabled) => Enabled = enabled;
 
     public Preparation? BeginPrepare(Pal4ActorAssets assets, string actor, string idle)
     {
-        if (!PrepareGpu || !URuntimeSkinComponent.SupportsRuntimeSkin()) return null;
+        // Prepare GPU data during loading even in CPU mode so comparisons can switch back.
+        if (!URuntimeSkinComponent.SupportsRuntimeSkin()) return null;
         var key = (actor, assets.Model.Sections.Count);
         if (_models.TryGetValue(key, out Preparation? entry)) return entry;
 

@@ -572,13 +572,29 @@ public partial class APal4Driver : AActor
                 }
             }
 
-            (Vector2 Movement, float CameraX) touch = controller != null
-                ? _touchStick.Tick(controller, enabled: game.CanWalk, cameraEnabled: game.CanWalk)
-                : default;
-            bool automated = _automationController?.IsMoving == true;
-            bool automatedWalk = _automationController?.TickMovement(simulationDelta) == true;
+            long movementStart = _tickProfile.Begin();
+            bool automatedWalk = false;
             float manualMove = 0f;
-            if (!automated) manualMove = ReadMovement(game, simulationDelta, touch);
+            using (_tickProfile.Trace("PAL4.Movement.Update"))
+            {
+                (Vector2 Movement, float CameraX) touch = controller != null
+                    ? _touchStick.Tick(controller, enabled: game.CanWalk, cameraEnabled: game.CanWalk)
+                    : default;
+                if (_automationController is { IsMoving: true } automation)
+                {
+                    long walkStart = _tickProfile.Begin();
+                    using (_tickProfile.Trace("PAL4.Movement.AutomatedWalk"))
+                    {
+                        automatedWalk = automation.TickMovement(simulationDelta);
+                    }
+                    _tickProfile.End("walk", walkStart);
+                }
+                else
+                {
+                    manualMove = ReadMovement(game, simulationDelta, touch);
+                }
+            }
+            _tickProfile.End("movement", movementStart);
             bool walked = automatedWalk || manualMove > 1e-4f;
             TickSimulation(game, simulationDelta);
             // giArenaLoad switches Population during this tick. Enter the
@@ -643,7 +659,10 @@ public partial class APal4Driver : AActor
             }
         }
         _tickProfile.Step("leader", ref start);
-        UpdatePlayerAndCamera(game, simulationDelta);
+        using (_tickProfile.Trace("PAL4.Camera.Update"))
+        {
+            UpdatePlayerAndCamera(game, simulationDelta);
+        }
         _tickProfile.Step("camera", ref start);
         UpdateDialog(game);
         UpdatePoetry(game, simulationDelta);
@@ -1001,6 +1020,7 @@ public partial class APal4Driver : AActor
             case "tick-profile":
             {
                 string value = _tickProfile.Control(argument);
+                game.RecordWalkTiming = _tickProfile.Enabled ? _tickProfile.End : null;
                 // Android's per-line log limit otherwise truncates detailed JSON.
                 int parts = (value.Length + 599) / 600;
                 for (int i = 0; i < parts; i++)
@@ -2564,6 +2584,7 @@ public partial class APal4Driver : AActor
         CreateStoryHud();
         CreateCompass();
         _game = game;
+        game.RecordWalkTiming = _tickProfile.Enabled ? _tickProfile.End : null;
         _automationController = new Pal4AutomationController(game);
         _pendingStoryPoint = null;
         _pendingSaveSnapshot = restore;
@@ -3028,9 +3049,16 @@ public partial class APal4Driver : AActor
         float height = closeFollow ? 110f : outdoors ? 205f : 152f;
         Vector3 focus = position + new Vector3(0, 54f, 0);
         var desiredEye = position + new Vector3(-forward.X * distance, height, -forward.Y * distance);
-        Vector3 eye = game.Scene is { } scene && game.Block is { } sceneBlock
-            ? _sceneData?.ConstrainCamera(scene, sceneBlock, focus, desiredEye) ?? desiredEye
-            : desiredEye;
+        Vector3 eye = desiredEye;
+        if (_sceneData is { } sceneData && game.Scene is { } scene && game.Block is { } sceneBlock)
+        {
+            long collisionStart = _tickProfile.Begin();
+            using (_tickProfile.Trace("PAL4.Camera.Collision"))
+            {
+                eye = sceneData.ConstrainCamera(scene, sceneBlock, focus, desiredEye);
+            }
+            _tickProfile.End("cameraCollision", collisionStart);
+        }
 
         // The collision probe can shorten the boom abruptly. Ease both
         // directions (retract faster than extend) and hold the retracted
@@ -3089,7 +3117,19 @@ public partial class APal4Driver : AActor
         if (_jumpProbeTimer <= 0f)
         {
             _jumpProbeTimer = 0.12f;
-            _jumpSpot = game.CanWalk && game.FindJumpSpot(out _);
+            if (game.CanWalk)
+            {
+                long probeStart = _tickProfile.Begin();
+                using (_tickProfile.Trace("PAL4.Jump.Probe"))
+                {
+                    _jumpSpot = game.FindJumpSpot(out _);
+                }
+                _tickProfile.End("jumpProbe", probeStart);
+            }
+            else
+            {
+                _jumpSpot = false;
+            }
         }
 
         bool canJump = _jumpSpot && game.CanWalk;
@@ -3195,7 +3235,14 @@ public partial class APal4Driver : AActor
         // much slower C02 walk cycle.
         const float runSpeed = 225f;
         if (magnitude <= 1e-4f) return 0f;
-        return game.TryWalkPlayer(direction * (runSpeed * deltaTime)) ? Math.Min(magnitude, 1f) : 0f;
+        long walkStart = _tickProfile.Begin();
+        bool moved;
+        using (_tickProfile.Trace("PAL4.Movement.TryWalkPlayer"))
+        {
+            moved = game.TryWalkPlayer(direction * (runSpeed * deltaTime));
+        }
+        _tickProfile.End("walk", walkStart);
+        return moved ? Math.Min(magnitude, 1f) : 0f;
     }
 
     private static Vector2 CameraForward(float yaw)
@@ -3218,12 +3265,11 @@ public partial class APal4Driver : AActor
         // Pal4GameSession.TryInteract: an NPC first, then a nearby GOB.
         if (game.GetNpcInteractionTarget() is { } npc && game.TryGetNpcPose(npc.Name, out var npcPose))
         {
-            // Follow the character's actual mesh top (65-77 units tall) instead
-            // of the old fixed +105, which floated half a body above the head.
-            position = _sceneEntities != null &&
-                _sceneEntities.TryGetNpcHintPosition(npc.Name, out FVector aboveNpc)
-                ? aboveNpc
-                : Pal4WorldView.ToUnreal(npcPose.Position.X, npcPose.Position.Y + 82f, npcPose.Position.Z);
+            const float defaultHeadHeight = 74f;
+            const float hintClearance = 8f;
+            float headHeight = _sceneEntities?.GetNpcHeadAnchorHeight(npc.Name) ?? defaultHeadHeight;
+            Vector3 anchor = npcPose.Position + Vector3.UnitY * (headHeight + hintClearance);
+            position = Pal4WorldView.ToUnreal(anchor.X, anchor.Y, anchor.Z);
             prompt = Pal4TouchStick.IsSupported ? "对话" : "E  对话";
         }
         else if (game.GetInteractionTarget() is { } target)

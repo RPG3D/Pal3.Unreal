@@ -2,6 +2,7 @@ namespace Pal4.Core.Game
 {
     using System;
     using System.Collections.Generic;
+    using System.Diagnostics;
     using System.Linq;
     using System.Numerics;
     using System.Text;
@@ -587,6 +588,9 @@ namespace Pal4.Core.Game
         private static readonly float[] WalkSlideAngles = [10f, -10f, 20f, -20f, 30f, -30f];
         public const float TriggerProbeHeight = 10f;
 
+        /// <summary>Optional walk-phase timings reported with the phase's Stopwatch start timestamp.</summary>
+        public Action<string, long>? RecordWalkTiming { get; set; }
+
         /// <summary>Moves the unlocked leader in PAL4's XZ plane and checks the travelled segment for events.</summary>
         public bool TryWalkPlayer(Vector2 delta) => TryWalkPlayer(delta, out _);
 
@@ -605,8 +609,9 @@ namespace Pal4.Core.Game
             Pal4BlockCollision? collision = data.GetCollision(scene, block);
             if (collision == null) return false;
 
+            var recordTiming = RecordWalkTiming;
             Vector2 move = delta;
-            bool moved = collision.TryWalk(from, move, out Vector3 to);
+            bool moved = collision.TryWalk(from, move, out Vector3 to, recordTiming);
             if (!moved)
             {
                 // Original behaviour: when the straight line is blocked, try
@@ -619,7 +624,7 @@ namespace Pal4.Core.Game
                     var candidate = new Vector2(
                         delta.X * cos - delta.Y * sin,
                         delta.X * sin + delta.Y * cos);
-                    if (!collision.TryWalk(from, candidate, out to)) continue;
+                    if (!collision.TryWalk(from, candidate, out to, recordTiming)) continue;
                     move = candidate;
                     moved = true;
                     break;
@@ -630,6 +635,7 @@ namespace Pal4.Core.Game
 
             _leader.Position = to;
             _leader.Angle = MathF.Atan2(move.X, move.Y) * (180f / MathF.PI);
+            long triggerStart = recordTiming != null ? Stopwatch.GetTimestamp() : 0;
             IReadOnlyList<EvfEvent>? triggers = data.GetTriggers(scene, GetTriggerBlock(data, scene, block));
             var probeHeight = Vector3.UnitY * TriggerProbeHeight;
             // A momentary trigger script keeps manual movement alive; do not
@@ -657,6 +663,7 @@ namespace Pal4.Core.Game
                         Vector3.DistanceSquared(PlayerPosition, placement.Position) <= placement.InteractionDistance * placement.InteractionDistance &&
                         TryTouchObject(placement.Name)) break;
 
+            recordTiming?.Invoke("walkTriggers", triggerStart);
             return true;
         }
 
@@ -2458,7 +2465,7 @@ namespace Pal4.Core.Game
                 string from = $"{Scene}/{Block}";
                 if (!EnterBlock(scene, block, dataBlock))
                 {
-                    v.AbortScript($"giArenaLoad: invalid placements for '{scene}/{block}'");
+                    v.AbortScript($"giArenaLoad: invalid scene data for '{scene}/{block}'");
                     return AsContinuationState.Completed;
                 }
                 _transitions.Add($"{from} -> {scene}/{block}");
@@ -2523,10 +2530,12 @@ namespace Pal4.Core.Game
             try
             {
                 population = SceneData?.GetPopulation(scene, block, dataBlock) ?? Pal4ScenePopulation.Empty;
+                // Warm the collision cache during block entry, before the first movement or camera query.
+                SceneData?.GetCollision(scene, block);
             }
             catch (Exception error) when (error is System.IO.IOException or System.IO.InvalidDataException)
             {
-                Log?.Invoke($"[game] invalid scene placements for {scene}/{dataBlock}: {error.Message}");
+                Log?.Invoke($"[game] invalid scene data for {scene}/{block} (placements '{dataBlock}'): {error.Message}");
                 return false;
             }
 
