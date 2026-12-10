@@ -35,6 +35,8 @@ namespace Pal4.Core.Game
         StopId,
         /// <summary>Block entry stopped every detached <c>gi2DSoundStopID</c> sample.</summary>
         ResetScriptData,
+        /// <summary>A one-shot sound independent of script-controlled sound slots.</summary>
+        PlayOneShot,
     }
 
     /// <summary>
@@ -386,6 +388,9 @@ namespace Pal4.Core.Game
         /// ScriptSound2d (failed detached playback returns -1).
         /// </summary>
         public string? DataRoot { get; set; }
+
+        /// <summary>A visible item reward, emitted after the inventory is updated.</summary>
+        public event Action<int, int>? ItemRewarded;
 
         /// <summary>
         /// Drains one queued <c>gi2DSoundPlay</c> request. The frontend owns the
@@ -1370,6 +1375,8 @@ namespace Pal4.Core.Game
                 (long)_inventory.GetValueOrDefault(item) + count);
             _objectVisible[target.Name] = false;
             VisibilityRevision++;
+            EnqueueSoundCommand(new(Pal4SoundCommandKind.PlayOneShot, "WA06", 1, -1));
+            ItemRewarded?.Invoke(item, count);
             Log?.Invoke($"[game] pickup {target.Name} item {item} x{count}");
             return true;
         }
@@ -3121,10 +3128,15 @@ namespace Pal4.Core.Game
         {
             int item = vm.PopI32();
             int count = vm.PopI32();
-            vm.PopBool(); // Show the notification.
+            bool showNotification = vm.PopBool();
             if (item > 0 && count > 0)
             {
                 _inventory[item] = (int)Math.Min(int.MaxValue, (long)GetItemCount(item) + count);
+                if (showNotification)
+                {
+                    EnqueueSoundCommand(new(Pal4SoundCommandKind.PlayOneShot, "WA06", 1, -1));
+                    ItemRewarded?.Invoke(item, count);
+                }
                 Log?.Invoke($"[game] inventory item {item} +{count}");
             }
             return AsHostResult.Completed;

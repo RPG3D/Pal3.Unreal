@@ -27,12 +27,39 @@ internal static class Pal4SoundChecks
             "WJ001 reads as a RIFF WAV sample");
         check(Pal4SoundLibrary.ResolveWavPath(root, "PAL4_MISSING_SOUND_TEST") == null,
             "A missing sound resolves to null instead of a guessed path");
+        check(Pal4SoundLibrary.ReadWav(root, "WA06") is { Length: > 44 },
+            "The original PAL4 item reward sound WA06 is available");
+        var catalog = Pal4ItemNames.Load(root);
+        var names = catalog.Names;
+        check(names.TryGetValue(3000, out string? propertyName) && propertyName.Length > 0 &&
+              names.TryGetValue(3501, out string? equipmentName) && equipmentName.Length > 0,
+            "Original PAL4 database resolves property and equipment names");
+        check(catalog.RewardTemplate.Contains("%s") && catalog.RewardTemplate.Contains("%d"),
+            "Original PAL4 reward template retains its item and count placeholders");
 
         // gi2DSoundPlay ID rules: mode<0 allocates 0,1,... for StopID;
         // mode>=0 returns -1 and plays into the current slot.
         using (var library = new Pal4ScriptLibrary(Path.Combine(root, "script.cpk")))
         {
             var session = new Pal4GameSession(library) { DataRoot = root };
+            var rewards = new List<(int Id, int Count)>();
+            session.ItemRewarded += (id, count) => rewards.Add((id, count));
+            void AddProperty(int item, int count, bool show)
+            {
+                session.Vm.PushU32(show ? 1u : 0u);
+                session.Vm.PushU32((uint)count);
+                session.Vm.PushU32((uint)item);
+                session.Vm.Context.Functions.Single(entry => entry.Name == "giAddProperty").Invoke(session.Vm);
+            }
+            AddProperty(3000, 2, true);
+            check(session.GetItemCount(3000) == 2 && rewards.SequenceEqual(new[] { (3000, 2) }) &&
+                  session.TryTakeSoundCommand(out var rewardSound) &&
+                  rewardSound.Kind == Pal4SoundCommandKind.PlayOneShot && rewardSound.Name == "WA06",
+                "A shown scripted item reward queues WA06 and the item notice once");
+            AddProperty(3000, 1, false);
+            AddProperty(0, 1, true);
+            check(session.GetItemCount(3000) == 3 && rewards.Count == 1 && !session.TryTakeSoundCommand(out _),
+                "Silent or invalid scripted rewards do not emit an item notice or sound");
             int detached = session.QueueSound("WJ001", -1);
             check(detached == 0 &&
                   session.TryTakeSoundCommand(out Pal4SoundCommand firstPlay) &&
@@ -66,6 +93,24 @@ internal static class Pal4SoundChecks
             while (session.TryTakeSoundCommand(out _)) queued++;
             check(queued == 256,
                 $"The sound command queue is capped for headless runs (got {queued})");
+        }
+
+        using (var library = new Pal4ScriptLibrary(Path.Combine(root, "script.cpk")))
+        using (var scenes = new Pal4SceneData(Path.Combine(root, "scenedata.cpk")))
+        {
+            var game = new Pal4GameSession(library) { DataRoot = root, SceneData = scenes };
+            check(game.StartAtStoryPoint(Pal4StoryPoints.Find("qingluan-after-opening")!), "PAL4 pickup fixture starts");
+            game.RunUntilIdle(20000);
+            while (game.TryTakeSoundCommand(out _)) { }
+            var pickup = game.Population.Objects.Single(item => item.Name == "item001" && item.Kind == GobKind.Pickup);
+            var rewards = new List<(int Id, int Count)>();
+            game.ItemRewarded += (id, count) => rewards.Add((id, count));
+            game.DebugSetPlayerPosition(pickup.Position);
+            check(game.TryInteract() && rewards.SequenceEqual(new[] { (3000, 1) }) &&
+                  game.TryTakeSoundCommand(out var sound) && sound.Kind == Pal4SoundCommandKind.PlayOneShot && sound.Name == "WA06",
+                "A real scene pickup emits its item notice and WA06");
+            check(!game.TryInteract() && rewards.Count == 1 && !game.TryTakeSoundCommand(out _),
+                "A collected scene pickup cannot repeat its notice or sound");
         }
 
         // H_081's Sound3DObject plays WE050.wav once at effect time zero.

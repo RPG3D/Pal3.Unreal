@@ -48,6 +48,7 @@ public partial class APal4Driver : AActor
     private Pal4MoviePlayback? _movies;
     private Pal4MusicPlayback? _music;
     private Pal4SoundPlayback? _sounds;
+    private Pal4RewardNotice? _rewardNotice;
     private Pal4AudioSettings? _audioSettings;
     private Pal4PresentationMenu? _presentationMenu;
     private float _voiceVolume = 1f;
@@ -373,6 +374,7 @@ public partial class APal4Driver : AActor
 
         if (_game is { } game)
         {
+            _rewardNotice?.Tick(deltaTime);
             // Drain sounds queued at the end of the previous tick (and any
             // block-entry reset) before menus can early-return below.
             _sounds?.Tick(game);
@@ -2500,6 +2502,8 @@ public partial class APal4Driver : AActor
         _music = new Pal4MusicPlayback(dataRoot);
         _sounds?.Dispose();
         _sounds = new Pal4SoundPlayback(dataRoot);
+        _rewardNotice?.Dispose();
+        _rewardNotice = new Pal4RewardNotice(dataRoot);
         ApplyAudioSettings(save: false);
 
         // Remember the folder the game actually started from so the next
@@ -2576,6 +2580,7 @@ public partial class APal4Driver : AActor
             (file, loop) => _sounds?.PlayEffect(file, loop) ?? 0,
             handle => _sounds?.StopEffect(handle));
         game.EffectPlayRequested += PlayEffect;
+        game.ItemRewarded += _rewardNotice.Show;
         game.EffectStopRequested += StopEffect;
         SpawnCamera();
         CreateDialogWidget();
@@ -2643,6 +2648,8 @@ public partial class APal4Driver : AActor
         // One-shots queued by the ending/cutscene must not leak into the title.
         _sounds?.Dispose();
         _sounds = null;
+        _rewardNotice?.Dispose();
+        _rewardNotice = null;
         _portraits?.Dispose();
         _portraits = null;
         _sceneEntities?.Dispose();

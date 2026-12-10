@@ -46,6 +46,9 @@ internal sealed class Pal4SoundPlayback : IDisposable
                 case Pal4SoundCommandKind.Play:
                     Play(command.Name, command.Mode, command.Id);
                     break;
+                case Pal4SoundCommandKind.PlayOneShot:
+                    PlayEffect(command.Name, loop: false);
+                    break;
                 case Pal4SoundCommandKind.StopCurrent:
                     StopCurrent();
                     break;

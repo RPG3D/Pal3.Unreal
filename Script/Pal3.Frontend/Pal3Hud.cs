@@ -20,7 +20,7 @@ namespace ManagedSharpDemo
     internal sealed class Pal3Hud : IDisposable
     {
         // Width of loading_progress in Pal3Loading.json.
-        private const float LoadingBarWidth = 1080f;
+        private const float LoadingBarWidth = 500f;
         private const string LoadingBarFrameTextureName = "loading_1.tga";
         private const string LoadingBarFillTextureName = "loading_2.tga";
         private const string LoadingDecorationTextureName = "loading_4.tga";
@@ -58,6 +58,8 @@ namespace ManagedSharpDemo
         private URuntimeJsonWidget? _caption;
         private URuntimeJsonWidget? _cameraCurtain;
         private URuntimeJsonWidget? _taskHint;
+        private URuntimeJsonWidget? _note;
+        private string? _lastNote;
         private string? _lastTaskHint;
         private bool _taskHintLayoutFailed;
         private UTexture2D? _captionTexture;
@@ -87,6 +89,7 @@ namespace ManagedSharpDemo
                 UpdateDialogue();
                 UpdateCaption();
                 UpdateTaskHint();
+                UpdateNote();
             }
             catch (Exception e)
             {
@@ -407,6 +410,44 @@ namespace ManagedSharpDemo
             SetVisible(_caption, true);
         }
 
+        private void UpdateNote()
+        {
+            var info = Pal3Boot.IsGameReady && !Pal3Boot.WaitingForMenuStart
+                ? ServiceLocator.Instance.Get<Pal3.Game.UI.InformationManager>() : null;
+            if (info == null || info.NoteOpacity <= 0f || string.IsNullOrWhiteSpace(info.NoteText))
+            {
+                if (_note != null) SetVisible(_note, false);
+                return;
+            }
+
+            _note ??= URuntimeJsonWidgetLibrary.CreatePassiveJsonWidget("""
+                { "root": { "type": "canvas", "children": [
+                  { "type": "richtext", "id": "note", "anchor": "top_center",
+                    "position": [0, 70], "size": [900, 100], "fontSize": 28,
+                    "align": "center", "color": [0.98, 0.92, 0.75, 1],
+                    "shadowOffset": [2, 2], "shadowColor": [0, 0, 0, 0.9] }
+                ] } }
+                """, 90);
+            if (_note == null) return;
+            if (_lastNote != info.NoteText)
+            {
+                _lastNote = info.NoteText;
+                string markup = System.Text.RegularExpressions.Regex.Replace(_lastNote,
+                    @"<color=#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?>", match =>
+                    {
+                        string rgb = match.Groups[1].Value;
+                        int red = Convert.ToInt32(rgb[..2], 16);
+                        int green = Convert.ToInt32(rgb.Substring(2, 2), 16);
+                        int blue = Convert.ToInt32(rgb.Substring(4, 2), 16);
+                        int alpha = match.Groups[2].Success ? Convert.ToInt32(match.Groups[2].Value, 16) : 255;
+                        return $"<colour red=\"{red}\" green=\"{green}\" blue=\"{blue}\" alpha=\"{alpha}\">";
+                    }, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                _note.SetElementText("note", markup.Replace("</color>", "</>", StringComparison.OrdinalIgnoreCase));
+            }
+            _note.SetElementRenderOpacity("note", info.NoteOpacity);
+            SetVisible(_note, true);
+        }
+
         private void UpdateTaskHint()
         {
 #if PAL3A
@@ -456,6 +497,7 @@ namespace ManagedSharpDemo
             if (_caption != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_caption);
             if (_cameraCurtain != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_cameraCurtain);
             if (_taskHint != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_taskHint);
+            if (_note != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_note);
             _loadingLogoTexture?.Destroy();
             foreach (var texture in _loadingArtwork) texture.Destroy();
             _loadingArtwork.Clear();
@@ -465,6 +507,8 @@ namespace ManagedSharpDemo
             _caption = null;
             _cameraCurtain = null;
             _taskHint = null;
+            _note = null;
+            _lastNote = null;
             _lastTaskHint = null;
             _taskHintLayoutFailed = false;
             _loadingLogoTexture = null;

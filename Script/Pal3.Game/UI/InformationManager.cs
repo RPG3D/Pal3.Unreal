@@ -51,6 +51,9 @@ namespace Pal3.Game.UI
 
         private readonly string _defaultText;
 
+        public string NoteText => _noteText.text;
+        public float NoteOpacity => _noteCanvasGroup.alpha;
+
         public InformationManager(GameSettings gameSettings,
             FpsCounter fpsCounter,
             CanvasGroup noteCanvasGroup,
