@@ -25,6 +25,8 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
     private readonly Pal4SkinCache _partySkins = new();
     private readonly Queue<Pal4PlayerView> _skinningChanges = new();
     private (CharacterView View, int? PartySlot)? _loadingCharacter;
+    private (CharacterView View, int Slot)? _pendingPartyGarb;
+    private readonly Dictionary<int, string> _failedPartyGarb = new();
     private Pal4ScenePopulation? _population;
     private bool _building;
     private int _visibilityRevision = -1;
@@ -71,7 +73,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
             _party.TryGetValue(member.Slot, out CharacterView? view);
             return new
             {
-                slot = member.Slot, name = member.Name, model = member.Model,
+                slot = member.Slot, name = member.Name, model = game.PlayerModel(member.Slot),
                 loaded = view != null, hasPose, requestedVisible = hasPose && pose.Visible,
                 renderedVisible = view?.Visible == true,
                 position = new[] { pose.Position.X, pose.Position.Y, pose.Position.Z },
@@ -116,12 +118,13 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         return false;
     }
 
-    public void Tick(Pal4GameSession game, float deltaTime, float cameraYaw)
+    public void Tick(Pal4GameSession game, float deltaTime, float cameraYaw, bool leaderMoving, bool leaderRunning)
     {
         // Only the driver's loading phase may create models. A script can
         // change Population during Tick; never turn that into an unbounded
         // synchronous load (or render the previous block against new poses).
         if (_building || !ReferenceEquals(_population, game.Population)) return;
+        UpdatePartyGarb(game);
 
         // Static GOB visibility only changes when a script flips an override;
         // do not walk every prop every frame (village scenes have dozens).
@@ -146,6 +149,15 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         // the character budget; their tiny meshes are re-baked per frame.
         foreach (PropView prop in _props)
         {
+            if (prop.Visible && game.TryGetFloatingPlatformPose(prop.Definition.Name, out Pal4FloatingPlatformPose pose) &&
+                (prop.LastPlatformPose == null || prop.LastPlatformPose.Value != pose))
+            {
+                prop.Actor.SetActorLocation(Pal4WorldView.ToUnreal(pose.Position.X, pose.Position.Y, pose.Position.Z));
+                // The authored rotation is already baked into the vertices.
+                prop.Actor.SetActorRotation(new FRotator(0,
+                    Pal4WorldView.ToUnrealYaw(pose.Rotation.Y - prop.Definition.Rotation.Y), 0));
+                prop.LastPlatformPose = pose;
+            }
             if (prop.Animated is not { } animated || !prop.Visible)
             {
                 continue;
@@ -222,6 +234,8 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         {
             if (game.TryGetPlayerPose(pair.Key, out Pal4CharacterPose pose))
             {
+                if (pair.Key == game.LeaderSlot)
+                    pose = pose with { Moving = leaderMoving, Running = leaderRunning };
                 UpdateCharacter(game, pair.Value, pose, deltaTime, animate: true,
                     sampleInterval: 1f / 30f, allowSample: true);
             }
@@ -294,7 +308,8 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         // them through the existing per-frame loading phase, before a cutscene
         // first shows a slot, instead of loading it synchronously in Tick.
         foreach (Pal4PartyMember member in Pal4PartyMembers.All)
-            if (member.Slot != 0 && !_party.ContainsKey(member.Slot)) _stagingParty.Enqueue(member);
+            if (member.Slot != 0 && !_party.ContainsKey(member.Slot))
+                _stagingParty.Enqueue(member with { Model = game.PlayerModel(member.Slot) });
 
         BuildTotal = _stagingProps.Count + _stagingNpcs.Count + _stagingParty.Count;
         BuildDone = 0;
@@ -565,6 +580,62 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         }
     }
 
+    private void UpdatePartyGarb(Pal4GameSession game)
+    {
+        if (_pendingPartyGarb is { } pending && pending.View.Model.ActorId != game.PlayerModel(pending.Slot))
+        {
+            string abandonedModel = pending.View.Model.ActorId;
+            pending.View.Dispose();
+            _pendingPartyGarb = null;
+            if (!_party.Values.Any(view => view.Model.ActorId == abandonedModel)) _partySkins.ReleaseActor(abandonedModel);
+        }
+        try
+        {
+            if (_pendingPartyGarb == null)
+            {
+                foreach ((int slot, CharacterView view) in _party)
+                {
+                    string wanted = game.PlayerModel(slot);
+                    if (view.Model.ActorId == wanted || _failedPartyGarb.GetValueOrDefault(slot) == wanted) continue;
+                    // The old view retains its own asset until the replacement
+                    // is ready. Free its cache reservation before preparing
+                    // the new outfit, otherwise a full cache can force the
+                    // replacement onto CPU skinning permanently.
+                    if (!_party.Any(other => other.Key != slot && other.Value.Model.ActorId == view.Model.ActorId))
+                        _partySkins.ReleaseActor(view.Model.ActorId);
+                    CharacterView? replacement = LoadCharacter($"player slot {slot}", wanted, "C01", _partySkins);
+                    if (replacement == null) _failedPartyGarb[slot] = wanted;
+                    else _pendingPartyGarb = (replacement, slot);
+                    break;
+                }
+            }
+            if (_pendingPartyGarb is not { } next || !next.View.Model.TryFinishLoading()) return;
+            if (_party.Remove(next.Slot, out CharacterView? old))
+            {
+                string oldModel = old.Model.ActorId;
+                old.Dispose();
+                // Party models are unique per slot. The NPC cache is separate,
+                // so no remaining party view can reference this outfit.
+                if (!_party.Values.Any(view => view.Model.ActorId == oldModel)) _partySkins.ReleaseActor(oldModel);
+            }
+            _party[next.Slot] = next.View;
+            _failedPartyGarb.Remove(next.Slot);
+            _pendingPartyGarb = null;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException)
+        {
+            if (_pendingPartyGarb is { } failed)
+            {
+                _failedPartyGarb[failed.Slot] = failed.View.Model.ActorId;
+                string failedModel = failed.View.Model.ActorId;
+                failed.View.Dispose();
+                if (!_party.Values.Any(view => view.Model.ActorId == failedModel)) _partySkins.ReleaseActor(failedModel);
+            }
+            _pendingPartyGarb = null;
+            UnrealSharp.Log.UnrealLogger.LogError("Pal4", $"[pal4] party garb unavailable: {error.Message}");
+        }
+    }
+
     private static AActor SpawnActor() => UObject.SpawnActor(
         actorType: new TSubclassOf<AActor>(typeof(AActor)),
         spawnTransform: default,
@@ -617,6 +688,14 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         _skinningChanges.Clear();
         _loadingCharacter?.View.Dispose();
         _loadingCharacter = null;
+        if (_pendingPartyGarb is { } pending)
+        {
+            string abandonedModel = pending.View.Model.ActorId;
+            pending.View.Dispose();
+            if (!_party.Values.Any(view => view.Model.ActorId == abandonedModel)) _partySkins.ReleaseActor(abandonedModel);
+        }
+        _pendingPartyGarb = null;
+        _failedPartyGarb.Clear();
         foreach (CharacterView player in _party.Values)
         {
             player.Visible = false;
@@ -675,6 +754,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         public bool Visible { get; set; }
         public List<UProceduralMeshComponent> Components { get; } = new();
         public float Time { get; set; }
+        public Pal4FloatingPlatformPose? LastPlatformPose { get; set; }
     }
 
     private sealed record CharacterView(string Name, AActor Actor, Pal4PlayerView Model) : IDisposable

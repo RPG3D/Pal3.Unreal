@@ -14,6 +14,7 @@ namespace Pal4.Core.Game
     {
         private readonly Pal4CpkArchive _archive;
         private readonly string _worldDirectory;
+        internal string DataRoot { get; }
         private readonly Dictionary<string, List<EvfEvent>?> _triggerCache =
             new Dictionary<string, List<EvfEvent>?>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Pal4BlockCollision?> _collisionCache = new(StringComparer.OrdinalIgnoreCase);
@@ -22,7 +23,8 @@ namespace Pal4.Core.Game
 
         public Pal4SceneData(string sceneDataCpkPath)
         {
-            _worldDirectory = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(sceneDataCpkPath))!, "PALWorld");
+            DataRoot = Path.GetDirectoryName(Path.GetFullPath(sceneDataCpkPath))!;
+            _worldDirectory = Path.Combine(DataRoot, "PALWorld");
             _archive = Pal4CpkArchive.Open(sceneDataCpkPath);
         }
 

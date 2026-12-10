@@ -105,7 +105,17 @@ internal sealed class Pal4SkinCache
         _bytes += bytes;
         UnrealSharp.Log.UnrealLogger.Log("Pal4",
             $"[pal4] actor {actor} GPU skin prepared {data.Clips.Count} clips, {bytes / 1024} KiB, worker={loadMilliseconds:F1} ms, submit={timer.Elapsed.TotalMilliseconds:F1} ms");
-        return new Skin(asset, data.Clips);
+        return new Skin(asset, data.Clips, bytes);
+    }
+
+    /// <summary>Forget an unused outfit so its GPU budget is available to the replacement.</summary>
+    public void ReleaseActor(string actor)
+    {
+        foreach (var key in _models.Keys.Where(key => string.Equals(key.Actor, actor, StringComparison.OrdinalIgnoreCase)).ToArray())
+        {
+            if (_models.Remove(key, out Preparation? entry) && entry.Result is { } skin)
+                _bytes -= skin.Bytes;
+        }
     }
 
     public void Clear()
@@ -124,5 +134,5 @@ internal sealed class Pal4SkinCache
     }
 
     public sealed record PreparedSkin(Pal4ActorSkin? Data, List<string> Errors, double Milliseconds);
-    public sealed record Skin(URuntimeSkinAsset Asset, IReadOnlyDictionary<string, Pal4SkinClip> Clips);
+    public sealed record Skin(URuntimeSkinAsset Asset, IReadOnlyDictionary<string, Pal4SkinClip> Clips, int Bytes);
 }

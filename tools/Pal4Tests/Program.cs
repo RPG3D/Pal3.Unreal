@@ -301,6 +301,7 @@ Pal4GateDirectionChecks.Run(Check);
 Pal4GpuBillboardChecks.Run(Check);
 Pal4SavePointEffectChecks.Run(Check);
 Pal4PartyAndPropChecks.Run(Check);
+Pal4PlatformChecks.Run(Check);
 if (Environment.GetEnvironmentVariable("PAL4_EFFECT_AUDIT") is { Length: > 0 }) Pal4EffectAudit.Run();
 Pal4EffectChecks.Run(Check);
 Pal4SoundChecks.Run(Check);

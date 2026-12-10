@@ -23,7 +23,8 @@
         string Validation = "manual",
         uint? ExpectedProgress = null,
         IReadOnlyList<string>? Aliases = null,
-        Pal4SaveSnapshot? Snapshot = null);
+        Pal4SaveSnapshot? Snapshot = null,
+        int? LeaderSlot = null);
 
     /// <summary>
     /// Story points verified with the CLI against the shipped scripts.

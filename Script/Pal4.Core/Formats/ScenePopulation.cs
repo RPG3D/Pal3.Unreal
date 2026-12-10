@@ -22,7 +22,8 @@ public enum GobKind : uint
 public sealed record GobPlacement(
     string Name, string Folder, string Model, Vector3 Position, Vector3 Rotation, float Scale,
     GobKind Kind, bool InitiallyVisible, string ExamineFunction, bool InitiallyResearchable, float InteractionDistance,
-    IReadOnlyDictionary<string, object?>? Parameters = null)
+    IReadOnlyDictionary<string, object?>? Parameters = null,
+    IReadOnlyDictionary<string, object?>? Properties = null)
 {
     // Effect entries carry editor reference models; their actual geometry is
     // declared by the EFT (for example a ClumpObject), not this GOB mesh.
@@ -96,9 +97,11 @@ public static class GobReader
             int propertyCount = r.ReadCount(12);
             float scale = 1f;
             bool hidden = false;
+            var properties = new Dictionary<string, object?>(StringComparer.Ordinal);
             for (int i = 0; i < propertyCount; i++)
             {
                 var (key, value) = r.ReadProperty();
+                properties[key] = value;
                 if (key == "PAL4-GameObject-object-hide" && value is int hide)
                 {
                     hidden = hide != 0;
@@ -120,7 +123,7 @@ public static class GobReader
 
             bool visible = active && !hidden && (kind != GobKind.Generic || scripted);
             objects.Add(new GobPlacement(name, folder, model, position, rotation, scale, kind, visible, examineFunction,
-                researchable, interactionDistance, parameters));
+                researchable, interactionDistance, parameters, properties));
         }
 
         r.RequireEnd();

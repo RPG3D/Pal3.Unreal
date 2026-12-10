@@ -58,7 +58,13 @@ namespace Pal4.Core.Game
     public sealed partial class Pal4GameSession
     {
         private readonly Pal4ScriptLibrary _library;
-        private readonly PlayerState _leader = new PlayerState();
+        private PlayerState _leader = new PlayerState();
+        private readonly bool[] _garb2 = new bool[4];
+        public string PlayerModel(int slot) => Pal4PartyMembers.ModelFor(slot, _garb2[slot]);
+        public int LeaderSlot { get; private set; }
+        private Pal4FloatingPlatforms? _floatingPlatforms;
+        private string? _jumpPlatform;
+        private Vector3 _jumpPlatformLocal;
         private readonly Dictionary<int, PlayerState> _otherPlayers = new Dictionary<int, PlayerState>();
         private readonly AsGlobalContext _context = new AsGlobalContext();
         private readonly AsVm _vm;
@@ -68,6 +74,9 @@ namespace Pal4.Core.Game
         // foreground VM (and therefore never freeze manual movement just by
         // executing). Trigger scripts queue here while the lane is busy.
         private readonly AsVm _eventVm;
+        private readonly Dictionary<string, AsVm> _platformScripts = new(StringComparer.OrdinalIgnoreCase);
+        private readonly List<AsVm> _platformScriptsToTick = new();
+        private AsVm? _executingPlatformScript;
         private readonly Queue<(AsModule Module, int Index, string Name)> _eventQueue = new();
         private string? _eventTriggerName;
         private float _triggerClock;
@@ -169,18 +178,21 @@ namespace Pal4.Core.Game
 
         public AsVm Vm => _vm;
         public bool IsEventScriptRunning => _eventVm.IsRunning || _eventQueue.Count > 0;
-        public bool IsParallelScriptRunning => _periodicVm.IsRunning || IsEventScriptRunning;
+        public bool IsParallelScriptRunning => _periodicVm.IsRunning || IsEventScriptRunning ||
+                                               _platformScripts.Values.Any(vm => vm.IsRunning);
         internal string ActiveScriptFunction => !_vm.IsRunning && _eventVm.IsRunning
             ? _eventVm.CurrentFunctionName
             : _vm.CurrentFunctionName;
 
         public int FaultCount =>
-            _vm.FaultCount + _periodicVm.FaultCount + _worldMapVm.FaultCount + _eventVm.FaultCount;
+            _vm.FaultCount + _periodicVm.FaultCount + _worldMapVm.FaultCount + _eventVm.FaultCount +
+            _platformScripts.Values.Sum(vm => vm.FaultCount);
         public int AbortCount =>
-            _vm.AbortCount + _periodicVm.AbortCount + _worldMapVm.AbortCount + _eventVm.AbortCount;
+            _vm.AbortCount + _periodicVm.AbortCount + _worldMapVm.AbortCount + _eventVm.AbortCount +
+            _platformScripts.Values.Sum(vm => vm.AbortCount);
         public int StubbedHostCalls =>
             _vm.StubbedHostCalls + _periodicVm.StubbedHostCalls + _worldMapVm.StubbedHostCalls +
-            _eventVm.StubbedHostCalls;
+            _eventVm.StubbedHostCalls + _platformScripts.Values.Sum(vm => vm.StubbedHostCalls);
 
         public int HostFunctionCount => _context.Functions.Count;
 
@@ -326,6 +338,9 @@ namespace Pal4.Core.Game
                                !IsPoetryVisible && _cameraMotion == null &&
                                ScriptCameraPose == null && !_worldMapOpen && _worldMapChoice == null &&
                                Prompts.Current == null && _promptVm == null;
+
+        /// <summary>Platform script continuations are transient and cannot be saved.</summary>
+        public bool CanSave => CanWalk && !_platformScripts.Values.Any(vm => vm.IsRunning);
 
         public Pal4CameraPose? ScriptCameraPose { get; private set; }
         public Pal4CameraPose? FollowCameraPose { private get; set; }
@@ -531,7 +546,12 @@ namespace Pal4.Core.Game
                 return false;
             }
 
-            if (point.Snapshot == null) SetSharedGlobal(0, point.Progress);
+            if (point.Snapshot == null)
+            {
+                SetSharedGlobal(0, point.Progress);
+                RestoreGarb(null, point.Progress);
+                SetLeader(point.LeaderSlot ?? 0);
+            }
             if (point.X is float x && point.Y is float y && point.Z is float z)
             {
                 _leader.Position = new Vector3(x, y, z);
@@ -616,7 +636,7 @@ namespace Pal4.Core.Game
 
             var recordTiming = RecordWalkTiming;
             Vector2 move = delta;
-            bool moved = collision.TryWalk(from, move, out Vector3 to, recordTiming);
+            bool moved = TryWalkOnSurface(collision, from, move, out Vector3 to, out string? platform, recordTiming);
             if (!moved)
             {
                 // Original behaviour: when the straight line is blocked, try
@@ -629,7 +649,7 @@ namespace Pal4.Core.Game
                     var candidate = new Vector2(
                         delta.X * cos - delta.Y * sin,
                         delta.X * sin + delta.Y * cos);
-                    if (!collision.TryWalk(from, candidate, out to, recordTiming)) continue;
+                    if (!TryWalkOnSurface(collision, from, candidate, out to, out platform, recordTiming)) continue;
                     move = candidate;
                     moved = true;
                     break;
@@ -638,6 +658,7 @@ namespace Pal4.Core.Game
 
             if (!moved) return false;
 
+            _floatingPlatforms?.SetRider(platform);
             _leader.Position = to;
             _leader.Angle = MathF.Atan2(move.X, move.Y) * (180f / MathF.PI);
             long triggerStart = recordTiming != null ? Stopwatch.GetTimestamp() : 0;
@@ -670,6 +691,102 @@ namespace Pal4.Core.Game
 
             recordTiming?.Invoke("walkTriggers", triggerStart);
             return true;
+        }
+
+        private bool TryWalkOnSurface(Pal4BlockCollision collision, Vector3 from, Vector2 delta,
+            out Vector3 to, out string? platform, Action<string, long>? recordTiming)
+        {
+            bool hasGround = collision.TryWalkFloor(from, delta, out Vector3 groundTo, recordTiming);
+            bool ground = hasGround && collision.IsWalkClear(from, groundTo, recordTiming);
+            to = groundTo;
+            platform = null;
+            Vector3 destination = from + new Vector3(delta.X, 0, delta.Y);
+            float floor = 0;
+            string? surface = null;
+            bool hasPlatform = _floatingPlatforms != null &&
+                _floatingPlatforms.TrySample(destination, 30f, 45f, out floor, out surface);
+            if (hasPlatform && (!ground || floor >= groundTo.Y - .5f))
+            {
+                Vector3 candidate = new(destination.X, floor, destination.Z);
+                if (collision.IsWalkClear(from, candidate, recordTiming) ||
+                    IsDockTransition(collision, from, hasGround, groundTo, hasPlatform, floor))
+                {
+                    to = candidate;
+                    platform = surface;
+                    return true;
+                }
+            }
+            if (!ground && hasGround &&
+                IsDockTransition(collision, from, hasGround, groundTo, hasPlatform, hasPlatform ? floor : 0))
+            {
+                to = groundTo;
+                return true;
+            }
+            bool sourceUnsupported = false;
+            if (!ground && (hasGround || hasPlatform) && _floatingPlatforms?.IsNearSurface(from, 32f) == true)
+                sourceUnsupported = !collision.TryWalkFloor(from, Vector2.Zero, out _) &&
+                    !_floatingPlatforms.TrySample(from, 5f, 10f, out _, out _);
+            if (!ground && ((!hasGround && !hasPlatform) || sourceUnsupported) && TryBridgeDockGap(collision, from, delta))
+            {
+                to = hasPlatform ? new Vector3(destination.X, floor, destination.Z)
+                    : hasGround ? groundTo : destination;
+                platform = hasPlatform ? surface : null;
+                return true;
+            }
+            return ground;
+        }
+
+        private bool TryBridgeDockGap(Pal4BlockCollision collision, Vector3 from, Vector2 delta)
+        {
+            if (_floatingPlatforms == null || !_floatingPlatforms.IsNearSurface(from, 32f)) return false;
+            const int maxGap = 12;
+            const float maxHeightDifference = 15f;
+            float length = delta.Length();
+            if (length <= 0 || length > maxGap) return false;
+            Vector2 direction = delta / length;
+            Vector3 destination = from + new Vector3(delta.X, 0, delta.Y);
+            float backGround = float.PositiveInfinity, backPlatform = float.PositiveInfinity;
+            float frontGround = float.PositiveInfinity, frontPlatform = float.PositiveInfinity;
+            float backGroundY = 0, backPlatformY = 0, frontGroundY = 0, frontPlatformY = 0;
+            for (int distance = 0; distance <= maxGap - length; distance++)
+            {
+                Vector3 offset = new(direction.X * distance, 0, direction.Y * distance);
+                if (float.IsPositiveInfinity(backGround) &&
+                    collision.TryWalkFloor(from - offset, Vector2.Zero, out Vector3 bg))
+                { backGround = distance; backGroundY = bg.Y; }
+                if (float.IsPositiveInfinity(backPlatform) &&
+                    _floatingPlatforms.TrySample(from - offset, 30f, 45f, out float bp, out _))
+                { backPlatform = distance; backPlatformY = bp; }
+                if (float.IsPositiveInfinity(frontGround) &&
+                    collision.TryWalkFloor(destination + offset, Vector2.Zero, out Vector3 fg))
+                { frontGround = distance; frontGroundY = fg.Y; }
+                if (float.IsPositiveInfinity(frontPlatform) &&
+                    _floatingPlatforms.TrySample(destination + offset, 30f, 45f, out float fp, out _))
+                { frontPlatform = distance; frontPlatformY = fp; }
+                if (backGround + length + frontPlatform <= maxGap &&
+                    MathF.Abs(backGroundY - frontPlatformY) <= maxHeightDifference &&
+                    MathF.Abs(from.Y - backGroundY) <= maxHeightDifference) return true;
+                if (backPlatform + length + frontGround <= maxGap &&
+                    MathF.Abs(backPlatformY - frontGroundY) <= maxHeightDifference &&
+                    MathF.Abs(from.Y - backPlatformY) <= maxHeightDifference) return true;
+            }
+            return false;
+        }
+
+        private bool IsDockTransition(Pal4BlockCollision collision, Vector3 from, bool hasGroundTo,
+            Vector3 groundTo, bool hasPlatformTo, float platformToY)
+        {
+            if (_floatingPlatforms == null || !_floatingPlatforms.IsNearSurface(from, 32f)) return false;
+            const float maxSeamHeight = 15f;
+            bool groundFrom = collision.TryWalkFloor(from, Vector2.Zero, out Vector3 sourceGround);
+            bool platformFrom = _floatingPlatforms.TrySample(from, 5f, 10f, out float sourcePlatformY, out _);
+            // Only cross a wall at the edge of one support surface, with an
+            // actual, nearly level surface on the other side. Ordinary walls,
+            // large height changes and open gaps still block walking.
+            return platformFrom && hasGroundTo && (!groundFrom || !hasPlatformTo) &&
+                       MathF.Abs(sourcePlatformY - groundTo.Y) <= maxSeamHeight ||
+                   groundFrom && hasPlatformTo && (!platformFrom || !hasGroundTo) &&
+                       MathF.Abs(sourceGround.Y - platformToY) <= maxSeamHeight;
         }
 
         /// <summary>True when a low obstacle is directly ahead and a floor exists beyond it.</summary>
@@ -714,10 +831,15 @@ namespace Pal4.Core.Game
             _ => "-",
         };
 
-        private bool TryPlanJump(float maxDistance, float charge, out Vector3 landing, out float height)
+        private bool TryPlanJump(float maxDistance, float charge, out Vector3 landing, out float height) =>
+            TryPlanJump(maxDistance, charge, out landing, out height, out _);
+
+        private bool TryPlanJump(float maxDistance, float charge, out Vector3 landing, out float height,
+            out string? platform)
         {
             landing = default;
             height = 0f;
+            platform = null;
             if (!CanWalk || SceneData is not { } data || Scene is not { } scene || Block is not { } block)
             {
                 return false;
@@ -729,7 +851,7 @@ namespace Pal4.Core.Game
             // M03-style leaping area: the designer volume itself authorizes
             // the leap; pick floor ahead (or the first floor past a gap).
             if (JumpZoneAt(_leader.Position) == Pal4JumpZoneKind.LeapingArea ||
-                AlwaysJump)
+                AlwaysJump || _floatingPlatforms?.HasRider == true)
             {
                 if (collision.TryFindLeapLanding(_leader.Position, PlayerForward(), maxDistance,
                         out landing, out _))
@@ -737,6 +859,13 @@ namespace Pal4.Core.Game
                     height = Math.Clamp(120f + charge * 100f, 120f, 220f);
                     return true;
                 }
+            }
+
+            if (_floatingPlatforms != null &&
+                _floatingPlatforms.TryFindJumpLanding(_leader.Position, PlayerForward(), maxDistance, out landing, out platform))
+            {
+                height = Math.Clamp(120f + charge * 100f, 120f, 220f);
+                return true;
             }
 
             // Chaohu's fences are placed GOB props (name wall*, model B),
@@ -777,7 +906,11 @@ namespace Pal4.Core.Game
         }
 
         /// <summary>CLI diagnostic: moves the leader without touching script state.</summary>
-        public void DebugSetPlayerPosition(Vector3 position) => _leader.Position = position;
+        public void DebugSetPlayerPosition(Vector3 position)
+        {
+            _floatingPlatforms?.ClearRider();
+            _leader.Position = position;
+        }
 
         /// <summary>CLI diagnostic: sets the leader facing angle in degrees.</summary>
         public void DebugSetPlayerAngle(float angleDegrees) => _leader.Angle = angleDegrees;
@@ -956,7 +1089,7 @@ namespace Pal4.Core.Game
             Pal4BlockCollision? collision = data.GetCollision(scene, block);
             if (collision == null) return false;
             float maxDistance = 180f + Math.Clamp(charge, 0f, 1f) * 220f;
-            if (!TryPlanJump(maxDistance, charge, out Vector3 landing, out float height))
+            if (!TryPlanJump(maxDistance, charge, out Vector3 landing, out float height, out string? platform))
             {
                 return false;
             }
@@ -967,6 +1100,9 @@ namespace Pal4.Core.Game
                 new Vector2(landing.X, landing.Z));
             float duration = Math.Clamp(0.45f + distance / 600f, 0.5f, 1.3f);
             _jumpStart = from;
+            _jumpPlatform = platform != null && _floatingPlatforms != null &&
+                _floatingPlatforms.TryLocalPoint(platform, landing, out _jumpPlatformLocal) ? platform : null;
+            _floatingPlatforms?.ClearRider();
             _leader.Jump = (from, landing, height, duration, 0f);
             _leader.Move = null;
             _leader.Action = null;
@@ -996,6 +1132,7 @@ namespace Pal4.Core.Game
         {
             if (_jumpStart is { } start)
             {
+                _jumpPlatform = null;
                 _leader.Position = start;
                 _leader.Jump = null;
                 _leader.Move = null;
@@ -1644,7 +1781,8 @@ namespace Pal4.Core.Game
         {
             int frames = 0;
             while (frames < maxFrames &&
-                   (_vm.IsRunning || _eventVm.IsRunning || _eventQueue.Count > 0))
+                   (_vm.IsRunning || _eventVm.IsRunning || _eventQueue.Count > 0 ||
+                    _platformScripts.Values.Any(vm => vm.IsRunning)))
             {
                 Tick(deltaSeconds);
                 frames++;
@@ -1741,7 +1879,10 @@ namespace Pal4.Core.Game
                 ObjectResearch: new Dictionary<string, bool>(_objectResearch),
                 Players: players,
                 PlayerVisible: _leader.Visible,
-                DataBlock: DataBlock);
+                DataBlock: DataBlock,
+                LeaderSlot: LeaderSlot,
+                Garb2: (bool[])_garb2.Clone(),
+                FloatingPlatforms: _floatingPlatforms?.Capture(_leader.Position, _leader.Jump != null));
         }
 
         /// <summary>Starts the saved block; actor overrides follow after init completes.</summary>
@@ -1749,6 +1890,9 @@ namespace Pal4.Core.Game
         {
             if (!Pal4SaveSnapshot.IsUsable(snapshot)) return false;
             if (!StartScene(snapshot.Scene, snapshot.Block, snapshot.DataBlock)) return false;
+            // Old port saves did not store the leader. The shipped Chen Zhou
+            // checkpoint was captured during Lingsha's solo section.
+            SetLeader(SavedLeader(snapshot));
             ApplySaveSnapshotBeforeInit(snapshot);
             _leader.Position = snapshot.Position;
             _leader.Angle = snapshot.Angle;
@@ -1760,6 +1904,7 @@ namespace Pal4.Core.Game
         {
             int count = Math.Min(snapshot.Globals.Count, AsGlobalContext.SharedGlobalCount);
             for (int slot = 0; slot < count; slot++) SetSharedGlobal(slot, snapshot.Globals[slot]);
+            RestoreGarb(snapshot.Garb2, count > 0 ? snapshot.Globals[0] : 0);
             _inventory.Clear();
             foreach ((int itemId, int amount) in snapshot.Inventory) _inventory[itemId] = amount;
             // Keep the save slot's play time across load instead of restarting
@@ -1775,6 +1920,10 @@ namespace Pal4.Core.Game
         /// </summary>
         public void ApplySaveSnapshotAfterReady(Pal4SaveSnapshot snapshot)
         {
+            RestoreGarb(snapshot.Garb2, snapshot.Globals.Count > 0 ? snapshot.Globals[0] : 0);
+            SetLeader(SavedLeader(snapshot));
+            if (snapshot.FloatingPlatforms != null && _floatingPlatforms?.Restore(snapshot.FloatingPlatforms) != true)
+                Log?.Invoke("[save] floating-platform state does not match the current block");
             _leader.Position = snapshot.Position;
             _leader.Angle = snapshot.Angle;
             _leader.Visible = snapshot.PlayerVisible;
@@ -1793,10 +1942,13 @@ namespace Pal4.Core.Game
 
             if (snapshot.Players != null)
             {
+                PlayerState? legacyTianhe = snapshot.LeaderSlot == null && LeaderSlot != 0
+                    ? _otherPlayers.GetValueOrDefault(0) : null;
                 _otherPlayers.Clear();
+                if (legacyTianhe != null) _otherPlayers[0] = legacyTianhe;
                 foreach ((int id, Pal4PlayerSnapshot player) in snapshot.Players)
                 {
-                    if (id is 0 or -1) continue;
+                    if (id == LeaderSlot || id == -1) continue;
                     _otherPlayers.Add(id, new PlayerState
                     {
                         Position = player.Position, Angle = player.Angle, Visible = player.Visible,
@@ -1821,6 +1973,27 @@ namespace Pal4.Core.Game
             _objectResearch.Clear();
             foreach ((string name, bool research) in snapshot.ObjectResearch) _objectResearch[name] = research;
             VisibilityRevision++;
+        }
+
+        private static int SavedLeader(Pal4SaveSnapshot snapshot) => snapshot.LeaderSlot ??
+            (snapshot.Scene.Equals("Q04", StringComparison.OrdinalIgnoreCase) &&
+             snapshot.Block.Equals("Q04C", StringComparison.OrdinalIgnoreCase) &&
+             snapshot.Globals.Count > 0 && snapshot.Globals[0] == 50200 ? 1 : 0);
+
+        private void RestoreGarb(IReadOnlyList<bool>? saved, uint progress)
+        {
+            if (saved != null)
+            {
+                for (int i = 0; i < _garb2.Length; i++) _garb2[i] = saved[i];
+                return;
+            }
+            // Legacy saves and direct story checkpoints have no garb state.
+            // Q06 func2004 switches everyone during 61300; func2023 restores
+            // Tianhe/Mengli during 120400, then func2025 restores Lingsha.
+            _garb2[0] = progress > 61300 && progress <= 120400;
+            _garb2[1] = progress > 61300 && progress <= 120500;
+            _garb2[2] = progress > 61300 && progress <= 120400;
+            _garb2[3] = false;
         }
 
         /// <summary>Shows/hides a poetry window (script <c>giShowPoetry</c>).</summary>
@@ -1906,8 +2079,18 @@ namespace Pal4.Core.Game
                     AdvanceDialog();
                 }
             }
+            if (_floatingPlatforms != null)
+            {
+                Vector3 position = _leader.Position;
+                _floatingPlatforms.Tick(deltaSeconds, ref position, _leader.Jump != null);
+                _leader.Position = position;
+            }
+            if (_leader.Jump is { } jump && _jumpPlatform != null &&
+                _floatingPlatforms?.TryWorldPoint(_jumpPlatform, _jumpPlatformLocal, out Vector3 landing) == true)
+                _leader.Jump = (jump.From, landing, jump.Height, jump.Duration, jump.Elapsed);
             AdvancePlayerMove(_leader, deltaSeconds);
             AdvancePlayerJump(_leader, deltaSeconds);
+            if (_leader.Jump == null) _jumpPlatform = null;
             foreach (PlayerState player in _otherPlayers.Values)
             {
                 AdvancePlayerMove(player, deltaSeconds);
@@ -1957,6 +2140,20 @@ namespace Pal4.Core.Game
             }
             PumpEventQueue();
             _eventVm.Execute(deltaSeconds);
+
+            if (_platformScripts.Count > 0)
+            {
+                _platformScriptsToTick.Clear();
+                foreach (AsVm platformVm in _platformScripts.Values)
+                    if (platformVm.IsRunning) _platformScriptsToTick.Add(platformVm);
+                foreach (AsVm platformVm in _platformScriptsToTick)
+                {
+                    if (!platformVm.IsRunning) continue;
+                    _executingPlatformScript = platformVm;
+                    try { platformVm.Execute(deltaSeconds); }
+                    finally { _executingPlatformScript = null; }
+                }
+            }
 
             _vm.Execute(deltaSeconds);
             if (_vm.IsRunning)
@@ -2026,11 +2223,18 @@ namespace Pal4.Core.Game
         public bool TryGetObjectVisible(string name, out bool visible) =>
             _objectVisible.TryGetValue(name, out visible);
 
+        public bool TryGetFloatingPlatformPose(string name, out Pal4FloatingPlatformPose pose)
+        {
+            if (_floatingPlatforms != null) return _floatingPlatforms.TryGetPose(name, out pose);
+            pose = default;
+            return false;
+        }
+
         public bool TryGetNpcPose(string name, out Pal4CharacterPose pose) =>
             GetPose(_npcs.GetValueOrDefault(name), out pose);
 
         public bool TryGetPlayerPose(int id, out Pal4CharacterPose pose) =>
-            GetPose(id is 0 or -1 ? _leader : _otherPlayers.GetValueOrDefault(id), out pose);
+            GetPose(id == -1 || id == LeaderSlot ? _leader : _otherPlayers.GetValueOrDefault(id), out pose);
 
         /// <summary>
         /// Diagnostics: lines the non-leader party up beside the leader so a
@@ -2042,7 +2246,7 @@ namespace Pal4.Core.Game
             int index = 0;
             foreach (Pal4PartyMember member in Pal4PartyMembers.All)
             {
-                if (member.Slot == 0) continue;
+                if (member.Slot == LeaderSlot) continue;
                 PlayerState state = GetPlayer(member.Slot);
                 float side = (index % 2 == 0 ? 1f : -1f) * (55f * (index / 2 + 1));
                 float radians = _leader.Angle * (MathF.PI / 180f);
@@ -2072,6 +2276,37 @@ namespace Pal4.Core.Game
         }
 
         // ---- host API -----------------------------------------------------
+
+        private void StartPlatformScript(string function)
+        {
+            if (Scene == null || _library.GetModule(Scene) is not { } module) return;
+            int index = module.FunctionIndex(function);
+            if (index < 0) return;
+            if (!_platformScripts.TryGetValue(function, out AsVm? vm))
+            {
+                vm = new AsVm(_context) { Log = message => Log?.Invoke(message) };
+                _platformScripts.Add(function, vm);
+            }
+            if (!vm.IsRunning) vm.SetFunction(module, index);
+        }
+
+        private AsHostResult ClearScriptsExceptCurrent(AsVm current, string name)
+        {
+            if (!ReferenceEquals(_vm, current)) _vm.Reset();
+            if (!ReferenceEquals(_eventVm, current)) _eventVm.Reset();
+            if (!ReferenceEquals(_periodicVm, current)) _periodicVm.Reset();
+            if (!ReferenceEquals(_worldMapVm, current)) _worldMapVm.Reset();
+            foreach (AsVm vm in _platformScripts.Values)
+                if (!ReferenceEquals(vm, current)) vm.Reset();
+            _eventQueue.Clear();
+            _eventTriggerName = null;
+            if (_promptVm != null && !ReferenceEquals(_promptVm, current))
+            {
+                _promptVm = null;
+                Prompts.Reset();
+            }
+            return AsHostResult.Completed;
+        }
 
         private void InstallHostFunctions()
         {
@@ -2103,8 +2338,12 @@ namespace Pal4.Core.Game
                     { vm.SetReturnI32(Prompts.TakeInnResult()); return AsHostResult.Completed; },
                     ["giIMMBegin"] = NoOp,
                     ["giIMMEnd"] = NoOp,
+                    ["giScriptClearCTXButCurrent"] = ClearScriptsExceptCurrent,
                     ["giPlayerLock"] = PlayerLock,
                     ["giPlayerUnLock"] = PlayerUnlock,
+                    ["giPlayerSetLeader"] = PlayerSetLeader,
+                    ["giPlayerGetLeader"] = (vm, name) =>
+                    { vm.SetReturnI32(LeaderSlot); return AsHostResult.Completed; },
                     ["giPlayerSetPos"] = PlayerSetPos,
                     ["giPlayerCurrentSetPos"] = PlayerCurrentSetPos,
                     ["giPlayerCurrentGetPosY"] = PlayerCurrentGetPosY,
@@ -2113,6 +2352,10 @@ namespace Pal4.Core.Game
                     ["giPlayerCurrentSetAng"] = PlayerCurrentSetAng,
                     ["giPlayerWalkTo"] = PlayerMoveTo,
                     ["giPlayerRunTo"] = PlayerMoveTo,
+                    ["giPlayerBackTo"] = PlayerMoveTo,
+                    ["giPlayerCurrentWalkTo"] = PlayerCurrentWalkTo,
+                    ["giCurrentPlayerEndMove"] = (vm, name) =>
+                    { _leader.Move = null; return AsHostResult.Completed; },
                     ["giPlayerEndMove"] = PlayerEndMove,
                     ["giPlayerDoAction"] = PlayerDoAction,
                     ["giPlayerEndAction"] = PlayerEndAction,
@@ -2120,6 +2363,10 @@ namespace Pal4.Core.Game
                     ["giPlayerCurrentEndAction"] = PlayerCurrentEndAction,
                     ["giPlayerCurrentSetVisible"] = PlayerCurrentSetVisible,
                     ["giPlayerSetVisible"] = PlayerSetVisible,
+                    ["giAllPlayerGarb1"] = SetAllPlayerGarb,
+                    ["giAllPlayerGarb2"] = SetAllPlayerGarb,
+                    ["giPlayerGarb1"] = SetPlayerGarb,
+                    ["giPlayerGarb2"] = SetPlayerGarb,
                     ["giAlwaysJump"] = AlwaysJumpCommand,
                     ["giResetPlayerToJumpStart"] = ResetPlayerToJumpStart,
                     ["giCurrentPlayerFaceToNpc"] = FaceToNpc,
@@ -2557,6 +2804,12 @@ namespace Pal4.Core.Game
                 Log?.Invoke($"[game] clear {_eventQueue.Count} queued trigger(s) entering {scene}/{block}");
             }
             _eventQueue.Clear();
+            foreach (var entry in _platformScripts.ToArray())
+            {
+                if (ReferenceEquals(entry.Value, _executingPlatformScript)) continue;
+                entry.Value.Reset();
+                _platformScripts.Remove(entry.Key);
+            }
             // Native SoundServices::ResetScriptData stops detached samples and
             // restarts the gi2DSoundStopID sequence at zero. The "current"
             // sample keeps playing until it finishes or is stopped.
@@ -2565,6 +2818,21 @@ namespace Pal4.Core.Game
                 string.Empty, 0, -1));
             _selectSceneMusic = true;
             Population = population;
+            _floatingPlatforms = null;
+            if (SceneData != null && population.Objects.Any(obj => obj.Kind == GobKind.Floating && obj.HasMesh))
+            {
+                try
+                {
+                    _floatingPlatforms = new Pal4FloatingPlatforms(population, DataRoot ?? SceneData.DataRoot,
+                        obj => _objectVisible.GetValueOrDefault(obj.Name, obj.InitiallyVisible),
+                        function => _library.GetModule(scene)?.FunctionIndex(function) >= 0,
+                        StartPlatformScript);
+                }
+                catch (Exception error) when (error is System.IO.IOException or System.IO.InvalidDataException or ArgumentException)
+                {
+                    Log?.Invoke($"[game] floating platform assets unavailable: {error.Message}");
+                }
+            }
             _pendingStoryStart = null;
             Prompts.Reset();
             _promptVm = null;
@@ -2574,6 +2842,7 @@ namespace Pal4.Core.Game
             // A danger trigger in the new block must not teleport the player
             // back to a jump start recorded in the previous scene.
             _jumpStart = null;
+            _jumpPlatform = null;
             _mazeExitsCached = false;
             _mazeExitsCache.Clear();
             foreach (PlayerState player in _otherPlayers.Values)
@@ -2635,6 +2904,7 @@ namespace Pal4.Core.Game
         {
             string text = ResolveString(vm, vm.PopU32());
             string voice = ResolveString(vm, vm.PopU32());
+            Pal4AmbientDialogue.Adapt(vm, LeaderSlot, voice, ref text, ref _nextDialogPortrait);
             return ShowTalk(text, voice);
         }
 
@@ -2789,8 +3059,23 @@ namespace Pal4.Core.Game
             float z = vm.PopF32();
             bool sync = vm.PopBool();
             PlayerState player = GetPlayer(playerId);
-            player.Move = (new Vector3(x, y, z), name == "giPlayerRunTo" ? RunSpeed : WalkSpeed);
             Log?.Invoke($"[game] {name} player {playerId} -> ({x}, {y}, {z}) sync={sync}");
+            return MovePlayer(player, new Vector3(x, y, z), name == "giPlayerRunTo" ? RunSpeed : WalkSpeed, sync);
+        }
+
+        private AsHostResult PlayerCurrentWalkTo(AsVm vm, string name)
+        {
+            float x = vm.PopF32();
+            float y = vm.PopF32();
+            float z = vm.PopF32();
+            bool sync = vm.PopBool();
+            Log?.Invoke($"[game] {name} leader {LeaderSlot} -> ({x}, {y}, {z}) sync={sync}");
+            return MovePlayer(_leader, new Vector3(x, y, z), WalkSpeed, sync);
+        }
+
+        private static AsHostResult MovePlayer(PlayerState player, Vector3 target, float speed, bool sync)
+        {
+            player.Move = (target, speed);
             return sync
                 ? AsHostResult.Yield((v, delta) => player.Move.HasValue ? AsContinuationState.Loop : AsContinuationState.Completed)
                 : AsHostResult.Completed;
@@ -2881,6 +3166,21 @@ namespace Pal4.Core.Game
             return AsHostResult.Completed;
         }
 
+        private AsHostResult SetAllPlayerGarb(AsVm vm, string name)
+        {
+            bool second = name == "giAllPlayerGarb2";
+            for (int i = 0; i < _garb2.Length; i++) _garb2[i] = second;
+            return AsHostResult.Completed;
+        }
+
+        private AsHostResult SetPlayerGarb(AsVm vm, string name)
+        {
+            int slot = vm.PopI32();
+            if (slot == -1) slot = LeaderSlot;
+            if ((uint)slot < (uint)_garb2.Length) _garb2[slot] = name == "giPlayerGarb2";
+            return AsHostResult.Completed;
+        }
+
         private AsHostResult PlayerCurrentSetVisible(AsVm vm, string name)
         {
             _leader.Visible = vm.PopBool();
@@ -2889,8 +3189,7 @@ namespace Pal4.Core.Game
 
         private PlayerState GetPlayer(int id)
         {
-            // The current playable segment follows Yun Tianhe (slot 0).
-            if (id is 0 or -1)
+            if (id == LeaderSlot || id == -1)
             {
                 return _leader;
             }
@@ -2902,6 +3201,29 @@ namespace Pal4.Core.Game
             }
 
             return player;
+        }
+
+        private AsHostResult PlayerSetLeader(AsVm vm, string name)
+        {
+            SetLeader(vm.PopI32());
+            return AsHostResult.Completed;
+        }
+
+        private void SetLeader(int slot)
+        {
+            if (slot < 0 || slot >= Pal4PartyMembers.All.Count) return;
+            if (slot != LeaderSlot)
+            {
+                _floatingPlatforms?.ClearRider();
+                PlayerState previous = _leader;
+                if (!_otherPlayers.Remove(slot, out PlayerState? next))
+                    next = new PlayerState { Position = previous.Position, Angle = previous.Angle };
+                _otherPlayers[LeaderSlot] = previous;
+                _leader = next;
+                LeaderSlot = slot;
+            }
+            _leader.Visible = true;
+            Log?.Invoke($"[game] leader={slot}");
         }
 
         private sealed class PlayerState

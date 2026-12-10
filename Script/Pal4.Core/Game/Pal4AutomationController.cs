@@ -24,7 +24,8 @@ public sealed class Pal4AutomationController(Pal4GameSession game)
         {
             state=Snapshot(),
             objects=game.Population.Objects.Select(o=>new {name=o.Name,kind=o.Kind.ToString(),function=o.ExamineFunction,
-                position=Position(o.Position),visible=game.IsObjectVisible(o.Name),o.InitiallyResearchable,o.InteractionDistance,o.PickupPropertyId,o.PickupEquipmentId}),
+                position=Position(game.TryGetFloatingPlatformPose(o.Name,out var pose)?pose.Position:o.Position),
+                visible=game.IsObjectVisible(o.Name),o.InitiallyResearchable,o.InteractionDistance,o.PickupPropertyId,o.PickupEquipmentId}),
             npcs=game.Population.Npcs.Select(n=>
             {
                 bool found=game.TryGetNpcPose(n.Name,out var pose);

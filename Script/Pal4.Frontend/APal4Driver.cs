@@ -70,6 +70,9 @@ public partial class APal4Driver : AActor
     private Pal4WorldView? _worldView;
     private AExponentialHeightFog? _sceneFog;
     private Pal4PlayerView? _playerView;
+    private Pal4PlayerView? _pendingPlayerGarb;
+    private string? _failedPlayerGarb;
+    private string? _playerArchive;
     private Pal4SceneEntitiesView? _sceneEntities;
     private (string Scene, string Block)? _shownWorld;
     private Pal4ScenePopulation? _shownPopulation;
@@ -623,6 +626,8 @@ public partial class APal4Driver : AActor
 
     private void UpdateSceneViews(Pal4GameSession game, float simulationDelta, bool walked, float manualMove)
     {
+        bool moving = walked || game.IsPlayerMoving;
+        bool running = game.IsPlayerRunning || manualMove > 0.5f;
         long start = _tickProfile.Begin();
         _worldView?.Tick(simulationDelta);
         _tickProfile.Step("water", ref start);
@@ -631,7 +636,7 @@ public partial class APal4Driver : AActor
             _sceneEntities?.Tick(game, simulationDelta,
                 _camera is { } camera
                     ? (float)camera.ActorRotation.Yaw
-                    : Pal4WorldView.ToUnrealYaw(game.PlayerAngle));
+                    : Pal4WorldView.ToUnrealYaw(game.PlayerAngle), moving, running);
         }
         _tickProfile.Step("entities", ref start);
         long allocation = _tickProfile.BeginAllocation();
@@ -645,16 +650,18 @@ public partial class APal4Driver : AActor
         // Manual movement is analog now: half a stick or less plays the walk
         // clip, more than half plays run. Scripted movement keeps its authored
         // walk/run speed decision.
-        const float runAnimationThreshold = 0.5f;
-        bool moving = walked || game.IsPlayerMoving;
-        bool running = game.IsPlayerRunning || manualMove > runAnimationThreshold;
         // A scripted gesture (J14/J15...) must not override the walk/run
         // animation while the character is translating, otherwise the
         // actor slides to the target in an idle/gesture pose.
         using (_tickProfile.Trace("PAL4.Leader.Update"))
         {
-            _playerView?.Tick(simulationDelta, moving, running,
-                moving ? null : game.PlayerAction, game.ScreenFadeActive);
+            UpdatePlayerGarb(game);
+            bool tianheIsLeader = game.LeaderSlot == 0;
+            bool hasTianhe = game.TryGetPlayerPose(0, out Pal4CharacterPose tianhe);
+            bool tianheMoving = tianheIsLeader ? moving : hasTianhe && tianhe.Moving;
+            bool tianheRunning = tianheIsLeader ? running : hasTianhe && tianhe.Running;
+            _playerView?.Tick(simulationDelta, tianheMoving, tianheRunning,
+                tianheMoving ? null : tianhe.Action, game.ScreenFadeActive);
             if (_playerView != null)
             {
                 _playerView.SetWeaponDrawn(game.IsWeaponEquippedForModel(_playerView.ActorId));
@@ -919,12 +926,13 @@ public partial class APal4Driver : AActor
             case "status":
                 return $"scene={game.Scene}/{game.Block} data={game.DataBlock} fn={game.Vm.CurrentFunctionName} " +
                        $"running={game.Vm.IsRunning} dialogs={game.DialogCount} global0={game.GetSharedGlobal(0)} " +
-                       $"faults={game.FaultCount} aborts={game.AbortCount} canWalk={game.CanWalk} location={_player?.ActorLocation} " +
+                       $"faults={game.FaultCount} aborts={game.AbortCount} canWalk={game.CanWalk} leader={game.LeaderSlot} " +
+                       $"location={Pal4WorldView.ToUnreal(game.PlayerPosition.X, game.PlayerPosition.Y, game.PlayerPosition.Z)} " +
                        $"pal4={game.PlayerPosition} " +
                        $"gobs={_sceneEntities?.PropCount ?? 0} npcs={_sceneEntities?.NpcCount ?? 0} companion={_sceneEntities?.CompanionVisible == true} " +
                        $"movie={game.PendingMovie ?? "-"} voice={game.LastDialogVoice ?? "-"} voicePlaying={game.IsDialogVoicePlaying} " +
                        $"menuOpen={_gameMenu != null} autoDialogue={game.AutoDialogueEnabled} dialogVisible={game.IsDialogVisible} " +
-                       $"bgm={game.CurrentMusic ?? "-"} facingYaw={_player?.ActorRotation.Yaw:F1} cameraYaw={_camera?.ActorRotation.Yaw:F1} " +
+                       $"bgm={game.CurrentMusic ?? "-"} facingYaw={Pal4WorldView.ToUnrealYaw(game.PlayerAngle):F1} cameraYaw={_camera?.ActorRotation.Yaw:F1} " +
                        $"cameraShot={game.ScriptCameraShot ?? "-"} cameraMoving={game.IsCameraMoving} cameraEye={_camera?.ActorLocation} " +
                        $"cameraDist={_followDistance.Distance:0.#} " +
                        $"interaction={game.GetNpcInteractionTarget()?.Name ?? game.GetInteractionTarget()?.Name ?? "-"}";
@@ -1165,7 +1173,7 @@ public partial class APal4Driver : AActor
             {
                 if (!int.TryParse(argument, out int slot) ||
                     slot < 0 || slot > Pal4SaveStore.ManualSlots) return "bad-slot";
-                if (!game.CanWalk) return "not-controllable";
+                if (!game.CanSave) return "not-controllable";
                 _saveStore ??= new Pal4SaveStore();
                 Pal4SaveSnapshot snapshot = game.CaptureSaveSnapshot();
                 if (!_saveStore.Write(slot, snapshot)) return "failed";
@@ -1855,7 +1863,7 @@ public partial class APal4Driver : AActor
             menu.SetElementText("selected_slot_status", "空存档");
         }
 
-        bool canSave = slot > Pal4SaveStore.AutoSlot && _game is { CanWalk: true };
+        bool canSave = slot > Pal4SaveStore.AutoSlot && _game is { CanSave: true };
         menu.SetElementVisible("load_selected", entry != null);
         menu.SetElementVisible("save_selected", canSave);
         menu.SetElementVisible("save_hint", !canSave);
@@ -1933,7 +1941,7 @@ public partial class APal4Driver : AActor
 
         if (string.Equals(action, "save_selected", StringComparison.OrdinalIgnoreCase))
         {
-            if (game is not { CanWalk: true } || _saveSelectedSlot <= Pal4SaveStore.AutoSlot)
+            if (game is not { CanSave: true } || _saveSelectedSlot <= Pal4SaveStore.AutoSlot)
             {
                 menu.SetElementText("menu_status", "当前状态不能存档。");
                 return;
@@ -1989,7 +1997,7 @@ public partial class APal4Driver : AActor
 
     private void SaveAutoSlot(Pal4GameSession game)
     {
-        if (!game.CanWalk) return;
+        if (!game.CanSave) return;
         _saveStore ??= new Pal4SaveStore();
         Pal4SaveSnapshot snapshot = game.CaptureSaveSnapshot();
         if (!_saveStore.Write(Pal4SaveStore.AutoSlot, snapshot)) return;
@@ -2574,7 +2582,7 @@ public partial class APal4Driver : AActor
         {
             UnrealSharp.Log.UnrealLogger.LogWarning("Pal4", "[pal4] dialogue portraits unavailable: " + error.Message);
         }
-        SpawnPlayer(dataRoot);
+        SpawnPlayer(dataRoot, game.PlayerModel(0));
         _sceneEntities = new Pal4SceneEntitiesView(dataRoot);
         _effects = new Pal4EffectView(dataRoot, this,
             (file, loop) => _sounds?.PlayEffect(file, loop) ?? 0,
@@ -2688,6 +2696,10 @@ public partial class APal4Driver : AActor
 
         _playerView?.Dispose();
         _playerView = null;
+        _pendingPlayerGarb?.Dispose();
+        _pendingPlayerGarb = null;
+        _failedPlayerGarb = null;
+        _playerArchive = null;
         if (_player is { } player && player.IsValid())
         {
             player.DestroyActor();
@@ -2915,7 +2927,7 @@ public partial class APal4Driver : AActor
              "选择结果会保存到 Saved/GameHost/GamePaths.ini。",
     };
 
-    private void SpawnPlayer(string dataRoot)
+    private void SpawnPlayer(string dataRoot, string model)
     {
         _player = UObject.SpawnActor(
             actorType: new TSubclassOf<AActor>(typeof(AActor)),
@@ -2925,7 +2937,8 @@ public partial class APal4Driver : AActor
 
         try
         {
-            _playerView = new Pal4PlayerView(_player, Path.Combine(dataRoot, "PALActor.cpk"));
+            _playerArchive = Path.Combine(dataRoot, "PALActor.cpk");
+            _playerView = new Pal4PlayerView(_player, _playerArchive, model);
             return;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException)
@@ -2934,6 +2947,34 @@ public partial class APal4Driver : AActor
         }
 
         CreateFallbackPlayerMesh();
+    }
+
+    private void UpdatePlayerGarb(Pal4GameSession game)
+    {
+        if (_player == null || _playerArchive == null || _playerView == null) return;
+        string model = game.PlayerModel(0);
+        if (_pendingPlayerGarb != null && _pendingPlayerGarb.ActorId != model)
+        {
+            _pendingPlayerGarb.Dispose();
+            _pendingPlayerGarb = null;
+        }
+        if (_playerView.ActorId == model || _failedPlayerGarb == model) return;
+        try
+        {
+            _pendingPlayerGarb ??= new Pal4PlayerView(_player, _playerArchive, model);
+            if (!_pendingPlayerGarb.TryFinishLoading()) return;
+            _playerView.Dispose();
+            _playerView = _pendingPlayerGarb;
+            _pendingPlayerGarb = null;
+            _failedPlayerGarb = null;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException)
+        {
+            _pendingPlayerGarb?.Dispose();
+            _pendingPlayerGarb = null;
+            _failedPlayerGarb = model;
+            UnrealSharp.Log.UnrealLogger.LogError("Pal4", $"[pal4] player garb {model} unavailable: {error.Message}");
+        }
     }
 
     private bool TryFinishPlayerLoading()
@@ -3026,10 +3067,13 @@ public partial class APal4Driver : AActor
         }
 
         var position = game.PlayerPosition;
-        FVector foot = Pal4WorldView.ToUnreal(position.X, position.Y, position.Z);
-        _player.SetActorLocation(foot);
-        _player.SetActorRotation(new FRotator(0, Pal4WorldView.ToUnrealYaw(game.PlayerAngle), 0));
-        _player.ActorHiddenInGame = !game.PlayerVisible;
+        if (game.TryGetPlayerPose(0, out Pal4CharacterPose tianhe))
+        {
+            _player.SetActorLocation(Pal4WorldView.ToUnreal(tianhe.Position.X, tianhe.Position.Y, tianhe.Position.Z));
+            _player.SetActorRotation(new FRotator(0, Pal4WorldView.ToUnrealYaw(tianhe.Angle), 0));
+            _player.ActorHiddenInGame = !tianhe.Visible;
+        }
+        else _player.ActorHiddenInGame = true;
 
         var block = (game.Scene, game.Block);
         if (_cameraBlock != block || !game.CanWalk)

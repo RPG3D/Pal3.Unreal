@@ -37,9 +37,14 @@ namespace Pal4.Core.Game
 
         public bool TryWalk(Vector3 from, Vector2 delta, out Vector3 to, Action<string, long>? recordTiming = null)
         {
+            return TryWalkFloor(from, delta, out to, recordTiming) && IsWalkClear(from, to, recordTiming);
+        }
+
+        /// <summary>Samples the ordinary step-height floor without applying the separate wall test.</summary>
+        public bool TryWalkFloor(Vector3 from, Vector2 delta, out Vector3 to, Action<string, long>? recordTiming = null)
+        {
             const float stepUp = 30f;
             const float stepDown = 45f;
-            const float bodyHeight = 20f;
             to = from + new Vector3(delta.X, 0, delta.Y);
             var rayStart = to + Vector3.UnitY * stepUp;
             var ray = -Vector3.UnitY * (stepUp + stepDown);
@@ -53,6 +58,12 @@ namespace Pal4.Core.Game
             }
 
             to = rayStart + ray * floorHit;
+            return true;
+        }
+
+        public bool IsWalkClear(Vector3 from, Vector3 to, Action<string, long>? recordTiming = null)
+        {
+            const float bodyHeight = 20f;
             Vector3 wallStart = from + Vector3.UnitY * bodyHeight;
             long wallStartTime = recordTiming != null ? Stopwatch.GetTimestamp() : 0;
             float wallHit = _walls.FindHit(wallStart, to - from, stopAtFirstHit: true);
