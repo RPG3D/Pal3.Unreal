@@ -895,7 +895,7 @@ namespace Engine.Renderer
     /// ignored for now - UE's default material is used (texture pipeline is a later
     /// phase). This is what makes the PAL3 level visible at all.
     /// </summary>
-    public class StaticMeshRenderer : Engine.Core.Implementation.IUeStubComponent, IDisposable
+    public partial class StaticMeshRenderer : Engine.Core.Implementation.IUeStubComponent, IDisposable
     {
         public bool receiveShadows;
         public bool ReceiveShadows { get => receiveShadows; set => receiveShadows = value; }
@@ -946,6 +946,7 @@ namespace Engine.Renderer
 
         public UnityEngine.Bounds GetRendererBounds()
         {
+            if (_mv3Component != null) return GetMv3WorldBounds();
             if (_mesh == null || !UnrealSharp.CoreUObject.UObjectExtensions.IsValid(_mesh))
                 return new UnityEngine.Bounds(_actor == null ? UnityEngine.Vector3.zero :
                     Engine.Core.Implementation.UnityUeConvert.ToUnityPosition(_actor.ActorLocation), UnityEngine.Vector3.zero);
@@ -955,7 +956,7 @@ namespace Engine.Renderer
                 Engine.Core.Implementation.UnityUeConvert.ToUnityPosition(extent) * 2f);
         }
         public UnityEngine.Bounds GetMeshBounds() =>
-            _localBounds ??= CalculateLocalBounds(_animatedMesh?.vertices);
+            _localBounds ??= _mv3Component != null ? GetMv3LocalBounds() : CalculateLocalBounds(_animatedMesh?.vertices);
 
         private static UnityEngine.Bounds CalculateLocalBounds(UnityEngine.Vector3[]? vertices)
         {
@@ -967,11 +968,13 @@ namespace Engine.Renderer
         }
         public string FingerprintMesh()
         {
+            if (_mv3Component != null) return FingerprintMv3Pose();
             if (_mesh == null) return string.Empty;
             long hash = UnrealSharp.SharpDemo.UPal3DebugOverlay.FingerprintMeshSection(_mesh, 0, out int vertexCount);
             return vertexCount == 0 ? string.Empty : $"{vertexCount}:{hash:x8}";
         }
-        public bool IsVertexAnimated => _animatedMesh != null;
+        public bool IsVertexAnimated => _animatedMesh != null || _mv3Component != null;
+        public bool UsesGpuMv3 => _mv3Component != null;
         public Engine.Core.Abstraction.IMaterial[] GetMaterials() => Array.Empty<Engine.Core.Abstraction.IMaterial>();
 
         public UnityEngine.Mesh Render(
@@ -1225,6 +1228,13 @@ namespace Engine.Renderer
         public void Dispose()
         {
             DetachMaterial();
+            if (UnrealSharp.CoreUObject.UObjectExtensions.IsValid(_mv3Component)
+                && UnrealSharp.CoreUObject.UObjectExtensions.IsValid(_actor))
+            {
+                _mv3Component!.DestroyComponent(_actor!);
+            }
+            _mv3Component = null;
+            _mv3Mesh = default;
             if (UnrealSharp.CoreUObject.UObjectExtensions.IsValid(_mesh)
                 && UnrealSharp.CoreUObject.UObjectExtensions.IsValid(_actor))
             {

@@ -123,12 +123,6 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         // synchronous load (or render the previous block against new poses).
         if (_building || !ReferenceEquals(_population, game.Population)) return;
 
-        // Full-screen ActDrop hides the scene; PAL4 cutscenes place their
-        // actions before the flash and rely on the action clock starting once
-        // the screen is visible (the father-memory J01 sword practice is
-        // otherwise over before the 3 s white fade clears).
-        float animationDelta = game.ScreenFadeActive ? 0f : deltaTime;
-
         // Static GOB visibility only changes when a script flips an override;
         // do not walk every prop every frame (village scenes have dozens).
         if (_visibilityRevision != game.VisibilityRevision)
@@ -218,7 +212,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
             // mid/far actors stay in the shared budget.
             bool allowSample = pose.Action != null || cameraNear ||
                 _samplesThisFrame < MaxCharacterSamplesPerFrame;
-            if (UpdateCharacter(game, npc, pose, animationDelta, animate, sampleInterval, allowSample))
+            if (UpdateCharacter(game, npc, pose, deltaTime, animate, sampleInterval, allowSample))
             {
                 _samplesThisFrame++;
             }
@@ -228,7 +222,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         {
             if (game.TryGetPlayerPose(pair.Key, out Pal4CharacterPose pose))
             {
-                UpdateCharacter(game, pair.Value, pose, animationDelta, animate: true,
+                UpdateCharacter(game, pair.Value, pose, deltaTime, animate: true,
                     sampleInterval: 1f / 30f, allowSample: true);
             }
             else if (pair.Value.Visible)
@@ -615,7 +609,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         bool clock = animate || pose.Action != null;
         if (!clock) return false;
         return view.Model.Tick(deltaTime, pose.Moving, pose.Running,
-            pose.Moving ? null : pose.Action, sampleInterval, allowSample && animate);
+            pose.Moving ? null : pose.Action, game.ScreenFadeActive, sampleInterval, allowSample && animate);
     }
 
     private void ClearScene()

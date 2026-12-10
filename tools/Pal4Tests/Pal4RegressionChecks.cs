@@ -88,6 +88,27 @@ internal static class Pal4RegressionChecks
         using var library = new Pal4ScriptLibrary(Path.Combine(root, "script.cpk"));
         using var sceneData = new Pal4SceneData(Path.Combine(root, "scenedata.cpk"));
 
+        var musicGame = new Pal4GameSession(library) { SceneData = sceneData };
+        check(musicGame.StartAtStoryPoint(Pal4StoryPoints.Find("qingluan-after-opening")!),
+            "The BGM fixture enters M01/1");
+        Settle(musicGame);
+        uint cutsceneTrack = (uint)musicGame.Vm.PushObject("p24");
+        Call(musicGame, "giScriptMusicPlay", cutsceneTrack, 2, F(0), F(0));
+        check(musicGame.CurrentMusic == "p24", "Script music overrides the current area's BGM");
+        Call(musicGame, "giScriptMusicStop", 2, F(2.5f));
+        musicGame.Tick(0.05f);
+        musicGame.RunUntilIdle(100);
+        check(musicGame.CurrentMusic == "p03", "A script stop in restore mode selects M01/1's own area music");
+        Call(musicGame, "giScriptMusicPlay", cutsceneTrack, 2, F(0), F(0));
+        Call(musicGame, "giScriptMusicStop", 0, F(2.5f));
+        musicGame.Tick(0.05f);
+        check(musicGame.CurrentMusic == null, "A script stop in silence mode leaves BGM stopped");
+        Call(musicGame, "giScriptMusicStop", 1, F(2.5f));
+        musicGame.Tick(0.05f);
+        Call(musicGame, "giArenaMusicStop", F(2.5f));
+        musicGame.RunUntilIdle(100);
+        check(musicGame.CurrentMusic == null, "An explicit area stop suppresses an in-flight BGM restore");
+
         // EVF trigger diagnostics: the 韩菱纱 volume is a prism, and the
         // point test must agree with the geometry the crossing path uses.
         var hanTrigger = sceneData.GetTriggers("M01", "1")?

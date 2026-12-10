@@ -189,7 +189,9 @@ $driver = '/Game/PAL3/Maps/LV_Pal3.LV_Pal3:PersistentLevel.Pal3Driver_C_0'
 .\tools\pal3-check-opening-animation.ps1 -ObjectPath $driver
 ```
 
-从标题或可操作状态开始。回归重新开场，在「有贼？！」后分别采样景天 `z19` 和雪见 `c02`。每个动作需在同一次播放内取得至少三种原生顶点指纹。雪见还需有水平位移，局部位移与原生朝向对齐，并在路径上观测到朝向变化。`pose` 提供 `forward` 和本地网格顶点指纹，脚底接地与镜头效果仍需画面对照。
+从标题或可操作状态开始。回归重新开场，在「有贼？！」后分别采样景天 `z19` 和雪见 `c02`。每个动作需在同一次播放内取得至少三种姿势指纹。雪见还需有水平位移，局部位移与原生朝向对齐，并在路径上观测到朝向变化。`pose` 提供 `forward`、姿势指纹和各网格的 `meshBackends`。CPU 指纹取自 ProceduralMesh。GPU 指纹异步读取该组件实际提交绘制的顶点缓冲，首轮采样可能为空。可用 `-MeshBackend gpu` 或 `-MeshBackend cpu` 核对实际后端。脚底接地与镜头效果用画面对照。
+
+支持 MV3 计算着色器的渲染后端默认启用 GPU 顶点动画。GPU 从原版 MV3 的压缩关键帧插值位置，静态法线、UV、材质、动作事件和挂点沿用原有数据。仅当渲染收集需要该模型时才派发插值。传 `-CPUMv3` 可强制走 CPU 路径做同构建对照，设备能力或 GPU 资源不足时也会回退到 CPU。用 `-ProfileMv3 -trace=cpu,frame` 记录 Game Thread 的 `Pal3.Mv3.UpdateMeshPose` 和渲染收集阶段的 `Mv3EvaluatePose`。自动化测试 `SharpDemo.Mv3.GpuPose` 在启用 GPU 路径时读取 GPU 输出，检查坐标、循环插值与共享顶点。
 
 ### 存档往返回归
 

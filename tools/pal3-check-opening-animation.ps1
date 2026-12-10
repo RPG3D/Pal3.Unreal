@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $ObjectPath,
-    [string] $RemoteUrl = 'http://127.0.0.1:30010'
+    [string] $RemoteUrl = 'http://127.0.0.1:30010',
+    [ValidateSet('cpu', 'gpu')] [string] $MeshBackend
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,9 +27,15 @@ function Wait-AnimatedPose([int] $ActorId, [string] $Action, [int] $Seconds, [sw
             $bestAlignment = 0.0
             $fingerprints.Clear()
         }
-        elseif ($sample.fingerprints.Count -gt 0 -and '' -notin $sample.fingerprints) {
+        elseif ($sample.fingerprints.Count -gt 0) {
+            if ($MeshBackend -and ($sample.meshBackends.Count -ne $sample.fingerprints.Count -or
+                    @($sample.meshBackends | Where-Object { $_ -ne $MeshBackend }).Count -ne 0)) {
+                throw "Actor $ActorId action $Action expected $MeshBackend mesh backends, got $($sample.meshBackends -join ', ')."
+            }
             if ($null -eq $first) { $first = $sample }
-            $null = $fingerprints.Add(($sample.fingerprints -join '|'))
+            if ('' -notin $sample.fingerprints) {
+                $null = $fingerprints.Add(($sample.fingerprints -join '|'))
+            }
             $dx = $sample.x - $first.x
             $dz = $sample.z - $first.z
             $travel = [Math]::Sqrt($dx * $dx + $dz * $dz)
@@ -56,6 +63,7 @@ function Wait-AnimatedPose([int] $ActorId, [string] $Action, [int] $Seconds, [sw
                     actorId = $ActorId
                     action = $Action
                     distinctNativePoses = $fingerprints.Count
+                    meshBackends = $sample.meshBackends
                     horizontalTravel = [Math]::Round($travel, 3)
                     bestMovementAlignment = [Math]::Round($bestAlignment, 3)
                     initialHeadingDot = [Math]::Round($headingDot, 3)

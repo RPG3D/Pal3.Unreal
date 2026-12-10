@@ -28,6 +28,15 @@ internal static class Pal4MainlineChecks
         check(cave.CanWalk && cave.GetSharedGlobal(0) == 30900 && cave.AbortCount == 0,
             "The non-prologue slot-90 call lets the authored M06 plot finish");
 
+        var taiping = Start("M02", "3", 20200);
+        bool playedEntryMusic = false;
+        taiping.Log += message => playedEntryMusic |= message == "[game] music 'p24'";
+        check(taiping.FireTrigger("ev_M02_3_1"), "The lower Ziyun exit starts the Taiping Village entrance event");
+        taiping.RunUntilIdle(20000);
+        check(taiping.Scene == "Q02" && taiping.Block == "Q02" && taiping.CanWalk &&
+              taiping.GetSharedGlobal(0) == 20300 && playedEntryMusic && taiping.CurrentMusic == "p02",
+            $"Taiping Village restores its area music after the entrance cutscene (BGM {taiping.CurrentMusic ?? "none"})");
+
         var inn = Start("Q04", "CN03", 50300);
         inn.DebugSetPlayerPosition(new(10000, 0, 10000));
         check(inn.GetNpcInteractionTarget() == null, "NPC dialogue cannot start outside proximity");

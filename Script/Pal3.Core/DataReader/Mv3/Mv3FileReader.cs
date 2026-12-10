@@ -79,14 +79,16 @@ namespace Pal3.Core.DataReader.Mv3
             GameBoxVector3 gameBoxBoundsMax = reader.ReadGameBoxVector3();
 
             int numberOfFrames = reader.ReadInt32();
-            Mv3VertFrame[] frames = new Mv3VertFrame[numberOfFrames];
+            if (numberOfFrames <= 0 || numberOfVertices < 0)
+                throw new InvalidDataException("Invalid MV3 vertex frame count.");
+            uint[] frameTicks = new uint[numberOfFrames];
+            Mv3Vert[] frameVertices = new Mv3Vert[checked(numberOfFrames * numberOfVertices)];
             for (int i = 0; i < numberOfFrames; i++)
             {
-                uint gameBoxTick = reader.ReadUInt32();
-                Mv3Vert[] vertices = new Mv3Vert[numberOfVertices];
+                frameTicks[i] = reader.ReadUInt32();
                 for (int j = 0; j < numberOfVertices; j++)
                 {
-                    vertices[j] = new Mv3Vert()
+                    frameVertices[i * numberOfVertices + j] = new Mv3Vert()
                     {
                         X = reader.ReadInt16(),
                         Y = reader.ReadInt16(),
@@ -94,11 +96,6 @@ namespace Pal3.Core.DataReader.Mv3
                         N = reader.ReadUInt16()
                     };
                 }
-                frames[i] = new Mv3VertFrame()
-                {
-                    GameBoxTick = gameBoxTick,
-                    Vertices = vertices
-                };
             }
 
             int numberOfTexCoords = reader.ReadInt32();
@@ -138,26 +135,25 @@ namespace Pal3.Core.DataReader.Mv3
                 };
             }
 
-            return GetMv3Mesh(name, gameBoxBoundsMin, gameBoxBoundsMax, attributes, frames, texCoords);
+            return GetMv3Mesh(name, gameBoxBoundsMin, gameBoxBoundsMax, attributes,
+                frameTicks, frameVertices, numberOfVertices, texCoords);
         }
 
         private static Mv3Mesh GetMv3Mesh(string name,
             GameBoxVector3 gameBoxBoundsMin,
             GameBoxVector3 gameBoxBoundsMax,
             Mv3Attribute[] attributes,
-            Mv3VertFrame[] vertFrames,
+            uint[] frameTicks,
+            Mv3Vert[] frameVertices,
+            int sourceVertexCount,
             GameBoxVector2[] texCoords)
         {
-            int numberOfTriangles = attributes[0].IndexBuffers.Length * 3;
-            int[] triangles = new int[numberOfTriangles];
-            GameBoxVector2[] uvs = new GameBoxVector2[numberOfTriangles];
-
-            int totalVerticesPerKeyFrame = attributes[0].IndexBuffers.Length * 3;
-            GameBoxVector3[][] keyFrameVertices = new GameBoxVector3[vertFrames.Length][];
-            for (int i = 0; i < vertFrames.Length; i++)
-            {
-                keyFrameVertices[i] = new GameBoxVector3[totalVerticesPerKeyFrame];
-            }
+            int cornerCount = attributes[0].IndexBuffers.Length * 3;
+            int[] triangles = new int[cornerCount];
+            int[] vertexIndices = new int[cornerCount];
+            GameBoxVector2[] uvs = new GameBoxVector2[cornerCount];
+            GameBoxVector3[] firstPose = new GameBoxVector3[cornerCount];
+            var usedSources = new bool[sourceVertexCount];
 
             int triangleIndex = 0;
 
@@ -165,28 +161,23 @@ namespace Pal3.Core.DataReader.Mv3
             {
                 for (int j = 0; j < 3; j++)
                 {
-                    for (int k = 0; k < vertFrames.Length; k++)
-                    {
-                        Mv3VertFrame frame = vertFrames[k];
-                        Mv3Vert vertex = frame.Vertices[indexBuffer.TriangleIndex[j]];
-
-                        keyFrameVertices[k][triangleIndex] = new GameBoxVector3(vertex.X, vertex.Y, vertex.Z);
-                    }
-
+                    int sourceIndex = indexBuffer.TriangleIndex[j];
+                    if (sourceIndex >= sourceVertexCount)
+                        throw new InvalidDataException("Invalid MV3 vertex frame index.");
+                    vertexIndices[triangleIndex] = sourceIndex;
+                    usedSources[sourceIndex] = true;
+                    Mv3Vert vertex = frameVertices[sourceIndex];
+                    firstPose[triangleIndex] = new GameBoxVector3(vertex.X, vertex.Y, vertex.Z);
                     uvs[triangleIndex] = texCoords[indexBuffer.TexCoordIndex[j]];
                     triangles[triangleIndex] = triangleIndex;
                     triangleIndex++;
                 }
             }
 
-            Mv3AnimationKeyFrame[] animationKeyFrames = new Mv3AnimationKeyFrame[vertFrames.Length];
-            for (int i = 0; i < animationKeyFrames.Length; i++)
+            var usedSourceIndices = new List<int>(sourceVertexCount);
+            for (int i = 0; i < sourceVertexCount; i++)
             {
-                animationKeyFrames[i] = new Mv3AnimationKeyFrame()
-                {
-                    GameBoxTick = vertFrames[i].GameBoxTick,
-                    GameBoxVertices = keyFrameVertices[i],
-                };
+                if (usedSources[i]) usedSourceIndices.Add(i);
             }
 
             return new Mv3Mesh
@@ -197,8 +188,12 @@ namespace Pal3.Core.DataReader.Mv3
                 Attributes = attributes,
                 GameBoxTriangles = triangles,
                 Uvs = uvs,
-                GameBoxNormals = CoreUtility.CalculateNormals(animationKeyFrames[0].GameBoxVertices, triangles),
-                KeyFrames = animationKeyFrames,
+                GameBoxNormals = CoreUtility.CalculateNormals(firstPose, triangles),
+                FrameVertices = frameVertices,
+                FrameTicks = frameTicks,
+                SourceVertexCount = sourceVertexCount,
+                VertexIndices = vertexIndices,
+                UsedSourceIndices = usedSourceIndices.ToArray(),
             };
         }
 

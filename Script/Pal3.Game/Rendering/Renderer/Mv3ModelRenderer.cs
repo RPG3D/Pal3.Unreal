@@ -34,6 +34,9 @@ namespace Pal3.Game.Rendering.Renderer
         private const string MV3_ANIMATION_HOLD_EVENT_NAME = "hold";
         private const string MV3_MODEL_DEFAULT_TEXTURE_EXTENSION = ".tga";
 
+        private static readonly bool ProfileMv3 = UnrealSharp.Engine.SystemLibrary.ParseParam(
+            UnrealSharp.Engine.SystemLibrary.CommandLine, "ProfileMv3");
+
         private ITextureResourceProvider _textureProvider;
         private IMaterialManager _materialManager;
         private Color _tintColor;
@@ -50,7 +53,6 @@ namespace Pal3.Game.Rendering.Renderer
         private bool[] _textureHasAlphaChannel;
         private IMaterial[][] _materials;
         private string[] _animationName;
-        private uint[][] _frameTicks;
         private IGameEntity[] _meshEntities;
 
         // Tag node
@@ -105,7 +107,6 @@ namespace Pal3.Game.Rendering.Renderer
                 _textureHasAlphaChannel = new bool[_meshCount];
                 _materials = new IMaterial[_meshCount][];
                 _animationName = new string[_meshCount];
-                _frameTicks = new uint[_meshCount][];
                 _meshEntities = new IGameEntity[_meshCount];
             }
 
@@ -190,19 +191,6 @@ namespace Pal3.Game.Rendering.Renderer
             _textureHasAlphaChannel[index]= hasAlphaChannel;
             _animationName[index] = mv3Mesh.Name;
 
-            Mv3AnimationKeyFrame[] keyFrames = mv3Mesh.KeyFrames;
-            int keyFramesCount = keyFrames.Length;
-
-            if (_frameTicks[index] == null || _frameTicks[index].Length != keyFramesCount)
-            {
-                _frameTicks[index] = new uint[keyFramesCount];
-            }
-
-            for (int i = 0; i < keyFramesCount; i++)
-            {
-                _frameTicks[index][i] = keyFrames[i].GameBoxTick;
-            }
-
             _meshEntities[index] = GameEntityFactory.Create(mv3Mesh.Name,
                 GameEntity, worldPositionStays: false);
 
@@ -237,16 +225,13 @@ namespace Pal3.Game.Rendering.Renderer
 
             _renderMeshComponents[index] ??= new RenderMeshComponent();
             _renderMeshComponents[index].MeshDataBuffer ??= new MeshDataBuffer();
+            _renderMeshComponents[index].MeshRenderer = meshRenderer;
 
             _renderMeshComponents[index].MeshDataBuffer
-                .AllocateOrResizeBuffers(vertexBufferSize: mv3Mesh.KeyFrames[0].GameBoxVertices.Length,
+                .AllocateOrResizeBuffers(vertexBufferSize: mv3Mesh.VertexIndices.Length,
                     normalBufferSize: mv3Mesh.GameBoxNormals.Length,
                     uvBufferSize: mv3Mesh.Uvs.Length,
                     triangleBufferSize: mv3Mesh.GameBoxTriangles.Length);
-
-            mv3Mesh.KeyFrames[0].GameBoxVertices.ToUnityPositions(
-                _renderMeshComponents[index].MeshDataBuffer.VertexBuffer,
-                UnityPrimitivesConvertor.GameBoxMv3UnitToUnityUnit);
 
             mv3Mesh.GameBoxTriangles.ToUnityTriangles(
                 _renderMeshComponents[index].MeshDataBuffer.TriangleBuffer);
@@ -256,6 +241,15 @@ namespace Pal3.Game.Rendering.Renderer
 
             mv3Mesh.Uvs.ToUnityVector2s(
                 _renderMeshComponents[index].MeshDataBuffer.UvBuffer);
+
+            if (meshRenderer.TryRenderMv3(mv3Mesh, _renderMeshComponents[index].MeshDataBuffer, materials))
+            {
+                _renderMeshComponents[index].Mesh = null;
+                return;
+            }
+
+            StaticMeshRenderer.SampleMv3Vertices(mv3Mesh, 0, 0, 0,
+                _renderMeshComponents[index].MeshDataBuffer.VertexBuffer);
 
             Mesh renderMesh = meshRenderer.Render(
                 vertices: _renderMeshComponents[index].MeshDataBuffer.VertexBuffer,
@@ -269,7 +263,6 @@ namespace Pal3.Game.Rendering.Renderer
             renderMesh.RecalculateTangents();
 
             _renderMeshComponents[index].Mesh = renderMesh;
-            _renderMeshComponents[index].MeshRenderer = meshRenderer;
         }
 
         public void StartAnimation(int loopCount = -1)
@@ -478,32 +471,14 @@ namespace Pal3.Game.Rendering.Renderer
 
                 if (cancellationToken.IsCancellationRequested) yield break;
 
-                // Animates the mesh
-                for (int i = 0; i < _meshCount; i++)
+                if (ProfileMv3)
                 {
-                    RenderMeshComponent meshComponent = _renderMeshComponents[i];
-
-                    uint[] frameTicks = _frameTicks[i];
-
-                    int currentFrameIndex = CoreUtility.GetFloorIndex(frameTicks, tick);
-                    uint currentFrameTick = _frameTicks[i][currentFrameIndex];
-                    int nextFrameIndex = currentFrameIndex < frameTicks.Length - 1 ? currentFrameIndex + 1 : 0;
-                    uint nextFrameTick = nextFrameIndex == 0 ? endTick : _frameTicks[i][nextFrameIndex];
-
-                    float influence = (float)(tick - currentFrameTick) / (nextFrameTick - currentFrameTick);
-
-                    Vector3[] vertices = meshComponent.MeshDataBuffer.VertexBuffer;
-                    for (int j = 0; j < vertices.Length; j++)
-                    {
-                        vertices[j] = Vector3.Lerp(
-                            _meshes[i].KeyFrames[currentFrameIndex].GameBoxVertices[j]
-                                .ToUnityPosition(UnityPrimitivesConvertor.GameBoxMv3UnitToUnityUnit),
-                            _meshes[i].KeyFrames[nextFrameIndex].GameBoxVertices[j]
-                                .ToUnityPosition(UnityPrimitivesConvertor.GameBoxMv3UnitToUnityUnit), influence);
-                    }
-
-                    meshComponent.Mesh.SetVertices(vertices);
-                    meshComponent.Mesh.RecalculateBounds();
+                    using var scope = UnrealSharp.Profiler.TraceScope("Pal3.Mv3.UpdateMeshPose");
+                    UpdateMeshPose(tick, endTick);
+                }
+                else
+                {
+                    UpdateMeshPose(tick, endTick);
                 }
 
                 // Animates the tag nodes
@@ -534,6 +509,28 @@ namespace Pal3.Game.Rendering.Renderer
                 }
 
                 yield return null;
+            }
+        }
+
+        private void UpdateMeshPose(uint tick, uint endTick)
+        {
+            for (int i = 0; i < _meshCount; i++)
+            {
+                RenderMeshComponent meshComponent = _renderMeshComponents[i];
+                uint[] frameTicks = _meshes[i].FrameTicks;
+                int currentFrame = CoreUtility.GetFloorIndex(frameTicks, tick);
+                int nextFrame = currentFrame < frameTicks.Length - 1 ? currentFrame + 1 : 0;
+                uint currentTick = frameTicks[currentFrame];
+                uint nextTick = nextFrame == 0 ? endTick : frameTicks[nextFrame];
+                float influence = (float)(tick - currentTick) / (nextTick - currentTick);
+
+                if (meshComponent.MeshRenderer.SetGpuMv3Pose(currentFrame, nextFrame, influence))
+                    continue;
+
+                Vector3[] vertices = meshComponent.MeshDataBuffer.VertexBuffer;
+                StaticMeshRenderer.SampleMv3Vertices(_meshes[i], currentFrame, nextFrame, influence, vertices);
+                meshComponent.Mesh.SetVertices(vertices);
+                meshComponent.Mesh.RecalculateBounds();
             }
         }
 
@@ -573,7 +570,7 @@ namespace Pal3.Game.Rendering.Renderer
                         #endif
                         _materialManager.ReturnToPool(materials);
                     }
-                    renderMeshComponent.Mesh.Destroy();
+                    renderMeshComponent.Mesh?.Destroy();
                     renderMeshComponent.MeshRenderer.Dispose();
                     renderMeshComponent.MeshRenderer.Destroy();
                 }

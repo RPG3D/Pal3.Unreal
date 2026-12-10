@@ -146,9 +146,12 @@ internal sealed class Pal4PlayerView : IDisposable
     }
 
     public bool Tick(float deltaTime, bool walking, bool running, Pal4PlayerAction? action,
-        float sampleInterval = 1f / 30f, bool allowSample = true)
+        bool screenFadeActive, float sampleInterval = 1f / 30f, bool allowSample = true)
     {
         if (!Ready) return false;
+        // A fade delays stationary cutscene actions, but scripted movement
+        // still advances underneath it and needs a matching walk/run pose.
+        float animationDelta = screenFadeActive && !walking && !running ? 0f : deltaTime;
         if (!ReferenceEquals(_action, action))
         {
             _action = action;
@@ -157,7 +160,7 @@ internal sealed class Pal4PlayerView : IDisposable
         }
         else
         {
-            _actionTime += deltaTime;
+            _actionTime += animationDelta;
         }
 
         string locomotion = running ? "C03" : walking ? "C02" : _idleAnimation;
@@ -168,7 +171,7 @@ internal sealed class Pal4PlayerView : IDisposable
         }
         else
         {
-            _locomotionTime += deltaTime;
+            _locomotionTime += animationDelta;
         }
 
         string clipName = locomotion;
@@ -186,13 +189,19 @@ internal sealed class Pal4PlayerView : IDisposable
         }
 
         clip ??= FindClip(locomotion);
+        // Some actors, including the prologue boar, only have a walk clip.
+        if (clip == null && running && FindClip("C02") is { } walkClip)
+        {
+            clipName = "C02";
+            clip = walkClip;
+        }
         if (clip == null && clipName != _idleAnimation)
         {
             clipName = _idleAnimation;
             clip = FindClip(_idleAnimation);
         }
 
-        _sinceSample += deltaTime;
+        _sinceSample += animationDelta;
         if (_sampledClip == clipName && _sinceSample < MathF.Max(0.001f, sampleInterval))
         {
             return false;

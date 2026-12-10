@@ -432,8 +432,9 @@ OpenPAL4 的 `flash_out_black`/`act_drop` 一致。
 照样前进，等画面淡入完成时动作早已结束并停在末帧，所以“喝！——喝！——喝！”处
 看不到挥剑。
 
-现在角色动作时钟在 `ScreenFadeActive` 期间暂停（`Pal4SceneEntitiesView` 与
-`Pal4PlayerView` 的 `animationDelta=0`）；`pose.Action != null` 的演员不受视野锥/LOD
+`ScreenFadeActive` 期间暂停站立和剧情动作的时钟，让挥剑等动作在淡入结束后衔接对白。
+正在走跑的角色仍按模拟时间更新步态，因为剧情位移在淡入淡出期间继续推进。
+`pose.Action != null` 的演员不受视野锥/LOD
 限制，始终推进并采样动作（也不受每帧 `MaxCharacterSamplesPerFrame` 配额限制）。
 但这只修了脚本动作本身：回忆的镜头 002 实际拍的是 **MN004**（模型 `236J01`，NPC
 idle 就是 `J01`，木剑烘在网格里），而 `MN003/J01` 在镜头外。平板从洞口触发回忆时

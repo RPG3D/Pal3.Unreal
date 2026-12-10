@@ -462,11 +462,10 @@ namespace ManagedSharpDemo
             var action = entity?.GetComponent<ActorActionController>();
             var position = entity?.Transform.Position;
             var forward = entity?.Transform.Forward;
-            string[] fingerprints = action is VertexAnimationActorActionController && entity != null
+            var renderers = action is VertexAnimationActorActionController && entity != null
                 ? entity.GetComponentsInChildren<Engine.Renderer.StaticMeshRenderer>()
-                    .Where(renderer => renderer.IsVertexAnimated)
-                    .Select(renderer => renderer.FingerprintMesh()).ToArray()
-                : Array.Empty<string>();
+                    .Where(renderer => renderer.IsVertexAnimated).ToArray()
+                : Array.Empty<Engine.Renderer.StaticMeshRenderer>();
             return new
             {
                 actorId,
@@ -475,7 +474,8 @@ namespace ManagedSharpDemo
                 y = position?.y,
                 z = position?.z,
                 forward = forward is { } direction ? new { direction.x, direction.y, direction.z } : null,
-                fingerprints,
+                fingerprints = renderers.Select(renderer => renderer.FingerprintMesh()).ToArray(),
+                meshBackends = renderers.Select(renderer => renderer.UsesGpuMv3 ? "gpu" : "cpu").ToArray(),
                 simulationSeconds = GameTimeProvider.Instance.TimeSinceStartup
             };
         }

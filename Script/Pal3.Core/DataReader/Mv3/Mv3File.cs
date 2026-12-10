@@ -5,6 +5,7 @@
 
 namespace Pal3.Core.DataReader.Mv3
 {
+    using System.Runtime.InteropServices;
     using Primitives;
 
     public struct Mv3AnimationEvent
@@ -41,18 +42,13 @@ namespace Pal3.Core.DataReader.Mv3
         public int[] Commands;
     }
 
+    [StructLayout(LayoutKind.Sequential, Pack = 2)]
     public struct Mv3Vert
     {
         public short X;
         public short Y;
         public short Z;
         public ushort N;
-    }
-
-    public struct Mv3VertFrame
-    {
-        public uint GameBoxTick;
-        public Mv3Vert[] Vertices;
     }
 
     public struct Mv3Mesh
@@ -64,13 +60,13 @@ namespace Pal3.Core.DataReader.Mv3
         public GameBoxVector3[] GameBoxNormals;
         public int[] GameBoxTriangles;
         public GameBoxVector2[] Uvs;
-        public Mv3AnimationKeyFrame[] KeyFrames;
-    }
-
-    public struct Mv3AnimationKeyFrame
-    {
-        public uint GameBoxTick;
-        public GameBoxVector3[] GameBoxVertices;
+        // Frame-major source vertices. Render corners index into each frame so
+        // UV seams and flat normals do not duplicate every animated position.
+        public Mv3Vert[] FrameVertices;
+        public uint[] FrameTicks;
+        public int SourceVertexCount;
+        public int[] VertexIndices;
+        public int[] UsedSourceIndices;
     }
 
     /// <summary>

@@ -80,7 +80,7 @@ namespace Pal4.Core.Game
         private bool _nextDialogPortraitLeft;
         private readonly List<string> _randTalkLines = new();
         private bool _selectSceneMusic;
-        private bool _scriptMusicActive;
+        private bool _scriptOverridesSceneMusic;
         private (AsModule Module, int Index, float Period)? _periodicScript;
         private float _periodicElapsed;
 
@@ -2542,7 +2542,7 @@ namespace Pal4.Core.Game
             Scene = scene;
             Block = block;
             DataBlock = dataBlock;
-            _scriptMusicActive = false;
+            _scriptOverridesSceneMusic = false;
             // Queued old-block triggers must not run against the new scene.
             // A running event script is the caller of this load and resumes.
             if (_eventQueue.Count > 0)
@@ -3216,16 +3216,22 @@ namespace Pal4.Core.Game
             vm.PopI32(); // mode
             vm.PopF32(); // fade in
             vm.PopF32(); // fade out
-            _scriptMusicActive = true;
+            _scriptOverridesSceneMusic = true;
             RequestMusic(music, restart: true);
             return AsHostResult.Completed;
         }
 
         private AsHostResult ScriptMusicStop(AsVm vm, string name)
         {
-            vm.PopArguments(FindEntry(vm, name).Parameters, name);
-            _scriptMusicActive = false;
+            bool restoreSceneMusic = name == "giScriptMusicStop" && vm.PopI32() != 0;
+            vm.PopF32(); // fade duration
+            // An explicit silence also owns the channel if a music config is
+            // already running on the foreground VM.
+            _scriptOverridesSceneMusic = !restoreSceneMusic;
             RequestMusic(string.Empty, restart: false);
+            // The scene's music config may already have run before the cutscene.
+            // Re-evaluate it when the foreground VM is available.
+            _selectSceneMusic = restoreSceneMusic;
             return AsHostResult.Completed;
         }
 
@@ -3239,7 +3245,7 @@ namespace Pal4.Core.Game
         private AsHostResult SetSceneMusic(AsVm vm, string name)
         {
             string track = ResolveString(vm, vm.PopU32());
-            if (!_scriptMusicActive) RequestMusic(track, restart: false);
+            if (!_scriptOverridesSceneMusic) RequestMusic(track, restart: false);
             return AsHostResult.Completed;
         }
 

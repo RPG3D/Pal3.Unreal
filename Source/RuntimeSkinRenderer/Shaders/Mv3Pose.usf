@@ -1,0 +1,38 @@
+#include "/Engine/Public/Platform.ush"
+
+StructuredBuffer<uint2> Frames;
+StructuredBuffer<uint> SourceIndices;
+RWBuffer<float> Positions;
+
+uint SourceVertexCount;
+uint CornerCount;
+uint FrameA;
+uint FrameB;
+float Alpha;
+float PositionScale;
+
+float3 DecodePosition(uint2 Packed)
+{
+	const int X = int(Packed.x << 16) >> 16;
+	const int Y = int(Packed.x) >> 16;
+	const int Z = int(Packed.y << 16) >> 16;
+	// MV3 coordinates to UE centimeters.
+	return float3(Z, -X, Y) * PositionScale;
+}
+
+[numthreads(64, 1, 1)]
+void EvaluateMv3Pose(uint Index : SV_DispatchThreadID)
+{
+	if (Index >= CornerCount)
+	{
+		return;
+	}
+
+	const uint Source = SourceIndices[Index];
+	const float3 A = DecodePosition(Frames[FrameA * SourceVertexCount + Source]);
+	const float3 B = DecodePosition(Frames[FrameB * SourceVertexCount + Source]);
+	const float3 P = lerp(A, B, Alpha);
+	Positions[Index * 3] = P.x;
+	Positions[Index * 3 + 1] = P.y;
+	Positions[Index * 3 + 2] = P.z;
+}

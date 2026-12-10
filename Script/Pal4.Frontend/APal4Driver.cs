@@ -651,8 +651,8 @@ public partial class APal4Driver : AActor
         // actor slides to the target in an idle/gesture pose.
         using (_tickProfile.Trace("PAL4.Leader.Update"))
         {
-            _playerView?.Tick(game.ScreenFadeActive ? 0f : simulationDelta,
-                moving, running, moving ? null : game.PlayerAction);
+            _playerView?.Tick(simulationDelta, moving, running,
+                moving ? null : game.PlayerAction, game.ScreenFadeActive);
             if (_playerView != null)
             {
                 _playerView.SetWeaponDrawn(game.IsWeaponEquippedForModel(_playerView.ActorId));
@@ -1462,11 +1462,11 @@ public partial class APal4Driver : AActor
                     return;
                 }
 
+                _sceneLoading.SetProgress(0f);
                 _sceneLoading.SetDestination(DescribeLoadingDestination(game, pending.Scene, pending.Block));
                 _sceneLoading.SetTask("正在准备场景", $"{pending.Scene}/{pending.Block}");
             }
 
-            _sceneLoading?.SetProgress(-1);
             _sceneLoading?.Tick(deltaTime);
             if (_sceneLoadingWait > 0)
             {
@@ -2485,11 +2485,10 @@ public partial class APal4Driver : AActor
 
         string dataRoot = resolved!;
 
-        // Show the original loading screen before opening the CPKs and
-        // starting the script; it stays pinned until the first staged world
-        // upload begins, so story-point starts are not a blank frame.
+        // Saves and story points enter a block directly. NewGame plays the
+        // opening movies first, then giArenaLoad shows the first map's screen.
         _sceneLoading?.Dispose();
-        _sceneLoading = Pal4LoadingScreen.TryCreate(dataRoot);
+        _sceneLoading = point != null || restore != null ? Pal4LoadingScreen.TryCreate(dataRoot) : null;
         _loadingPinned = _sceneLoading != null;
         _loadingPinTime = 0f;
         _sceneLoading?.SetProgress(-1f);
