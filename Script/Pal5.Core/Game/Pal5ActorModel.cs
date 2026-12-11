@@ -1,0 +1,354 @@
+namespace Pal5.Core.Game
+{
+    using System;
+    using System.Collections.Generic;
+    using System.IO;
+    using System.Linq;
+    using System.Numerics;
+    using Pal4.Core.Formats;
+
+    internal readonly record struct Pal5ActorVertex(Vector3 Position, Vector3 Normal, uint Indices, Vector4 Weights);
+
+    public sealed class Pal5ActorSection
+    {
+        public DffMaterial Material { get; init; } = null!;
+        public Vector2[] Uv { get; init; } = [];
+        public int[] Triangles { get; init; } = [];
+        public Vector3[] Positions { get; init; } = [];
+        public Vector3[] Normals { get; init; } = [];
+        internal Matrix4x4[] InverseBind { get; init; } = [];
+        internal Matrix4x4 FrameTransform { get; init; } = Matrix4x4.Identity;
+        internal Pal5ActorVertex[] Vertices { get; init; } = [];
+    }
+
+    /// <summary>
+    /// PAL5 actor model: one RenderWare clump with HAnim bones, skin plugin
+    /// and ANM tracks. Skin matrices are indexed by each HAnim bone's
+    /// <c>index</c> field (RenderWare's matrix slot); animation tracks follow
+    /// the HAnim bone list order. A model can carry a different inverse-bind
+    /// table per geometry, so each section keeps its own.
+    /// </summary>
+    public sealed class Pal5ActorModel
+    {
+        private readonly DffFrame[] _frames;
+        private readonly int[] _trackFrames;
+        private readonly int[] _indexToFrame;
+        private readonly Matrix4x4[] _bindLocals;
+        private readonly Matrix4x4[] _local;
+        private readonly Matrix4x4[] _world;
+        private readonly int[] _frameOrder;
+        private readonly List<Pal5ActorSection> _sections;
+        private readonly List<Matrix4x4[]> _skins;
+
+        private Pal5ActorModel(DffFrame[] frames, int[] trackFrames, int[] indexToFrame,
+            List<Pal5ActorSection> sections)
+        {
+            _frames = frames;
+            _trackFrames = trackFrames;
+            _indexToFrame = indexToFrame;
+            _bindLocals = frames.Select(DffTransforms.Local).ToArray();
+            _local = new Matrix4x4[frames.Length];
+            _world = new Matrix4x4[frames.Length];
+            _frameOrder = BuildFrameOrder(frames);
+            _sections = sections;
+            _skins = sections.Select(section => new Matrix4x4[section.InverseBind.Length]).ToList();
+            Sample(null, 0f);
+        }
+
+        public IReadOnlyList<Pal5ActorSection> Sections => _sections;
+        public int BoneCount => _trackFrames.Length;
+        public int FrameCount => _frames.Length;
+
+        public static Pal5ActorModel Read(byte[] data)
+        {
+            IReadOnlyList<DffClump> clumps = DffReader.Read(data);
+            if (clumps.Count == 0) throw new InvalidDataException("PAL5 DFF has no clump");
+            DffClump clump = clumps[0];
+            (int[] trackFrames, int[] indexToFrame) = ReadSkeleton(data, clump.Frames);
+            var sections = new List<Pal5ActorSection>();
+
+            foreach (DffAtomic atomic in clump.Atomics)
+            {
+                DffGeometry geometry = clump.Geometries[atomic.Geometry];
+                if (geometry.Vertices.Count != geometry.VertexCount ||
+                    geometry.Triangles.Count == 0 || geometry.TexCoords.Count == 0) continue;
+
+                RwbsChunk? skinChunk = geometry.Extensions.FirstOrDefault(extension => extension.Type == 0x116);
+                Pal5ActorVertex[] vertices;
+                Matrix4x4[] inverseBind;
+                if (skinChunk != null)
+                {
+                    (vertices, inverseBind) = ReadSkin(data, skinChunk, geometry, indexToFrame.Length);
+                }
+                else
+                {
+                    vertices = new Pal5ActorVertex[geometry.VertexCount];
+                    inverseBind = Array.Empty<Matrix4x4>();
+                    for (int i = 0; i < vertices.Length; i++)
+                    {
+                        vertices[i] = new Pal5ActorVertex(
+                            DffTransforms.Vector(geometry.Vertices[i]),
+                            i < geometry.Normals.Count ? DffTransforms.Vector(geometry.Normals[i]) : Vector3.UnitY,
+                            default, Vector4.Zero);
+                    }
+                }
+
+                // Skinned vertices are authored in model space (the skin
+                // matrices already carry the bind pose); the atomic's frame is
+                // a bone attachment, not an extra model transform. Applying it
+                // rotated/translated PAL5 characters away from their bind pose.
+                Matrix4x4 frameTransform = skinChunk == null && atomic.Frame >= 0 && atomic.Frame < clump.Frames.Count
+                    ? DffTransforms.Local(clump.Frames[atomic.Frame])
+                    : Matrix4x4.Identity;
+
+                var builders = new Dictionary<(string Texture, string Mask, uint Color), SectionBuilder>();
+                foreach ((ushort a, ushort b, ushort c, ushort materialIndex) in geometry.Triangles)
+                {
+                    if (materialIndex >= geometry.Materials.Count) continue;
+                    DffMaterial material = geometry.Materials[materialIndex];
+                    var key = (material.TextureName, material.AlphaTextureName, material.Color);
+                    if (!builders.TryGetValue(key, out SectionBuilder? builder))
+                    {
+                        builder = new SectionBuilder(material);
+                        builders.Add(key, builder);
+                    }
+
+                    AddVertex(a, builder);
+                    AddVertex(b, builder);
+                    AddVertex(c, builder);
+                }
+
+                foreach (SectionBuilder builder in builders.Values)
+                {
+                    sections.Add(builder.Build(vertices, geometry.TexCoords[0], inverseBind, frameTransform));
+                }
+
+                void AddVertex(ushort index, SectionBuilder builder)
+                {
+                    if (index >= vertices.Length) return;
+                    if (!builder.Offsets.TryGetValue(index, out int offset))
+                    {
+                        offset = builder.Vertices.Count;
+                        builder.Offsets.Add(index, offset);
+                        builder.Vertices.Add(vertices[index]);
+                        builder.Uv.Add(geometry.TexCoords[0][index]);
+                    }
+
+                    builder.Indices.Add(offset);
+                }
+            }
+
+            if (sections.Count == 0) throw new InvalidDataException("PAL5 actor has no renderable sections");
+            return new Pal5ActorModel(clump.Frames.ToArray(), trackFrames, indexToFrame, sections);
+        }
+
+        public void Sample(Pal4Animation? clip, float time)
+        {
+            Array.Copy(_bindLocals, _local, _bindLocals.Length);
+            if (clip != null)
+            {
+                for (int i = 0; i < _trackFrames.Length; i++)
+                {
+                    _local[_trackFrames[i]] = clip.Sample(i, time);
+                }
+            }
+
+            foreach (int frame in _frameOrder)
+            {
+                int parent = _frames[frame].Parent;
+                _world[frame] = parent < 0 || parent == frame ? _local[frame] : _local[frame] * _world[parent];
+            }
+
+            for (int s = 0; s < _sections.Count; s++)
+            {
+                Pal5ActorSection section = _sections[s];
+                Matrix4x4[] skin = _skins[s];
+                for (int bone = 0; bone < skin.Length; bone++)
+                {
+                    int frame = _indexToFrame[bone];
+                    skin[bone] = frame >= 0 ? section.InverseBind[bone] * _world[frame] : section.InverseBind[bone];
+                }
+
+                for (int v = 0; v < section.Vertices.Length; v++)
+                {
+                    Pal5ActorVertex vertex = section.Vertices[v];
+                    Vector3 position;
+                    Vector3 normal;
+                    if (vertex.Weights == Vector4.Zero || skin.Length == 0)
+                    {
+                        position = vertex.Position;
+                        normal = vertex.Normal;
+                    }
+                    else
+                    {
+                        position = Vector3.Zero;
+                        normal = Vector3.Zero;
+                        for (int k = 0; k < 4; k++)
+                        {
+                            float weight = vertex.Weights[k];
+                            if (weight <= 0f) continue;
+                            int bone = (byte)(vertex.Indices >> (k * 8));
+                            if (bone >= skin.Length) continue;
+                            Matrix4x4 matrix = skin[bone];
+                            position += weight * Vector3.Transform(vertex.Position, matrix);
+                            normal += weight * Vector3.TransformNormal(vertex.Normal, matrix);
+                        }
+
+                        if (normal.LengthSquared() > 1e-8f) normal = Vector3.Normalize(normal);
+                        else normal = vertex.Normal;
+                    }
+
+                    if (!section.FrameTransform.IsIdentity)
+                    {
+                        position = Vector3.Transform(position, section.FrameTransform);
+                        normal = Vector3.TransformNormal(normal, section.FrameTransform);
+                    }
+
+                    section.Positions[v] = position;
+                    section.Normals[v] = normal;
+                }
+            }
+        }
+
+        private static (int[] TrackFrames, int[] IndexToFrame) ReadSkeleton(byte[] data, IReadOnlyList<DffFrame> frames)
+        {
+            var byId = new Dictionary<uint, int>();
+            (uint Id, uint Index)[]? bones = null;
+            for (int frame = 0; frame < frames.Count; frame++)
+            {
+                RwbsChunk? chunk = frames[frame].Extensions.FirstOrDefault(extension => extension.Type == 0x11e);
+                if (chunk == null) continue;
+
+                var reader = new RwbsPayloadReader(data, chunk);
+                reader.ReadU32(); // HAnim version
+                uint id = reader.ReadU32();
+                uint count = reader.ReadU32();
+                if (!byId.TryAdd(id, frame) || count > 255) throw new InvalidDataException("Invalid PAL5 HAnim map");
+                if (count > 0)
+                {
+                    if (bones != null) throw new InvalidDataException("PAL5 actor has more than one HAnim hierarchy");
+                    reader.ReadBytes(8);
+                    reader.RequireCount(count, 12);
+                    bones = new (uint, uint)[(int)count];
+                    for (int i = 0; i < bones.Length; i++)
+                    {
+                        bones[i] = (reader.ReadU32(), reader.ReadU32());
+                        reader.ReadU32(); // hierarchy flags
+                    }
+                }
+
+                reader.RequireEnd();
+            }
+
+            if (bones == null) throw new InvalidDataException("PAL5 actor has no HAnim hierarchy");
+            var trackFrames = new int[bones.Length];
+            var indexToFrame = Enumerable.Repeat(-1, bones.Length).ToArray();
+            for (int i = 0; i < bones.Length; i++)
+            {
+                (uint id, uint index) = bones[i];
+                if (index >= indexToFrame.Length || !byId.TryGetValue(id, out int frame) || indexToFrame[index] >= 0)
+                {
+                    throw new InvalidDataException($"Invalid PAL5 HAnim bone {id} at index {index}");
+                }
+
+                trackFrames[i] = frame;
+                indexToFrame[index] = frame;
+            }
+
+            return (trackFrames, indexToFrame);
+        }
+
+        private static (Pal5ActorVertex[] Vertices, Matrix4x4[] InverseBind) ReadSkin(
+            byte[] data, RwbsChunk chunk, DffGeometry geometry, int boneCount)
+        {
+            var reader = new RwbsPayloadReader(data, chunk);
+            uint flags = reader.ReadU32();
+            if ((flags & 0xff) != boneCount)
+            {
+                throw new InvalidDataException($"PAL5 skin matrix count {(flags & 0xff)} != HAnim bones {boneCount}");
+            }
+
+            reader.ReadBytes((int)((flags >> 8) & 0xff));
+            reader.RequireCount(geometry.VertexCount, 20);
+            var vertices = new Pal5ActorVertex[geometry.VertexCount];
+            var indices = new uint[vertices.Length];
+            for (int i = 0; i < indices.Length; i++) indices[i] = reader.ReadU32();
+            for (int i = 0; i < vertices.Length; i++)
+            {
+                var weights = new Vector4(reader.ReadF32(), reader.ReadF32(), reader.ReadF32(), reader.ReadF32());
+                float total = 0f;
+                for (int k = 0; k < 4; k++)
+                {
+                    if (!float.IsFinite(weights[k]) || weights[k] < 0f) weights[k] = 0f;
+                    total += weights[k];
+                }
+
+                Vector4 normalized = total > 0f ? weights / total : Vector4.Zero;
+                vertices[i] = new Pal5ActorVertex(
+                    DffTransforms.Vector(geometry.Vertices[i]),
+                    i < geometry.Normals.Count ? DffTransforms.Vector(geometry.Normals[i]) : Vector3.UnitY,
+                    indices[i], normalized);
+            }
+
+            var inverseBind = new Matrix4x4[boneCount];
+            for (int i = 0; i < inverseBind.Length; i++)
+            {
+                Vector3 right = DffTransforms.Vector(reader.ReadVec3());
+                reader.ReadU32();
+                Vector3 up = DffTransforms.Vector(reader.ReadVec3());
+                reader.ReadU32();
+                Vector3 at = DffTransforms.Vector(reader.ReadVec3());
+                reader.ReadU32();
+                Vector3 position = DffTransforms.Vector(reader.ReadVec3());
+                reader.ReadU32();
+                inverseBind[i] = DffTransforms.Affine(right, up, at, position);
+            }
+
+            return (vertices, inverseBind);
+        }
+
+        private static int[] BuildFrameOrder(DffFrame[] frames)
+        {
+            var order = new List<int>(frames.Length);
+            var state = new byte[frames.Length];
+            for (int i = 0; i < frames.Length; i++) Visit(i);
+            return order.ToArray();
+
+            void Visit(int i)
+            {
+                if (state[i] == 2) return;
+                if (state[i] == 1) throw new InvalidDataException("Cycle in PAL5 actor frames");
+                state[i] = 1;
+                int parent = frames[i].Parent;
+                if (parent >= 0 && parent != i) Visit(parent);
+                order.Add(i);
+                state[i] = 2;
+            }
+        }
+
+
+
+        private sealed class SectionBuilder(DffMaterial material)
+        {
+            public DffMaterial Material { get; } = material;
+            public Dictionary<ushort, int> Offsets { get; } = new();
+            public List<Pal5ActorVertex> Vertices { get; } = new();
+            public List<Vector2> Uv { get; } = new();
+            public List<int> Indices { get; } = new();
+
+            public Pal5ActorSection Build(Pal5ActorVertex[] source, Vector2[] sourceUv,
+                Matrix4x4[] inverseBind, Matrix4x4 frameTransform) =>
+                new()
+                {
+                    Material = Material,
+                    Vertices = Vertices.ToArray(),
+                    Uv = Uv.ToArray(),
+                    Triangles = Indices.ToArray(),
+                    Positions = new Vector3[Vertices.Count],
+                    Normals = new Vector3[Vertices.Count],
+                    InverseBind = inverseBind,
+                    FrameTransform = frameTransform,
+                };
+        }
+    }
+}

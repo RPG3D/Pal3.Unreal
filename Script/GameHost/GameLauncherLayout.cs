@@ -16,19 +16,56 @@ internal static class GameLauncherLayout
             ?? throw new InvalidDataException("Game-list layout has no item template.");
         double x = template["position"]![0]!.GetValue<double>();
         double y = template["position"]![1]!.GetValue<double>();
-        double step = template["size"]![1]!.GetValue<double>() + document["gameItemGap"]!.GetValue<double>();
+        double itemWidth = template["size"]![0]!.GetValue<double>();
+        double itemHeight = template["size"]![1]!.GetValue<double>();
+        double gap = document["gameItemGap"]!.GetValue<double>();
+        int columns = Math.Max(1, document["columns"]?.GetValue<int>() ?? 1);
+        var fullRows = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (document["fullRowGames"] is JsonArray fullRowNodes)
+            foreach (JsonNode? item in fullRowNodes)
+                if (item?.GetValue<string>() is string id) fullRows.Add(id);
+
         JsonNode list = Find(document["root"]!, "host_game_rows")
             ?? throw new InvalidDataException("Game-list layout has no row container.");
         var rows = new JsonArray();
-        for (int index = 0; index < games.Count; index++)
+        int row = 0;
+        int column = 0;
+        double fullWidth = columns * itemWidth + (columns - 1) * gap;
+        foreach (GameDescriptor game in games)
         {
-            JsonNode row = template.DeepClone();
-            row["id"] = GameButtonPrefix + games[index].Id;
-            row["text"] = games[index].Title;
-            row["textKey"] = "host.game." + games[index].Id;
-            row["position"] = new JsonArray(x, y + index * step);
-            rows.Add(row);
+            bool wide = fullRows.Contains(game.Id);
+            if (wide && column != 0)
+            {
+                row++;
+                column = 0;
+            }
+
+            JsonNode rowNode = template.DeepClone();
+            rowNode["id"] = GameButtonPrefix + game.Id;
+            rowNode["text"] = game.Title;
+            rowNode["textKey"] = "host.game." + game.Id;
+            rowNode["position"] = new JsonArray(
+                wide ? x : x + column * (itemWidth + gap),
+                y + row * (itemHeight + gap));
+            rowNode["size"] = new JsonArray(wide ? fullWidth : itemWidth, itemHeight);
+            rows.Add(rowNode);
+
+            if (wide)
+            {
+                row++;
+                column = 0;
+            }
+            else
+            {
+                column++;
+                if (column >= columns)
+                {
+                    row++;
+                    column = 0;
+                }
+            }
         }
+
         list["children"] = rows;
         return document.ToJsonString();
     }

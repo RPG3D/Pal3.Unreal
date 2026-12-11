@@ -1,0 +1,449 @@
+namespace Pal5.Cli
+{
+    using System.Diagnostics;
+    using Pal5.Core.Formats;
+    using Pal5.Core.Game;
+
+    internal static class Program
+    {
+        private const string DefaultData = @"E:\Program Files (x86)\Steam\steamapps\common\Chinese Paladin 5";
+
+        private static int Main(string[] args)
+        {
+            string? data = Environment.GetEnvironmentVariable("PAL5_DATA");
+            var rest = new List<string>();
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] is "--data" or "-d" && i + 1 < args.Length)
+                {
+                    data = args[++i];
+                }
+                else
+                {
+                    rest.Add(args[i]);
+                }
+            }
+
+            data ??= DefaultData;
+            string command = rest.Count > 0 ? rest[0] : "info";
+            try
+            {
+                return command switch
+                {
+                    "info" => Info(data),
+                    "map" => Map(data, rest.Skip(1).ToArray()),
+                    "story" => Story(data, rest.Skip(1).ToArray()),
+                    "model" => Model(data, rest.Skip(1).ToArray()),
+                    "anim" => Anim(data, rest.Skip(1).ToArray()),
+                    "actor" => Actor(data, rest.Skip(1).ToArray()),
+                    "texture" => Texture(data, rest.Skip(1).ToArray()),
+                    "scan" => Scan(data, rest.Skip(1).ToArray()),
+                    "props" => Props(data, rest.Skip(1).ToArray()),
+                    "uv" => Uv(data, rest.Skip(1).ToArray()),
+                    "paths" => Paths(data, rest.Skip(1).ToArray()),
+                    "findmap" => FindMap(data, rest.Skip(1).ToArray()),
+                    "weights" => Weights(data, rest.Skip(1).ToArray()),
+                    "clean" => Clean(rest.Skip(1).ToArray()),
+                    _ => Usage(),
+                };
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine(e);
+                return 1;
+            }
+        }
+
+        private static int Usage()
+        {
+            Console.WriteLine("""
+                PAL5 data/runtime probe (SharpDemo)
+                  info                          config/table/script counts
+                  map <id|name>                 terrain blocks, patches, nod, env
+                  story [--real-time]           run NewGame -> first cutscene
+                  model <assetId>               DFF clump/geometry stats
+                  anim <modelId> <animId>       ANM duration/track count
+                  texture <modelPath> <name>    resolve a DFF texture
+                  scan <namespace>              count script API calls
+                """);
+            return 0;
+        }
+
+        private static int Info(string path)
+        {
+            var timer = Stopwatch.StartNew();
+            Pal5GameData data = Pal5GameData.Load(path);
+            Console.WriteLine($"root            {data.Vfs.Root}");
+            Console.WriteLine($"role assets     {data.RoleIndex.Items.Count}");
+            Console.WriteLine($"animation binds {data.RoleIndex.Animations.Count}");
+            Console.WriteLine($"scripts         {data.Scripts.Entries.Count}");
+            Console.WriteLine($"maps            {data.Maps.ById.Count}");
+            Console.WriteLine($"npcs            {data.Config.NpcModels.Count}");
+            Console.WriteLine($"strings         {data.Config.Strings.Count}");
+            Console.WriteLine($"music/sound     {data.Config.MusicPaths.Count}/{data.Config.SoundPaths.Count}");
+            Console.WriteLine($"uvlist entries  {data.UvList.Entries.Count}");
+            Console.WriteLine($"terrain tex     {data.Config.TerrainTextureNames.Count}");
+            Pal5MapInfo? map24 = data.Maps.Find(24);
+            Console.WriteLine($"map 24          {map24?.Name ?? "<missing>"}");
+            Console.WriteLine($"map 14          {data.Maps.Find(14)?.Name ?? "<missing>"}");
+            foreach (uint id in new uint[] { 1, 2, 4, 8, 104, 106, 594, 6506, 2003 })
+            {
+                Console.WriteLine($"asset {id,-5}     {data.RoleIndex.Find(id)?.NormalizedPath ?? "<missing>"}");
+            }
+
+            Console.WriteLine($"loaded in       {timer.ElapsedMilliseconds} ms");
+            return 0;
+        }
+
+        private static int Map(string path, string[] args)
+        {
+            if (args.Length == 0) return Usage();
+            Pal5GameData data = Pal5GameData.Load(path);
+            Pal5MapInfo? info = int.TryParse(args[0], out int id) ? data.Maps.Find(id) : data.Maps.Find(args[0]);
+            if (info == null)
+            {
+                Console.Error.WriteLine($"PAL5 map not found: {args[0]}");
+                return 1;
+            }
+
+            var timer = Stopwatch.StartNew();
+            Pal5Scene scene = Pal5Scene.Load(data, info.MapId);
+            Console.WriteLine($"map {info.MapId} {scene.Name}: {scene.Blocks.Count} blocks, {scene.PatchCount} patches, {scene.Nod.Nodes.Count} nodes ({timer.ElapsedMilliseconds} ms)");
+            var allPatches = scene.Blocks.SelectMany(block => block.Terrain.Patches).ToList();
+            if (allPatches.Count > 0)
+            {
+                Console.WriteLine($"  terrain bounds x[{allPatches.Min(p => p.MinX):0}..{allPatches.Max(p => p.MinX) + Pal5TerrainFile.PatchWorldSize:0}] " +
+                                  $"z[{allPatches.Min(p => p.MinZ):0}..{allPatches.Max(p => p.MinZ) + Pal5TerrainFile.PatchWorldSize:0}]");
+            }
+            foreach (Pal5MapBlock block in scene.Blocks)
+            {
+                Console.WriteLine($"  block {block.Row},{block.Column}: {block.Terrain.Patches.Count} patches, textures [{string.Join(",", block.Terrain.TextureIds)}], alphamap {(block.Alpha == null ? "no" : "yes")}, ctr leaves {block.Ctr?.Leaves.Count ?? 0}");
+                foreach (Pal5TerrainPatch patch in block.Terrain.Patches.Take(4))
+                {
+                    float min = patch.Heights.Min();
+                    float max = patch.Heights.Max();
+                    Console.WriteLine($"    patch {patch.MinX:0},{patch.MinZ:0} h[{min:0.0}..{max:0.0}] palette [{string.Join(",", patch.TextureTable)}] grass {patch.Grass.Length} (sheet {patch.GrassTextureId})");
+                }
+            }
+
+            if (scene.Env != null)
+            {
+                Console.WriteLine($"  ambient {scene.Env.Ambient} sun {scene.Env.SunColor} fog {scene.Env.FogColor} [{scene.Env.FogParamA:0.000}..{scene.Env.FogParamB:0.000}] skybox {scene.Env.SkyboxAssetId}, water planes {scene.Env.WaterPlanes.Length}");
+            }
+
+            int indexed = scene.Nod.Nodes.Count(node => data.RoleIndex.Find(node.AssetId) != null);
+            Console.WriteLine($"  nod indexed assets: {indexed}/{scene.Nod.Nodes.Count}");
+            foreach (Pal5Node node in scene.Nod.Nodes.Take(5))
+            {
+                Console.WriteLine($"    node '{node.Name}' asset {node.AssetId} at {node.Position} scale {node.Scale} rot {node.RotationDegrees}");
+            }
+
+            return 0;
+        }
+
+        private static int Weights(string path, string[] args)
+        {
+            if (args.Length < 3 || !float.TryParse(args[1], out float x) || !float.TryParse(args[2], out float z))
+                return Usage();
+            Pal5GameData data = Pal5GameData.Load(path);
+            Pal5MapInfo? info = int.TryParse(args[0], out int id) ? data.Maps.Find(id) : data.Maps.Find(args[0]);
+            if (info == null) return 1;
+            Pal5Scene scene = Pal5Scene.Load(data, info.MapId);
+            foreach (Pal5MapBlock block in scene.Blocks)
+            {
+                foreach (Pal5TerrainPatch patch in block.Terrain.Patches)
+                {
+                    if (x < patch.MinX || x > patch.MinX + Pal5TerrainFile.PatchWorldSize ||
+                        z < patch.MinZ || z > patch.MinZ + Pal5TerrainFile.PatchWorldSize) continue;
+                    int[] layers = patch.TextureTable.Any(v => v >= 0) ? patch.TextureTable : block.Terrain.TextureIds;
+                    Pal5AlpPatch? alpha = block.Alpha?.Patch(patch.BlockColumn, patch.BlockRow);
+                    Console.WriteLine($"patch {patch.MinX:0},{patch.MinZ:0} layers [{string.Join(",", layers)}] alpha={(alpha == null ? "no" : "yes")}");
+                    if (alpha == null) return 0;
+                    for (int plane = 0; plane < 4; plane++)
+                    {
+                        var values = alpha.Planes[plane];
+                        float mean = values.Length == 0 ? 0f : values.Average(v => (float)v);
+                        Console.WriteLine($"  plane{plane}: mean {mean:0.0} max {values.Max()} nonzero {values.Count(v => v > 0)}");
+                    }
+
+                    return 0;
+                }
+            }
+            Console.WriteLine("no patch at coordinate");
+            return 1;
+        }
+
+        private static int FindMap(string path, string[] args)
+        {
+            if (args.Length < 2 || !float.TryParse(args[0], out float x) || !float.TryParse(args[1], out float z))
+                return Usage();
+            Pal5GameData data = Pal5GameData.Load(path);
+            foreach (Pal5MapInfo info in data.Maps.ById.Values.OrderBy(m => m.MapId))
+            {
+                foreach ((int row, int column) in data.MapBlocks(info.Name))
+                {
+                    string mpPath = $"/Map/{info.Name}/{info.Name}_{row}_{column}.mp";
+                    Pal5TerrainFile terrain;
+                    try { terrain = Pal5TerrainFile.Read(data.Vfs.ReadAllBytes(mpPath)); }
+                    catch (Exception) { continue; }
+                    if (terrain.HeightAt(x, z) is float height)
+                    {
+                        Console.WriteLine($"map {info.MapId} {info.Name} block {row},{column} height {height:0.0}");
+                    }
+                }
+            }
+            return 0;
+        }
+
+        private static int Story(string path, string[] args)
+        {
+            bool realTime = args.Contains("--real-time");
+            Pal5GameData data = Pal5GameData.Load(path);
+            var context = new Pal5ScriptContext(data) { AutoAdvanceDialogs = !realTime };
+            var director = new Pal5LuaDirector(context, fastForward: !realTime);
+            var timer = Stopwatch.StartNew();
+            if (!realTime)
+            {
+                director.RunToCompletion();
+            }
+            else
+            {
+                var clock = Stopwatch.StartNew();
+                while (!director.Finished && clock.Elapsed < TimeSpan.FromMinutes(10))
+                {
+                    director.Update(1f / 30f);
+                    Thread.Sleep(33);
+                }
+            }
+
+            Console.WriteLine($"story finished: {director.Finished} in {timer.Elapsed.TotalSeconds:0.0}s, resumes={director.ResumeCount}, yields={director.YieldCount}");
+            Console.WriteLine($"scene={context.Scene?.Name} map={context.Scene?.MapId} npcs={context.Npcs.Count} players={context.Players.Count} dialogs={context.DialogsShown}");
+            Console.WriteLine($"flag 5001={context.FlagGet(5001)} music={context.MusicId} wide={context.WideScreen} fade={context.FadeAlpha:0.00} quest={context.QuestId}");
+            Console.WriteLine($"camera eye={context.CameraEye} look={context.CameraLook}");
+            Console.WriteLine($"npcs: {string.Join(", ", context.Npcs.Values.Take(12).Select(n => $"{n.Handle}:{n.ModelId}@{n.Position.X:0},{n.Position.Z:0}"))}");
+            return director.Finished ? 0 : 2;
+        }
+
+        private static int Model(string path, string[] args)
+        {
+            if (args.Length == 0 || !uint.TryParse(args[0], out uint id)) return Usage();
+            Pal5GameData data = Pal5GameData.Load(path);
+            byte[]? bytes = data.LoadModel(id, out string modelPath);
+            if (bytes == null)
+            {
+                Console.Error.WriteLine($"model {id} not found");
+                return 1;
+            }
+
+            IReadOnlyList<Pal4.Core.Formats.DffClump> clumps = Pal4.Core.Formats.DffReader.Read(bytes);
+            Console.WriteLine($"model {id} {modelPath}: {bytes.Length} bytes, {clumps.Count} clumps");
+            foreach (Pal4.Core.Formats.DffClump clump in clumps)
+            {
+                Console.WriteLine($"  frames={clump.Frames.Count} geometries={clump.Geometries.Count} atomics={clump.Atomics.Count} hanim={clump.BoneFrames?.Count ?? 0}");
+                foreach (var frame in clump.Frames.Take(3).Concat(clump.Frames.Skip(7).Take(1)))
+                    Console.WriteLine($"    frame right={frame.Right} up={frame.Up} at={frame.At} pos={frame.Position} parent={frame.Parent}");
+                foreach (var atomic in clump.Atomics.Take(4))
+                    Console.WriteLine($"    atomic frame={atomic.Frame} geom={atomic.Geometry} flags=0x{atomic.Flags:x8} ext=[{string.Join(",", atomic.Extensions.Select(e => $"0x{e.Type:x}"))}]");
+                foreach (Pal4.Core.Formats.DffGeometry geometry in clump.Geometries.Take(3))
+                {
+                    float gminX=float.MaxValue,gmaxX=float.MinValue,gminY=float.MaxValue,gmaxY=float.MinValue,gminZ=float.MaxValue,gmaxZ=float.MinValue;
+                    foreach (var pv in geometry.Vertices) { gminX=Math.Min(gminX,pv.X); gmaxX=Math.Max(gmaxX,pv.X); gminY=Math.Min(gminY,pv.Y); gmaxY=Math.Max(gmaxY,pv.Y); gminZ=Math.Min(gminZ,pv.Z); gmaxZ=Math.Max(gmaxZ,pv.Z); }
+                    float cmin = 255, cmax = 0, cavg = 0; int cnonzero = 0;
+                    foreach (uint c in geometry.VertexColors)
+                    {
+                        float lum = (((c >> 16) & 0xff) + ((c >> 8) & 0xff) + (c & 0xff)) / 3f;
+                        cmin = Math.Min(cmin, lum); cmax = Math.Max(cmax, lum); cavg += lum;
+                        if (lum > 4) cnonzero++;
+                    }
+                    if (geometry.VertexColors.Count > 0) cavg /= geometry.VertexColors.Count;
+                    Console.WriteLine($"    geom flags=0x{geometry.Flags:x8} v={geometry.VertexCount} tri={geometry.TriangleCount} uv={geometry.TexCoords.Count} colors={geometry.VertexColors.Count} cmin={cmin:0} cmax={cmax:0} cavg={cavg:0} cnz={cnonzero} firstColor=0x{(geometry.VertexColors.Count > 0 ? geometry.VertexColors[0] : 0):x8} mats={geometry.Materials.Count} skin={(geometry.Extensions.Any(e => e.Type == 0x116) ? "yes" : "no")} bounds x[{gminX:0},{gmaxX:0}] y[{gminY:0},{gmaxY:0}] z[{gminZ:0},{gmaxZ:0}]");
+                    if (geometry.TexCoords.Count == 0)
+                    {
+                        Console.WriteLine($"      verts=[{string.Join(";", geometry.Vertices.Select(v => $"{v.X:0},{v.Y:0},{v.Z:0}"))}]");
+                        Console.WriteLine($"      tris=[{string.Join(";", geometry.Triangles.Select(t => $"{t.A},{t.B},{t.C}"))}]");
+                    }
+                    foreach (var ud in geometry.UserData)
+                        if (ud.Strings.Count > 0) Console.WriteLine($"      userdata fmt={ud.Format} strings=[{string.Join("|", ud.Strings.Take(4))}]");
+                    foreach (Pal4.Core.Formats.DffMaterial material in geometry.Materials.Take(4))
+                    {
+                        Console.WriteLine($"      mat tex='{material.TextureName}' mask='{material.AlphaTextureName}' color=0x{material.Color:x8}");
+                    }
+                }
+            }
+
+            return 0;
+        }
+
+        private static int Actor(string path, string[] args)
+        {
+            if (args.Length == 0 || !uint.TryParse(args[0], out uint id)) return Usage();
+            Pal5GameData data = Pal5GameData.Load(path);
+            byte[]? bytes = data.LoadModel(id, out string modelPath);
+            if (bytes == null) return 1;
+            var model = Pal5ActorModel.Read(bytes);
+            Console.WriteLine($"actor {id} {modelPath}: frames={model.FrameCount} bones={model.BoneCount} sections={model.Sections.Count}");
+            foreach (Pal5ActorSection section in model.Sections.Take(8))
+            {
+                Console.WriteLine($"  section tri={section.Triangles.Length / 3} verts={section.Positions.Length} tex='{section.Material.TextureName}' mask='{section.Material.AlphaTextureName}'");
+            }
+
+            if (args.Length >= 2 && int.TryParse(args[1], out int animId))
+            {
+                byte[]? animBytes = data.LoadAnimation(id, animId, out string animPath);
+                if (animBytes != null)
+                {
+                    Pal4.Core.Formats.Pal4Animation animation = Pal4.Core.Formats.Pal4Animation.Read(animBytes);
+                    Console.WriteLine($"anim {animId} {animPath}: duration={animation.Duration:0.000} tracks={animation.Tracks.Count}");
+                    foreach (float t in new[] { 0f, animation.Duration * 0.5f, animation.Duration })
+                    {
+                        model.Sample(animation, t);
+                        float minY = float.MaxValue, maxY = float.MinValue;
+                        float minX = float.MaxValue, maxX = float.MinValue;
+                        float minZ = float.MaxValue, maxZ = float.MinValue;
+                        foreach (Pal5ActorSection section in model.Sections)
+                        {
+                            foreach (System.Numerics.Vector3 p in section.Positions)
+                            {
+                                minX = Math.Min(minX, p.X); maxX = Math.Max(maxX, p.X);
+                                minY = Math.Min(minY, p.Y); maxY = Math.Max(maxY, p.Y);
+                                minZ = Math.Min(minZ, p.Z); maxZ = Math.Max(maxZ, p.Z);
+                            }
+                        }
+                        Console.WriteLine($"  t={t:0.00} bounds x[{minX:0},{maxX:0}] y[{minY:0},{maxY:0}] z[{minZ:0},{maxZ:0}]");
+                    }
+                }
+            }
+            return 0;
+        }
+
+        private static int Anim(string path, string[] args)
+        {
+            if (args.Length < 2 || !uint.TryParse(args[0], out uint modelId) || !int.TryParse(args[1], out int animId)) return Usage();
+            Pal5GameData data = Pal5GameData.Load(path);
+            byte[]? bytes = data.LoadAnimation(modelId, animId, out string animPath);
+            if (bytes == null)
+            {
+                Console.Error.WriteLine($"animation {animId} for model {modelId} not found");
+                return 1;
+            }
+
+            Pal4.Core.Formats.Pal4Animation animation = Pal4.Core.Formats.Pal4Animation.Read(bytes);
+            Console.WriteLine($"anim {animId} {animPath}: duration={animation.Duration:0.000}s tracks={animation.Tracks.Count}");
+            return 0;
+        }
+
+        private static int Texture(string path, string[] args)
+        {
+            if (args.Length < 2) return Usage();
+            Pal5GameData data = Pal5GameData.Load(path);
+            byte[]? bytes = data.LoadTexture(args[0], args[1]);
+            Console.WriteLine(bytes == null
+                ? $"texture '{args[1]}' for '{args[0]}' not found"
+                : $"texture '{args[1]}': {bytes.Length} bytes (first candidate {data.TextureCandidatesFirst(args[0], args[1])})");
+            return bytes == null ? 1 : 0;
+        }
+
+        private static int Clean(string[] args)
+        {
+            Console.WriteLine(Pal5ScriptContext.CleanDialogMarkup(args.Length > 0 ? args[0] : string.Empty));
+            return 0;
+        }
+
+        private static int Paths(string path, string[] args)
+        {
+            if (args.Length == 0) return Usage();
+            Pal5GameData data = Pal5GameData.Load(path);
+            Pal5MapInfo? info = int.TryParse(args[0], out int id) ? data.Maps.Find(id) : data.Maps.Find(args[0]);
+            if (info == null) return 1;
+            Pal5Scene scene = Pal5Scene.Load(data, info.MapId);
+            Console.WriteLine($"paths {scene.Name}: {scene.Paths?.Tracks.Count ?? 0}");
+            if (scene.Paths != null)
+                foreach (Pal5PathTrack track in scene.Paths.Tracks.Values)
+                    Console.WriteLine($"  {track.Name} points={track.Points.Length} type={track.Type} tail=[{string.Join(",", track.Tail)}] first={track.Points.FirstOrDefault()}");
+            return 0;
+        }
+
+        private static int Uv(string path, string[] args)
+        {
+            if (args.Length == 0 || !uint.TryParse(args[0], out uint tag)) return Usage();
+            Pal5GameData data = Pal5GameData.Load(path);
+            var card = data.UvList.ResolveCard(tag);
+            Console.WriteLine(card == null
+                ? $"uv tag {tag} unresolved (entries {data.UvList.Entries.Count})"
+                : $"uv tag {tag}: atlas='{card.Atlas}' uv=({card.U0},{card.U1},{card.V0},{card.V1}) entries={data.UvList.Entries.Count}");
+            return card == null ? 1 : 0;
+        }
+
+        private static int Props(string path, string[] args)
+        {
+            if (args.Length == 0) return Usage();
+            Pal5GameData data = Pal5GameData.Load(path);
+            Pal5MapInfo? info = int.TryParse(args[0], out int id) ? data.Maps.Find(id) : data.Maps.Find(args[0]);
+            if (info == null) return 1;
+            Pal5Scene scene = Pal5Scene.Load(data, info.MapId);
+            var seen = new HashSet<uint>();
+            foreach (Pal5Node node in scene.Nod.Nodes)
+            {
+                if (!seen.Add(node.AssetId)) continue;
+                Pal5AssetItem? item = data.FindAsset(node.AssetId);
+                if (item == null) { Console.WriteLine($"{node.AssetId,7} <missing>"); continue; }
+                byte[]? bytes = data.LoadModel(node.AssetId, out _);
+                if (bytes == null) { Console.WriteLine($"{node.AssetId,7} <no dff> {item.NormalizedPath}"); continue; }
+                try
+                {
+                    var clumps = Pal4.Core.Formats.DffReader.Read(bytes);
+                    int geoms = 0, uvs = 0, skins = 0, textured = 0;
+                    var names = new List<string>();
+                    foreach (var clump in clumps)
+                    foreach (var geometry in clump.Geometries)
+                    {
+                        geoms++;
+                        if (geometry.TexCoords.Count > 0) uvs++;
+                        if (geometry.Extensions.Any(e => e.Type == 0x116)) skins++;
+                        foreach (var mat in geometry.Materials)
+                            if (mat.TextureName.Length > 0) { textured++; if (names.Count < 3) names.Add(mat.TextureName); }
+                    }
+                    Console.WriteLine($"{node.AssetId,7} geoms={geoms} uv={uvs} skin={skins} tex={textured} {item.NormalizedPath} [{string.Join(",", names)}]");
+                }
+                catch (Exception error) { Console.WriteLine($"{node.AssetId,7} ERROR {error.Message} {item.NormalizedPath}"); }
+            }
+            return 0;
+        }
+
+        private static int Scan(string path, string[] args)
+        {
+            if (args.Length == 0) return Usage();
+            Pal5GameData data = Pal5GameData.Load(path);
+            string ns = args[0];
+            var counts = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (Pal5ScriptEntry entry in data.Scripts.Entries.Values)
+            {
+                string text;
+                try
+                {
+                    byte[] bytes = data.Scripts.ReadSource(data.Vfs, entry.Id);
+                    if (bytes.Length >= 4 && bytes[0] == 'S' && bytes[1] == 'D' && bytes[2] == 'F' && bytes[3] == 'A') continue;
+                    text = Pal5Gbk.Decode(bytes);
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                foreach (System.Text.RegularExpressions.Match match in
+                         System.Text.RegularExpressions.Regex.Matches(text, $@"\b{System.Text.RegularExpressions.Regex.Escape(ns)}\.([A-Za-z_][A-Za-z0-9_]*)\s*\("))
+                {
+                    string name = match.Groups[1].Value;
+                    counts[name] = counts.GetValueOrDefault(name) + 1;
+                }
+            }
+
+            foreach ((string name, int count) in counts.OrderByDescending(pair => pair.Value))
+            {
+                Console.WriteLine($"{count,6} {ns}.{name}");
+            }
+
+            return 0;
+        }
+    }
+}

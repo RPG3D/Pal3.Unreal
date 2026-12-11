@@ -1,0 +1,122 @@
+namespace Pal5.Core.Formats
+{
+    using System;
+    using System.Buffers.Binary;
+    using System.Collections.Generic;
+    using System.IO;
+    using System.Numerics;
+
+    public sealed record Pal5WaterPlane(Vector3 Position, Vector3 RotationDegrees, Vector3 Scale,
+        Vector3 Color, float WaveScroll, float WaveTiling);
+
+    /// <summary>
+    /// PAL5 <c>Map/&lt;map&gt;/envinfo.env</c>: ambient + sun colour, fog
+    /// colour and linear-fog range fractions, and the skybox role-asset id.
+    /// Body starts at file offset 12 (GameBox header) and is uncompressed.
+    /// </summary>
+    public sealed class Pal5EnvFile
+    {
+        private const uint GameBoxMagic = 0x0001e240;
+        private const int GameBoxHeader = 12;
+        private const int FixedHeaderLength = 0x44;
+
+        public Vector3 Ambient { get; private init; }
+        public Vector3 SunColor { get; private init; }
+        public Vector4 FogColor { get; private init; }
+        public float FogParamA { get; private init; }
+        public float FogParamB { get; private init; }
+        public uint SkyboxId { get; private init; }
+        public Pal5WaterPlane[] WaterPlanes { get; private init; } = [];
+
+        public uint? SkyboxAssetId => SkyboxId == uint.MaxValue || SkyboxId is < 2001 or > 2026 ? null : SkyboxId;
+
+        public static Pal5EnvFile Read(byte[] raw)
+        {
+            if (raw.Length < GameBoxHeader + FixedHeaderLength)
+            {
+                throw new InvalidDataException($"PAL5 envinfo.env too small: {raw.Length} bytes");
+            }
+
+            uint magic = BinaryPrimitives.ReadUInt32LittleEndian(raw);
+            if (magic != GameBoxMagic) throw new InvalidDataException($"PAL5 envinfo.env bad magic 0x{magic:x8}");
+
+            float F(int offset) => BinaryPrimitives.ReadSingleLittleEndian(raw.AsSpan(GameBoxHeader + offset));
+            uint U(int offset) => BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(GameBoxHeader + offset));
+            byte B(int offset) => raw[GameBoxHeader + offset];
+
+            return new Pal5EnvFile
+            {
+                Ambient = new Vector3(F(0x00), F(0x04), F(0x08)),
+                SunColor = new Vector3(F(0x0c), F(0x10), F(0x14)),
+                FogColor = new Vector4(B(0x30) / 255f, B(0x31) / 255f, B(0x32) / 255f, B(0x33) / 255f),
+                FogParamA = F(0x38),
+                FogParamB = F(0x3c),
+                SkyboxId = U(0x40),
+                WaterPlanes = ReadWaterPlanes(raw),
+            };
+        }
+
+        private static Pal5WaterPlane[] ReadWaterPlanes(byte[] raw)
+        {
+            uint version = BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(4));
+            if (version < 12) return [];
+
+            // Three optional environment groups precede the water list.
+            int offset = GameBoxHeader + FixedHeaderLength;
+            if (!SkipOptional(20) || !SkipOptional(12) || offset >= raw.Length) return [];
+            if (raw[offset++] != 0)
+            {
+                if (offset + 4 > raw.Length) return [];
+                uint count = BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(offset));
+                offset += 4;
+                if (count > (raw.Length - offset) / 28) return [];
+                offset += (int)count * 28;
+            }
+
+            if (offset + 4 > raw.Length) return [];
+            uint waterCount = BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(offset));
+            offset += 4;
+            const int baseRecordSize = 108;
+            int recordSize = baseRecordSize + (version >= 17 ? 4 : 0) + (version >= 18 ? 4 : 0);
+            if (waterCount > (raw.Length - offset) / baseRecordSize) return [];
+            var planes = new List<Pal5WaterPlane>((int)waterCount);
+            var seen = new HashSet<uint>();
+            for (int i = 0; i < waterCount && offset + baseRecordSize <= raw.Length; i++)
+            {
+                uint id = BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(offset));
+                if (!seen.Add(id))
+                {
+                    // The retail loader retains the first surface with an ID.
+                    offset += baseRecordSize;
+                    continue;
+                }
+
+                Vector3 scale = VectorAt(offset + 72);
+                if (offset + recordSize > raw.Length || !float.IsFinite(scale.X + scale.Y + scale.Z) ||
+                    scale.X == 0f || scale.Z == 0f) break;
+                Vector3 position = VectorAt(offset + 48);
+                Vector3 rotation = VectorAt(offset + 60);
+                Vector3 color = VectorAt(offset + 36);
+                float scroll = FloatAt(offset + 28);
+                float tiling = FloatAt(offset + 32);
+                if (!float.IsFinite(position.X + position.Y + position.Z + rotation.X + rotation.Y + rotation.Z +
+                                    color.X + color.Y + color.Z + scroll + tiling)) break;
+                planes.Add(new Pal5WaterPlane(position, rotation, scale, color, scroll, tiling));
+                offset += recordSize;
+            }
+
+            return planes.ToArray();
+
+            bool SkipOptional(int size)
+            {
+                if (offset >= raw.Length) return false;
+                if (raw[offset++] != 0) offset += size;
+                return offset <= raw.Length;
+            }
+
+            float FloatAt(int position) => BinaryPrimitives.ReadSingleLittleEndian(raw.AsSpan(position));
+            Vector3 VectorAt(int position) =>
+                new(FloatAt(position), FloatAt(position + 4), FloatAt(position + 8));
+        }
+    }
+}

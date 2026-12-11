@@ -1,0 +1,1098 @@
+namespace Pal5.Core.Game
+{
+    using System;
+    using System.Collections.Generic;
+    using System.Numerics;
+    using Pal4.Core.Formats;
+    using Pal5.Core.Formats;
+
+    public sealed class Pal5NpcState
+    {
+        public int Handle { get; init; }
+        public int NpcId { get; init; }
+        public int ModelId { get; init; }
+        public Vector3 Position;
+        public Vector3? MoveTarget;
+        public float Speed = 90f;
+        public bool Visible = true;
+        public Vector2 Facing = new(0f, -1f);
+        public int Animation = -1;
+        public int? NextAnimation;
+        public float AnimationTime;
+        public float AnimationDuration;
+        public float AnimationSpeed = 1f;
+        public int Appear;
+        public bool AnimationLooping;
+        public bool AnimationDone = true;
+
+        public bool IsMoving => MoveTarget.HasValue;
+    }
+
+    public sealed class Pal5PlayerState
+    {
+        public int ModelId { get; init; }
+        public Vector3 Position;
+        public Vector3 FormationOffset;
+        public bool Visible = true;
+        public Vector2 Facing = new(0f, -1f);
+        public int Animation = -1;
+        public float AnimationTime;
+        public float AnimationDuration;
+        public bool AnimationDone = true;
+    }
+
+    public sealed class Pal5DialogState
+    {
+        public int? Speaker { get; init; }
+        public string Text { get; init; } = string.Empty;
+        public string VisibleText { get; init; } = string.Empty;
+        public int Side { get; init; }
+        public int Expression { get; init; }
+        public float FontSize { get; init; } = 18f;
+        public bool IsMessage { get; init; }
+    }
+
+    public sealed class Pal5ChoiceState
+    {
+        public string Prompt { get; init; } = string.Empty;
+        public List<string> Options { get; init; } = new();
+        public int FlagId { get; init; }
+    }
+
+    public sealed class Pal5CameraLerp
+    {
+        public Vector3 FromEye;
+        public Vector3 FromLook;
+        public Vector3 ToEye;
+        public Vector3 ToLook;
+        public float Duration;
+        public float Elapsed;
+    }
+
+    /// <summary>
+    /// PAL5 story state and command implementations. The Lua bridge calls
+    /// these methods; the frontend polls the public state each frame.
+    /// </summary>
+    public sealed class Pal5ScriptContext
+    {
+        private readonly Dictionary<int, int> _flags = new();
+        private readonly Dictionary<int, Pal5NpcState> _npcs = new();
+        private readonly Dictionary<int, Pal5PlayerState> _players = new();
+        private readonly Dictionary<(uint ModelId, int AnimationId), float> _animationDurations = new();
+        private readonly Stack<(Vector3 Eye, Vector3 Look)> _savedCameras = new();
+
+        private float _pendingLerpMs;
+        private Pal5CameraLerp? _lerp;
+        private int? _bindNpc;
+        private Vector3? _playerMoveTarget;
+        private float _playerMoveSpeed = 160f;
+        private Vector3 _bindEyeOffset;
+        private Vector3 _bindLookOffset;
+        private float _fadeAlpha;
+        private float _fadeTarget;
+        private float _fadeSpeed = 1f;
+        private float _dialogTimer;
+        private float _shakeTimer;
+        private float _shakeStrength;
+        private bool _startMenuClosed;
+
+        public Pal5ScriptContext(Pal5GameData data)
+        {
+            Data = data;
+            CameraEye = new Vector3(0f, 0f, 0f);
+            CameraLook = new Vector3(0f, 0f, 1f);
+        }
+
+        public Pal5GameData Data { get; }
+        public Pal5Scene? Scene { get; private set; }
+        public IReadOnlyDictionary<int, Pal5NpcState> Npcs => _npcs;
+        public IReadOnlyDictionary<int, Pal5PlayerState> Players => _players;
+        public IReadOnlyDictionary<int, int> Flags => _flags;
+
+        public Vector3 CameraEye { get; private set; }
+        public Vector3 CameraLook { get; private set; }
+        public float FadeAlpha => _fadeAlpha;
+        public bool FadeWhite { get; private set; }
+        public float CameraFieldOfView { get; private set; } = 45f;
+        public float MotionSpeed { get; private set; } = 1f;
+        public bool WideScreen { get; private set; }
+        public int QuestId { get; private set; }
+        public int NameSeId { get; private set; }
+        public int MusicId { get; private set; } = -1;
+        public int MovieId { get; private set; } = -1;
+        public bool MoviePlaying { get; private set; }
+        public float ShakeSeconds => _shakeTimer;
+        public float ShakeStrength => _shakeStrength;
+        public Pal5DialogState? Dialog { get; private set; }
+        public Pal5ChoiceState? Choice { get; private set; }
+        public bool IsChoiceOpen => Choice != null;
+        public int WeatherType { get; private set; }
+        public int WeatherCount { get; private set; } = 240;
+        public float WeatherSpeed { get; private set; } = 1f;
+        public int WeatherRevision { get; private set; }
+        public float DialogFontSize { get; private set; } = 18f;
+        public bool StartMenuClosed => _startMenuClosed;
+        public int SceneVersion { get; private set; }
+        public int DialogsShown { get; private set; }
+        public bool Finished { get; private set; }
+
+        public float SleepSeconds { get; private set; }
+        public bool IsSleeping => SleepSeconds > 0f;
+        public bool AutoAdvanceDialogs { get; set; }
+
+        public event Action<int, float>? MusicRequested;
+        public event Action<double>? MusicFadeInRequested;
+        public event Action<double>? MusicFadeOutRequested;
+        public event Action<int, float>? SoundRequested;
+        public event Action<int, float>? SoundLoopRequested;
+        public event Action<int>? VoiceRequested;
+        public event Action? VoiceStopRequested;
+        public event Action<int>? MovieRequested;
+        public event Action? SceneChanged;
+
+        public void MarkFinished() => Finished = true;
+
+        public void ResetFinished() => Finished = false;
+
+        public void SetSleep(float seconds) => SleepSeconds = MathF.Max(0f, seconds);
+
+        public float CameraLerpRemaining => _lerp == null ? 0f : MathF.Max(0f, _lerp.Duration - _lerp.Elapsed);
+
+        public void CompleteCameraLerp()
+        {
+            if (_lerp != null)
+            {
+                ApplyCamera(_lerp.ToEye, _lerp.ToLook);
+                _lerp = null;
+            }
+
+            _pendingLerpMs = 0f;
+        }
+
+        public void Update(float deltaSeconds)
+        {
+            if (SleepSeconds > 0f) SleepSeconds = MathF.Max(0f, SleepSeconds - deltaSeconds);
+
+            if (_fadeAlpha != _fadeTarget)
+            {
+                float step = MathF.Max(0.001f, _fadeSpeed) * deltaSeconds;
+                _fadeAlpha = _fadeTarget > _fadeAlpha
+                    ? MathF.Min(_fadeTarget, _fadeAlpha + step)
+                    : MathF.Max(_fadeTarget, _fadeAlpha - step);
+            }
+
+            if (_shakeTimer > 0f) _shakeTimer = MathF.Max(0f, _shakeTimer - deltaSeconds);
+
+            UpdateCameraLerp(deltaSeconds);
+            UpdateNpcs(deltaSeconds);
+            UpdatePlayers(deltaSeconds);
+
+            if (Dialog != null && AutoAdvanceDialogs)
+            {
+                _dialogTimer += deltaSeconds;
+                if (_dialogTimer >= 0.15f) CloseDialog();
+            }
+        }
+
+        public void AdvanceDialog() => CloseDialog();
+
+        public void CloseDialog()
+        {
+            if (Dialog != null) VoiceStopRequested?.Invoke();
+            Dialog = null;
+            _dialogTimer = 0f;
+        }
+
+        public bool IsDialogOpen => Dialog != null;
+
+        private long _npcAtMisses;
+
+        public bool NpcAt(double handle, double x, double? y, double z)
+        {
+            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return true;
+            // PAL5 scripts often MoveTo a point a few units away from the
+            // coordinate they then wait for (m026_2 uses 3338 vs 3341), so the
+            // arrival test must be looser than one world unit.
+            bool matchesXZ = MathF.Abs(npc.Position.X - (float)x) <= 4f && MathF.Abs(npc.Position.Z - (float)z) <= 4f;
+            bool matches = matchesXZ && (y is not double expectedY || MathF.Abs(npc.Position.Y - (float)expectedY) <= 4f);
+            if (!matches && (++_npcAtMisses % 5000) == 0)
+            {
+                Console.WriteLine($"[PAL5] wait npc {handle} want=({x:0},{z:0}) at=({npc.Position.X:0},{npc.Position.Z:0}) " +
+                                  $"move={(npc.MoveTarget is Vector3 target ? $"({target.X:0},{target.Z:0})" : "none")} " +
+                                  $"visible={npc.Visible} anim={npc.Animation}");
+            }
+
+            return matches;
+        }
+
+        public bool NpcAnimationDone(double handle) =>
+            !_npcs.TryGetValue((int)handle, out Pal5NpcState? npc) || npc.AnimationDone;
+
+        public bool NpcTurnDone(double handle) => true;
+
+        // ---- global -------------------------------------------------
+
+        public void Print(string text) => Console.WriteLine($"[PAL5 script] {text}");
+
+        /// <summary>
+        /// The opening script calls <c>BeginScene(51)</c> before switching to
+        /// map 24. Like OpenPAL3, only use it as the initial bootstrap; the
+        /// following <c>map.ChangeNoScript(1, 24)</c> loads the real map.
+        /// </summary>
+        public void BeginScene(double sceneId)
+        {
+            if (Scene == null) LoadScene(24);
+        }
+
+        public void EndScene(double sceneId)
+        {
+        }
+
+        public void SetWideScreen(double on) => WideScreen = on != 0;
+
+        public void PlayMusic(double musicId, double volume)
+        {
+            int id = (int)musicId;
+            MusicId = id;
+            MusicRequested?.Invoke(id, (float)volume);
+        }
+
+        public double GetMusicId() => MusicId;
+
+        public void MusicFadeIn(double milliseconds) => MusicFadeInRequested?.Invoke(milliseconds);
+
+        public void MusicFadeOut(double milliseconds)
+        {
+            MusicId = -1;
+            MusicFadeOutRequested?.Invoke(milliseconds);
+        }
+
+        public void PlaySound(double soundId, double volume) => SoundRequested?.Invoke((int)soundId, (float)volume);
+
+        public void PlaySoundLoop(double soundId, double volume) =>
+            SoundLoopRequested?.Invoke((int)soundId, (float)volume);
+
+        public void StopLastSound()
+        {
+            SoundRequested?.Invoke(-1, 0f);
+        }
+
+        public void PlayCg(double movieId)
+        {
+            MovieId = (int)movieId;
+            MoviePlaying = true;
+            MovieRequested?.Invoke(MovieId);
+        }
+
+        public void EndMovie()
+        {
+            MoviePlaying = false;
+        }
+
+        // ---- flag ---------------------------------------------------
+
+        public void FlagSet(double flag, double value) => _flags[(int)flag] = (int)value;
+
+        public double FlagGet(double flag) => _flags.TryGetValue((int)flag, out int value) ? value : 0;
+
+        // ---- player -------------------------------------------------
+
+        public void PlayerCreate(double modelId, double x, double z)
+        {
+            var position = new Vector3((float)x, Scene?.HeightAt((float)x, (float)z) ?? 0f, (float)z);
+            _players[(int)modelId] = new Pal5PlayerState { ModelId = (int)modelId, Position = position };
+        }
+
+        public void PlayerSetPos(double x, double z)
+        {
+            foreach (Pal5PlayerState player in _players.Values)
+            {
+                if (player.ModelId == 1)
+                {
+                    float y = Scene?.HeightAt((float)x, (float)z) ?? 0f;
+                    player.Position = new Vector3((float)x, y, (float)z);
+                }
+                else
+                {
+                    float px = (float)x + player.FormationOffset.X;
+                    float pz = (float)z + player.FormationOffset.Z;
+                    player.Position = new Vector3(px, Scene?.HeightAt(px, pz) ?? 0f, pz);
+                }
+            }
+        }
+
+        public void PlayerMoveTo(double x, double z)
+        {
+            if (!_players.TryGetValue(1, out Pal5PlayerState? leader)) return;
+            var target = new Vector3((float)x, Scene?.HeightAt((float)x, (float)z) ?? 0f, (float)z);
+            leader.Facing = NormalizeFacing(target.X - leader.Position.X, target.Z - leader.Position.Z);
+            _playerMoveTarget = target;
+        }
+
+        public void PlayerSetMoveSpeed(double speed) =>
+            _playerMoveSpeed = Math.Clamp((float)speed, 10f, 1000f);
+
+        public bool PlayerAt(double x, double z)
+        {
+            if (!_players.TryGetValue(1, out Pal5PlayerState? leader)) return true;
+            return MathF.Abs(leader.Position.X - (float)x) <= 4f &&
+                   MathF.Abs(leader.Position.Z - (float)z) <= 4f;
+        }
+
+        public (double X, double Y, double Z) PlayerGetPos(double modelId)
+        {
+            if (_players.TryGetValue((int)modelId, out Pal5PlayerState? player))
+                return (player.Position.X, player.Position.Y, player.Position.Z);
+            return (0, 0, 0);
+        }
+
+        public (double X, double Z) NpcGetAt(double handle)
+        {
+            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc))
+                return (npc.Position.X, npc.Position.Z);
+            return (0, 0);
+        }
+
+        public double NpcGetCurrentId(double handle) =>
+            _npcs.TryGetValue((int)handle, out Pal5NpcState? npc) ? npc.NpcId : -1;
+
+        public void PlayerSetVisible(double modelId, double visible)
+        {
+            if (_players.TryGetValue((int)modelId, out Pal5PlayerState? player)) player.Visible = visible != 0;
+        }
+
+        public void PlayerRemove(double modelId) => _players.Remove((int)modelId);
+
+        public void PlayerSetAt(double modelId, double dx, double dz)
+        {
+            if (_players.TryGetValue((int)modelId, out Pal5PlayerState? player))
+            {
+                player.Facing = NormalizeFacing((float)dx, (float)dz);
+            }
+        }
+
+        public void PlayerStop()
+        {
+        }
+
+        public void PlayerControl(double on)
+        {
+        }
+
+        public double PlayerIsInTeam(double modelId) => 1;
+
+        public double PlayerGetItemCount(double itemId) => 0;
+
+        public double PlayerGetMainPlayer() => 1;
+
+        public double PlayerGetWeaponModelId() => 0;
+
+        public void PlayerAdd(double modelId, double x, double z)
+        {
+            int id = (int)modelId;
+            if (_players.ContainsKey(id)) return;
+
+            // Party members stand in a loose V behind the leader; the script
+            // passes the leader's position when a member joins.
+            Vector3 offset = _players.Count switch
+            {
+                1 => new Vector3(-28f, 0f, 38f),
+                2 => new Vector3(28f, 0f, 38f),
+                3 => new Vector3(0f, 0f, 76f),
+                _ => new Vector3(-56f, 0f, 76f),
+            };
+            float fx = (float)x + offset.X, fz = (float)z + offset.Z;
+            _players[id] = new Pal5PlayerState
+            {
+                ModelId = id,
+                Position = new Vector3(fx, Scene?.HeightAt(fx, fz) ?? 0f, fz),
+                FormationOffset = offset,
+            };
+        }
+
+        public void SetMotionSpeed(double speed) =>
+            MotionSpeed = Math.Clamp((float)speed, 0.1f, 10f);
+
+        // ---- npc ----------------------------------------------------
+
+        public void NpcCreate(double npcId, double handle, double x, double z)
+        {
+            int id = (int)npcId;
+            int modelId = Data.Config.NpcModel(id) ?? id;
+            float fx = (float)x, fz = (float)z;
+            _npcs[(int)handle] = new Pal5NpcState
+            {
+                Handle = (int)handle,
+                NpcId = id,
+                ModelId = modelId,
+                Position = new Vector3(fx, Scene?.HeightAt(fx, fz) ?? 0f, fz),
+            };
+        }
+
+        public void NpcSetPos(double handle, double x, double z)
+        {
+            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
+            npc.MoveTarget = null;
+            npc.Position = new Vector3((float)x, Scene?.HeightAt((float)x, (float)z) ?? 0f, (float)z);
+        }
+
+        public void NpcSetPos3D(double handle, double x, double y, double z)
+        {
+            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
+            npc.MoveTarget = null;
+            npc.Position = new Vector3((float)x, (float)y, (float)z);
+        }
+
+        public void NpcMoveTo(double handle, double x, double z, bool run)
+        {
+            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
+            float fx = (float)x, fz = (float)z;
+            npc.Facing = NormalizeFacing(fx - npc.Position.X, fz - npc.Position.Z);
+            npc.MoveTarget = new Vector3(fx, Scene?.HeightAt(fx, fz) ?? 0f, fz);
+            if (run) npc.Speed = MathF.Max(npc.Speed, 150f);
+            SetNpcAnimation(npc, run ? 203 : 202, looping: true);
+        }
+
+        public void NpcCreateFloat(double npcId, double handle, double x, double y, double z)
+        {
+            int id = (int)npcId;
+            int modelId = Data.Config.NpcModel(id) ?? id;
+            _npcs[(int)handle] = new Pal5NpcState
+            {
+                Handle = (int)handle,
+                NpcId = id,
+                ModelId = modelId,
+                Position = new Vector3((float)x, (float)y, (float)z),
+            };
+        }
+
+        public void NpcDashTo(double handle, double x, double z) =>
+            NpcMoveTo(handle, x, z, run: true);
+
+        public void NpcStop(double handle)
+        {
+            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc))
+            {
+                npc.MoveTarget = null;
+                SetNpcAnimation(npc, 200, looping: false);
+            }
+        }
+
+        public void NpcAddRefItem(double handle, double slot, double modelId)
+        {
+        }
+
+        public void NpcRemoveRefItem(double handle, double slot)
+        {
+        }
+
+        public void NpcFloatTo(double handle, double x, double y, double z)
+        {
+            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
+            npc.MoveTarget = new Vector3((float)x, (float)y, (float)z);
+            npc.Speed = MathF.Max(npc.Speed, 150f);
+            SetNpcAnimation(npc, 203, looping: true);
+        }
+
+        public void NpcSetAnimSpeed(double handle, double speed)
+        {
+            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc))
+                npc.AnimationSpeed = Math.Clamp((float)speed / 100f, 0.05f, 10f);
+        }
+
+        public void NpcTurnToPlayer(double handle)
+        {
+            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc) ||
+                !_players.TryGetValue(1, out Pal5PlayerState? leader)) return;
+            npc.Facing = NormalizeFacing(leader.Position.X - npc.Position.X, leader.Position.Z - npc.Position.Z);
+        }
+
+        public void NpcSetAppear(double handle, double mode)
+        {
+            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) npc.Appear = (int)mode;
+        }
+
+        public bool NpcGone(double handle) =>
+            !_npcs.TryGetValue((int)handle, out Pal5NpcState? npc) || !npc.Visible || npc.Appear == 2;
+
+        public void NpcSetAtPos(double handle, double x, double z)
+        {
+            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
+            float fx = (float)x, fz = (float)z;
+            npc.Position = new Vector3(fx, Scene?.HeightAt(fx, fz) ?? 0f, fz);
+            npc.MoveTarget = null;
+        }
+
+        public void NpcCreateSE(double handle, double effectId)
+        {
+            // A one-shot NPC effect (e.g. the monster vanishing). The story
+            // waits for WaitForNpcDisappear, so drop the actor.
+            _npcs.Remove((int)handle);
+        }
+
+        public void NpcSetRot(double handle, double degrees)
+        {
+            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
+            float radians = (float)(degrees * Math.PI / 180.0);
+            npc.Facing = new Vector2(MathF.Sin(radians), MathF.Cos(radians));
+        }
+
+        public void NpcSetVisible(double handle, double visible)
+        {
+            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) npc.Visible = visible != 0;
+        }
+
+        public void NpcDestroy(double handle) => _npcs.Remove((int)handle);
+
+        public double NpcIsCreated(double handle) => _npcs.ContainsKey((int)handle) ? 1 : 0;
+
+        public void NpcSetSpeed(double handle, double speed)
+        {
+            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) npc.Speed = (float)speed * 60f;
+        }
+
+        public void NpcSetAnim(double handle, double animationId)
+        {
+            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc))
+            {
+                SetNpcAnimation(npc, (int)animationId, looping: false);
+            }
+        }
+
+        public void NpcAddAnimChain(double handle, double current, double next)
+        {
+            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc) && npc.Animation == (int)current)
+            {
+                npc.NextAnimation = (int)next;
+            }
+        }
+
+        public void NpcSetAt(double handle, double dx, double dz)
+        {
+            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc))
+            {
+                npc.Facing = NormalizeFacing((float)dx, (float)dz);
+            }
+        }
+
+        public void NpcTurnTo(double handle, double dx, double dz) => NpcSetAt(handle, dx, dz);
+
+        public void NpcTurnToNpc(double handle, double other)
+        {
+            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc) ||
+                !_npcs.TryGetValue((int)other, out Pal5NpcState? target)) return;
+            npc.Facing = NormalizeFacing(target.Position.X - npc.Position.X, target.Position.Z - npc.Position.Z);
+        }
+
+        public void NpcTurnToPos(double handle, double x, double z)
+        {
+            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
+            npc.Facing = NormalizeFacing((float)x - npc.Position.X, (float)z - npc.Position.Z);
+        }
+
+        // ---- camera -------------------------------------------------
+
+        public void CameraChangeStatic(double ex, double ey, double ez, double lx, double ly, double lz)
+        {
+            _bindNpc = null;
+            var eye = new Vector3((float)ex, (float)ey, (float)ez);
+            var look = new Vector3((float)lx, (float)ly, (float)lz);
+            if (_pendingLerpMs > 0f)
+            {
+                _lerp = new Pal5CameraLerp
+                {
+                    FromEye = CameraEye,
+                    FromLook = CameraLook,
+                    ToEye = eye,
+                    ToLook = look,
+                    Duration = _pendingLerpMs / 1000f,
+                };
+                _pendingLerpMs = 0f;
+            }
+            else
+            {
+                _lerp = null;
+                ApplyCamera(eye, look);
+            }
+        }
+
+        public void CameraResetLerp(double milliseconds) => _pendingLerpMs = MathF.Max(0f, (float)milliseconds);
+
+        public void CameraChangePath(string cameraName, string pathName)
+        {
+            _bindNpc = null;
+            _lerp = null;
+            _pendingLerpMs = 0f;
+            // Path timing is not decoded yet; use the first authored camera
+            // point and its matching ground-path point as a stable framing
+            // fallback instead of leaving the previous (possibly indoor) pose.
+            if (Scene?.Paths is Pal5PathFile paths &&
+                paths.Tracks.TryGetValue(cameraName, out Pal5PathTrack? camera) &&
+                paths.Tracks.TryGetValue(pathName, out Pal5PathTrack? path) &&
+                camera.Points.Length > 0)
+            {
+                int count = Math.Min(camera.Points.Length, path.Points.Length);
+                int index = 0;
+                if (count > 0 && _players.Count > 0)
+                {
+                    float best = float.MaxValue;
+                    foreach (Pal5PlayerState player in _players.Values)
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            float distance = Vector3.DistanceSquared(player.Position, path.Points[i]);
+                            if (distance < best)
+                            {
+                                best = distance;
+                                index = i;
+                            }
+                        }
+                    }
+                }
+
+                Vector3 eye = camera.Points[index];
+                Vector3 look = count > 0 ? path.Points[index] : eye + new Vector3(0, 0, 1);
+                ApplyCamera(eye, look);
+            }
+        }
+
+        public void CameraChangeBindNpc(double handle, double dx, double dy, double dz)
+        {
+            _lerp = null;
+            _pendingLerpMs = 0f;
+            _bindNpc = (int)handle;
+            _bindEyeOffset = new Vector3((float)dx, (float)dy, (float)dz);
+            _bindLookOffset = Vector3.Zero;
+        }
+
+        public void CameraSetBindNpcOffset(double dx, double dy, double dz)
+        {
+            _bindLookOffset = new Vector3((float)dx, (float)dy, (float)dz);
+        }
+
+        public void CameraChangeFixDegree(double yaw, double height, double distance)
+        {
+            _lerp = null;
+            _pendingLerpMs = 0f;
+            _bindNpc = null;
+
+            // PAL5's third-person camera sits at a fixed yaw/height/distance
+            // around the party leader. The arguments are world units, not
+            // degrees on the second/third axis: (0,100,200) is the ordinary
+            // follow camera. Looking at the chest keeps the framing stable
+            // when the height is small.
+            Vector3 target = _players.TryGetValue(1, out Pal5PlayerState? player)
+                ? player.Position
+                : CameraEye;
+            float yawRadians = (float)(yaw * Math.PI / 180.0);
+            var offset = new Vector3(
+                MathF.Sin(yawRadians) * (float)distance,
+                (float)height,
+                MathF.Cos(yawRadians) * (float)distance);
+            var look = new Vector3(target.X, target.Y + 38f, target.Z);
+            ApplyCamera(target + offset, look);
+        }
+
+        public void CameraChangeStaticToNpc(double x, double y, double z, double handle)
+        {
+            _lerp = null;
+            _pendingLerpMs = 0f;
+            _bindNpc = null;
+            var eye = new Vector3((float)x, (float)y, (float)z);
+            Vector3 look = _npcs.TryGetValue((int)handle, out Pal5NpcState? npc)
+                ? npc.Position + new Vector3(0f, 38f, 0f)
+                : CameraLook;
+            ApplyCamera(eye, look);
+        }
+
+        public void CameraChangeStaticEye(double x, double y, double z)
+        {
+            _lerp = null;
+            _pendingLerpMs = 0f;
+            _bindNpc = null;
+            ApplyCamera(new Vector3((float)x, (float)y, (float)z), CameraLook);
+        }
+
+        public void CameraSave() => _savedCameras.Push((CameraEye, CameraLook));
+
+        public void CameraResume()
+        {
+            if (_savedCameras.Count == 0) return;
+            (Vector3 eye, Vector3 look) = _savedCameras.Pop();
+            _lerp = null;
+            ApplyCamera(eye, look);
+        }
+
+        public void CameraShake(double seconds, double strength)
+        {
+            _shakeTimer = (float)seconds;
+            _shakeStrength = (float)strength;
+        }
+
+        public void SetCameraPose(Vector3 eye, Vector3 look)
+        {
+            _lerp = null;
+            _pendingLerpMs = 0f;
+            ApplyCamera(eye, look);
+        }
+
+        // ---- effect -------------------------------------------------
+
+        public void EffectFadeIn(double arg, double speed)
+        {
+            FadeWhite = false;
+            _fadeTarget = 0f;
+            _fadeSpeed = MathF.Max((float)speed, 0.05f);
+        }
+
+        public void EffectFadeOut(double arg, double speed)
+        {
+            FadeWhite = false;
+            _fadeTarget = 1f;
+            _fadeSpeed = MathF.Max((float)speed, 0.05f);
+        }
+
+        public void EffectFadeInWhite(double arg, double speed)
+        {
+            FadeWhite = true;
+            _fadeTarget = 0f;
+            _fadeSpeed = MathF.Max((float)speed, 0.05f);
+        }
+
+        public void EffectFadeOutWhite(double arg, double speed)
+        {
+            FadeWhite = true;
+            _fadeTarget = 1f;
+            _fadeSpeed = MathF.Max((float)speed, 0.05f);
+        }
+
+        public int FilterTextureId { get; private set; }
+
+        public void EffectSetFilterTexture(double textureId, double enable)
+        {
+            FilterTextureId = Math.Max(0, (int)textureId);
+            Console.WriteLine($"[PAL5] SetFilterTexture id={FilterTextureId} enable={enable:0}");
+        }
+
+        // ---- ui -----------------------------------------------------
+
+        public void UiDialog(double stringId, double soundId, double side, double speaker, double expression, double arg6)
+        {
+            int id = (int)stringId;
+            string text = Data.Config.String(id) ?? id.ToString();
+            Dialog = new Pal5DialogState
+            {
+                Speaker = (int)speaker,
+                Text = text,
+                VisibleText = CleanDialogMarkup(text),
+                Side = side != 0 ? 1 : 0,
+                Expression = Math.Max(0, (int)expression),
+                FontSize = DialogFontSize,
+            };
+            DialogsShown++;
+            _dialogTimer = 0f;
+            VoiceRequested?.Invoke(id);
+        }
+
+        public void UiDialogT(double stringId, double soundId, double side, double speaker,
+            double expression, double arg6, double arg7) =>
+            UiDialog(stringId, soundId, side, speaker, expression, arg6);
+
+        public void UiPopo(double stringId, double mode, double speaker, double expression)
+        {
+            int id = (int)stringId;
+            string text = Data.Config.String(id) ?? id.ToString();
+            Dialog = new Pal5DialogState
+            {
+                Speaker = (int)speaker,
+                Text = text,
+                VisibleText = CleanDialogMarkup(text),
+                Side = 0,
+                Expression = Math.Max(0, (int)expression),
+                FontSize = DialogFontSize,
+            };
+            DialogsShown++;
+            _dialogTimer = 0f;
+            VoiceRequested?.Invoke(id);
+        }
+
+        public void UiDialogChoose(double[] values)
+        {
+            if (values.Length < 4)
+            {
+                // Older/simple callers pass only a flag id; keep the old
+                // auto-pick so non-UI scripts do not stall.
+                if (values.Length > 0) FlagSet((int)values[0], 1);
+                return;
+            }
+
+            // Retail passes (result flag, speaker, prompt, option 1, option 2, option 3).
+            // Two-way choices reference an empty string for the final slot.
+            int flagId = (int)values[0];
+            int questionId = (int)values[2];
+            var options = new List<string>();
+            for (int i = 3; i < values.Length; i++)
+            {
+                int optionId = (int)values[i];
+                if (optionId <= 0) continue;
+                string text = Data.Config.String(optionId) ?? optionId.ToString();
+                text = text.Trim().TrimStart('◇', '◆');
+                if (text.Length > 0) options.Add(text);
+            }
+
+            if (options.Count == 0)
+            {
+                FlagSet(flagId, 1);
+                return;
+            }
+
+            string prompt = Data.Config.String(questionId) ?? string.Empty;
+            Choice = new Pal5ChoiceState
+            {
+                Prompt = prompt.Trim().TrimStart('◇', '◆'),
+                Options = options,
+                FlagId = flagId,
+            };
+        }
+
+        public void ResolveChoice(int index)
+        {
+            if (Choice == null) return;
+            int value = Math.Clamp(index, 0, Choice.Options.Count - 1) + 1;
+            FlagSet(Choice.FlagId, value);
+            Choice = null;
+        }
+
+        public void UiFinishQuest(double questId)
+        {
+            if (QuestId == (int)questId) QuestId = 0;
+        }
+
+        public void UiMessageById(double stringId)
+        {
+            int id = (int)stringId;
+            UiMessage(Data.Config.String(id) ?? id.ToString());
+        }
+
+        public void UiMessage(string text)
+        {
+            LastMessage = CleanDialogMarkup(text);
+            Dialog = new Pal5DialogState
+            {
+                Text = text,
+                VisibleText = LastMessage,
+                FontSize = DialogFontSize,
+                IsMessage = true,
+            };
+            DialogsShown++;
+            _dialogTimer = 0f;
+        }
+
+        public string? LastMessage { get; private set; }
+
+        public void UiSetDialogFontSize(double size) => DialogFontSize = (float)size;
+
+        public void UiCloseStartMenu() => _startMenuClosed = true;
+
+        public void UiAddQuest(double questId) => QuestId = (int)questId;
+
+        // ---- map ----------------------------------------------------
+
+        public void MapChangeNoScript(double variant, double mapId) => LoadScene((int)mapId);
+
+        public void MapChange(double variant, double mapId)
+        {
+            LoadScene((int)mapId);
+            SceneVersion++;
+            SceneChanged?.Invoke();
+        }
+
+        public double MapGetCurrentMapId() => Scene?.MapId ?? 0;
+
+        public void MapCreateNameSe(double id) => NameSeId = (int)id;
+
+        public void MapWeather(double type, double count, double speed)
+        {
+            WeatherType = Math.Max(0, (int)type);
+            WeatherCount = count > 0 ? Math.Clamp((int)count, 16, 800) : 240;
+            WeatherSpeed = speed > 0 ? Math.Clamp((float)speed / 45f, 0.2f, 4f) : 1f;
+            WeatherRevision++;
+        }
+
+        public void MapAddEvent(double id)
+        {
+        }
+
+        private void LoadScene(int mapId)
+        {
+            if (Scene != null && Scene.MapId == mapId) return;
+            Scene = Pal5Scene.Load(Data, mapId);
+            WeatherType = 0;
+            WeatherRevision++;
+            SceneVersion++;
+            SceneChanged?.Invoke();
+        }
+
+        private void ApplyCamera(Vector3 eye, Vector3 look)
+        {
+            CameraEye = eye;
+            CameraLook = look;
+        }
+
+        private void UpdateCameraLerp(float deltaSeconds)
+        {
+            if (_bindNpc is int bind && _npcs.TryGetValue(bind, out Pal5NpcState? bound))
+            {
+                ApplyCamera(bound.Position + _bindEyeOffset, bound.Position + _bindLookOffset);
+                return;
+            }
+
+            if (_lerp == null) return;
+            _lerp.Elapsed += deltaSeconds;
+            float t = _lerp.Duration > 0f ? Math.Clamp(_lerp.Elapsed / _lerp.Duration, 0f, 1f) : 1f;
+            ApplyCamera(Vector3.Lerp(_lerp.FromEye, _lerp.ToEye, t),
+                Vector3.Lerp(_lerp.FromLook, _lerp.ToLook, t));
+            if (t >= 1f) _lerp = null;
+        }
+
+        private void UpdatePlayers(float deltaSeconds)
+        {
+            if (_playerMoveTarget is not Vector3 target) return;
+            if (!_players.TryGetValue(1, out Pal5PlayerState? leader)) return;
+
+            Vector3 delta = target - leader.Position;
+            float distance = delta.Length();
+            float step = _playerMoveSpeed * deltaSeconds;
+            if (step >= distance || distance < 0.001f)
+            {
+                leader.Position = target;
+                _playerMoveTarget = null;
+            }
+            else
+            {
+                leader.Position += delta * (step / distance);
+            }
+
+            foreach (Pal5PlayerState player in _players.Values)
+            {
+                if (player.ModelId == 1) continue;
+                float px = leader.Position.X + player.FormationOffset.X;
+                float pz = leader.Position.Z + player.FormationOffset.Z;
+                player.Position = new Vector3(px, Scene?.HeightAt(px, pz) ?? 0f, pz);
+            }
+        }
+
+        private void UpdateNpcs(float deltaSeconds)
+        {
+            foreach (Pal5NpcState npc in _npcs.Values)
+            {
+                if (npc.MoveTarget is Vector3 target)
+                {
+                    Vector3 delta = target - npc.Position;
+                    float distance = delta.Length();
+                    float step = npc.Speed * deltaSeconds * MotionSpeed;
+                    if (step >= distance || distance < 0.001f)
+                    {
+                        npc.Position = target;
+                        npc.MoveTarget = null;
+                        SetNpcAnimation(npc, 200, looping: false);
+                    }
+                    else
+                    {
+                        npc.Position += delta * (step / distance);
+                    }
+                }
+
+                if (npc.Animation >= 0 && !npc.AnimationDone)
+                {
+                    npc.AnimationTime += deltaSeconds * npc.AnimationSpeed;
+                    if (npc.AnimationTime >= npc.AnimationDuration)
+                    {
+                        if (npc.AnimationLooping)
+                        {
+                            npc.AnimationTime %= MathF.Max(0.001f, npc.AnimationDuration);
+                        }
+                        else if (npc.NextAnimation is int next)
+                        {
+                            npc.NextAnimation = null;
+                            SetNpcAnimation(npc, next, looping: false);
+                        }
+                        else
+                        {
+                            npc.AnimationDone = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        private void SetNpcAnimation(Pal5NpcState npc, int animationId, bool looping)
+        {
+            npc.Animation = animationId;
+            npc.AnimationTime = 0f;
+            npc.AnimationLooping = looping;
+            npc.AnimationDone = false;
+            npc.NextAnimation = null;
+            npc.AnimationDuration = AnimationDuration((uint)npc.ModelId, animationId);
+            if (npc.AnimationDuration <= 0f)
+            {
+                npc.AnimationDuration = 1f;
+                npc.AnimationDone = true;
+            }
+        }
+
+        private float AnimationDuration(uint modelId, int animationId)
+        {
+            if (_animationDurations.TryGetValue((modelId, animationId), out float cached)) return cached;
+            float duration = 1f;
+            byte[]? bytes = Data.LoadAnimation(modelId, animationId, out _);
+            if (bytes != null)
+            {
+                try
+                {
+                    duration = Pal4Animation.Read(bytes).Duration;
+                }
+                catch (Exception)
+                {
+                    duration = 1f;
+                }
+            }
+
+            _animationDurations[(modelId, animationId)] = duration;
+            return duration;
+        }
+
+        private static Vector2 NormalizeFacing(float x, float z)
+        {
+            var facing = new Vector2(x, z);
+            return facing.LengthSquared() > 1e-6f ? Vector2.Normalize(facing) : new Vector2(0f, -1f);
+        }
+
+        public static string CleanDialogMarkup(string text)
+        {
+            var result = new System.Text.StringBuilder(text.Length);
+            for (int i = 0; i < text.Length; i++)
+            {
+                // PAL5 stores colour overrides as either 0x01 0x02 ... | or
+                // the literal four characters  \1\2 ... | . Strip both.
+                int command = -1;
+                if (text[i] == '\u0001' && i + 1 < text.Length && text[i + 1] == '\u0002') command = i + 2;
+                else if (text[i] == '\\' && i + 3 < text.Length && text[i + 1] == '1' &&
+                         text[i + 2] == '\\' && text[i + 3] == '2') command = i + 4;
+                if (command >= 0)
+                {
+                    int end = text.IndexOf('|', command);
+                    if (end >= 0)
+                    {
+                        i = end;
+                        continue;
+                    }
+                }
+
+                result.Append(text[i]);
+            }
+
+            return result.ToString();
+        }
+    }
+}

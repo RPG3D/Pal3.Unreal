@@ -28,6 +28,16 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "SharpDemo|Assets")
 	static void RequestTransientAssetCollection();
 
+	/** Enables UE volumetric fog on an exponential height fog actor (the
+	 * engine-native equivalent of PAL5's LightScatter radial light shafts). */
+	UFUNCTION(BlueprintCallable, Category = "SharpDemo|Assets")
+	static void ConfigureVolumetricFog(class AExponentialHeightFog* Fog, bool bEnabled,
+		float Distance, float ExtinctionScale, float ScatteringDistribution,
+		float AlbedoR, float AlbedoG, float AlbedoB);
+
+	UFUNCTION(BlueprintCallable, Category = "SharpDemo|Assets")
+	static void ConfigureVolumetricLight(class ADirectionalLight* Light, float ScatteringIntensity);
+
 	/** Creates a dynamic material instance of /Game/PAL3/M_Pal3Tex. */
 	UFUNCTION(BlueprintCallable, Category = "PAL3|Assets")
 	static UMaterialInterface* CreatePal3Material();

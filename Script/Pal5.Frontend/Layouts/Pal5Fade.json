@@ -1,0 +1,29 @@
+{
+  "root": {
+    "type": "canvas",
+    "children": [
+      {
+        "type": "border",
+        "id": "fade",
+        "anchor": "full",
+        "color": [
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "type": "border",
+        "id": "fade_white",
+        "anchor": "full",
+        "color": [
+          1,
+          1,
+          1,
+          1
+        ]
+      }
+    ]
+  }
+}

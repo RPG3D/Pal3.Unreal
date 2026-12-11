@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Pal5.Core</AssemblyName>
+    <RootNamespace>Pal5.Core</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Shared LZO1X decompressor used by PAL5 .alp weight rasters. -->
+    <Compile Include="../Pal3.Core/DataReader/Cpk/Lzo/MiniLzo.cs" Link="Archive/MiniLzo.cs" />
+    <!-- RenderWare stream / DFF / DDS / ANM readers already proven by the PAL4 port. -->
+    <Compile Include="../Pal4.Core/Formats/Rwbs.cs" Link="Formats/Rwbs.cs" />
+    <Compile Include="../Pal4.Core/Formats/EvfFile.cs" Link="Formats/EvfFile.cs" />
+    <Compile Include="../Pal4.Core/Formats/DffFile.cs" Link="Formats/DffFile.cs" />
+    <Compile Include="../Pal4.Core/Formats/DffTransforms.cs" Link="Formats/DffTransforms.cs" />
+    <Compile Include="../Pal4.Core/Formats/DdsReader.cs" Link="Formats/DdsReader.cs" />
+    <Compile Include="../Pal4.Core/Formats/AnmFile.cs" Link="Formats/AnmFile.cs" />
+    <Reference Include="MoonSharp.Interpreter">
+      <HintPath>../../Binaries/Managed/net10.0/MoonSharp.Interpreter.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

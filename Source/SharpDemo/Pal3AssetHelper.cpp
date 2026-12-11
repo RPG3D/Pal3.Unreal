@@ -6,6 +6,10 @@
 #include "TextureResource.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
+#include "Engine/ExponentialHeightFog.h"
+#include "Engine/DirectionalLight.h"
+#include "Components/ExponentialHeightFogComponent.h"
+#include "Components/DirectionalLightComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "ImageCore.h"
 #include "Misc/OutputDevice.h"
@@ -252,5 +256,34 @@ void UPal3AssetHelper::SetVectorParameter(UMaterialInterface* Material, FName Pa
 	if (UMaterialInstanceDynamic* Mid = Cast<UMaterialInstanceDynamic>(Material))
 	{
 		Mid->SetVectorParameterValue(ParameterName, Value);
+	}
+}
+
+
+void UPal3AssetHelper::ConfigureVolumetricFog(AExponentialHeightFog* Fog, bool bEnabled,
+	float Distance, float ExtinctionScale, float ScatteringDistribution,
+	float AlbedoR, float AlbedoG, float AlbedoB)
+{
+	if (!Fog) return;
+	UExponentialHeightFogComponent* Component = Fog->GetComponent();
+	if (!Component) return;
+	Component->bEnableVolumetricFog = bEnabled;
+	if (!bEnabled) return;
+	Component->VolumetricFogDistance = Distance;
+	Component->VolumetricFogExtinctionScale = ExtinctionScale;
+	Component->VolumetricFogScatteringDistribution = ScatteringDistribution;
+	Component->VolumetricFogAlbedo = FColor(
+		(uint8)FMath::Clamp(AlbedoR * 255.0f, 0.0f, 255.0f),
+		(uint8)FMath::Clamp(AlbedoG * 255.0f, 0.0f, 255.0f),
+		(uint8)FMath::Clamp(AlbedoB * 255.0f, 0.0f, 255.0f), 255);
+}
+
+void UPal3AssetHelper::ConfigureVolumetricLight(ADirectionalLight* Light, float ScatteringIntensity)
+{
+	if (!Light) return;
+	if (UDirectionalLightComponent* Component = Cast<UDirectionalLightComponent>(Light->GetLightComponent()))
+	{
+		Component->VolumetricScatteringIntensity = ScatteringIntensity;
+		Component->bCastVolumetricShadow = true;
 	}
 }

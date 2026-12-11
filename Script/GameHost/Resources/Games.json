@@ -9,7 +9,7 @@
     },
     {
       "id": "pal3a",
-      "title": "仙剑奇侠传三外传 问情篇",
+      "title": "问情篇",
       "entryAssembly": "Pal3A.Frontend",
       "entryType": "ManagedSharpDemo.Pal3GameModule",
       "startupAssemblies": ["Pal3A.Core", "Pal3A.Engine", "Pal3A.Game", "Pal3A.UnityEngine"]
@@ -21,6 +21,14 @@
       "entryType": "ManagedSharpDemo.Pal4GameModule",
       "platformAllowList": ["Win64", "Mac", "Android", "IOS"],
       "startupAssemblies": ["Pal4.Core"]
+    },
+    {
+      "id": "pal5",
+      "title": "仙剑奇侠传五",
+      "entryAssembly": "Pal5.Frontend",
+      "entryType": "ManagedSharpDemo.Pal5GameModule",
+      "platformAllowList": ["Win64", "Mac", "Android", "IOS"],
+      "startupAssemblies": ["Pal5.Core"]
     }
   ]
 }

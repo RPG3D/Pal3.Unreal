@@ -1,0 +1,181 @@
+namespace Pal5.Core.Formats
+{
+    using System;
+    using System.Collections.Generic;
+    using System.Globalization;
+    using System.Net;
+    using System.Text.RegularExpressions;
+    using Pal5.Core.Archive;
+
+    /// <summary>
+    /// Small GBK config tables shipped under <c>Config/Data</c>: NPC id to
+    /// model/name, dialogue strings, audio path lists and terrain texture ids.
+    /// </summary>
+    public sealed class Pal5ConfigTables
+    {
+        private static readonly Regex RowRegex = new(@"<row\b(?<attrs>[^>]*)/?>", RegexOptions.Compiled);
+        private static readonly Regex IdRegex = new(@"\bid=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private static readonly Regex NpcIdRegex = new(@"编号=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private static readonly Regex NpcModelRegex = new(@"模型id=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private static readonly Regex NpcNameRegex = new(@"名称=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private static readonly Regex StrRegex = new(@"\bstr=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private static readonly Regex MapIdRegex = new(@"地图id=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private static readonly Regex MapNameRegex = new(@"名称=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private static readonly Regex MapLinkRegex = new(@"地图(?<index>[1-5])=""(?<value>[^""]*)""", RegexOptions.Compiled);
+
+        public Dictionary<int, int> NpcModels { get; } = new();
+        public Dictionary<int, string> NpcNames { get; } = new();
+        public Dictionary<int, string> Strings { get; } = new();
+        public Dictionary<int, string> MapNames { get; } = new();
+        public Dictionary<int, string> MusicPaths { get; } = new();
+        public Dictionary<int, string> SoundPaths { get; } = new();
+        public Dictionary<string, int> TerrainTextureIds { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public List<string> TerrainTextureNames { get; } = new();
+        public IReadOnlyDictionary<int, Pal5GrassTexture> GrassTextures { get; private set; } =
+            new Dictionary<int, Pal5GrassTexture>();
+
+        public static Pal5ConfigTables Load(Pal5Vfs vfs)
+        {
+            var tables = new Pal5ConfigTables();
+            tables.LoadNpcData(vfs);
+            tables.LoadStrings(vfs);
+            tables.LoadMapNames(vfs);
+            tables.LoadPathList(vfs, "/Config/Data/music.lst", tables.MusicPaths);
+            tables.LoadPathList(vfs, "/Config/Data/sound.lst", tables.SoundPaths);
+            tables.LoadTerrainTextures(vfs);
+            tables.GrassTextures = Pal5GrassTexture.Load(vfs);
+            return tables;
+        }
+
+        public int? NpcModel(int npcId) => NpcModels.TryGetValue(npcId, out int id) ? id : null;
+
+        public string? NpcName(int npcId) => NpcNames.TryGetValue(npcId, out string? name) ? name : null;
+
+        public string? String(int id) => Strings.TryGetValue(id, out string? text) ? text : null;
+
+        public string? MapName(int mapId) => MapNames.TryGetValue(mapId, out string? name) ? name : null;
+
+        public string? TerrainTexture(int textureId) =>
+            textureId >= 0 && textureId < TerrainTextureNames.Count ? TerrainTextureNames[textureId] : null;
+
+        private void LoadNpcData(Pal5Vfs vfs)
+        {
+            if (!vfs.Exists("/Config/Data/npcdata.xml")) return;
+            string text = Pal5Gbk.Decode(vfs.ReadAllBytes("/Config/Data/npcdata.xml"));
+            foreach (Match row in RowRegex.Matches(text))
+            {
+                string attrs = row.Groups["attrs"].Value;
+                if (!TryAttribute(NpcIdRegex, attrs, out int id)) continue;
+                if (TryAttribute(NpcModelRegex, attrs, out int model)) NpcModels[id] = model;
+                if (TryAttribute(NpcNameRegex, attrs, out string name)) NpcNames[id] = WebUtility.HtmlDecode(name);
+            }
+        }
+
+        private void LoadStrings(Pal5Vfs vfs)
+        {
+            if (!vfs.Exists("/Config/Data/str.xml")) return;
+            string text = Pal5Gbk.Decode(vfs.ReadAllBytes("/Config/Data/str.xml"));
+            foreach (Match row in RowRegex.Matches(text))
+            {
+                string attrs = row.Groups["attrs"].Value;
+                if (!TryAttribute(IdRegex, attrs, out int id)) continue;
+                if (TryAttribute(StrRegex, attrs, out string value)) Strings[id] = WebUtility.HtmlDecode(value);
+            }
+        }
+
+        private void LoadMapNames(Pal5Vfs vfs)
+        {
+            if (!vfs.Exists("/Config/Data/map.xml")) return;
+            string text = Pal5Gbk.Decode(vfs.ReadAllBytes("/Config/Data/map.xml"));
+            foreach (Match row in RowRegex.Matches(text))
+            {
+                string attrs = row.Groups["attrs"].Value;
+                if (!TryAttribute(MapIdRegex, attrs, out int areaId)) continue;
+                if (!TryAttribute(MapNameRegex, attrs, out string name)) continue;
+                name = WebUtility.HtmlDecode(name);
+                // map.xml rows describe an area and list its scene maps in
+                // 地图1..地图5; scene_map 24 (kuangfengzhai) belongs to area 1
+                // (狂风寨), so index the listed ids, not the area id.
+                foreach (Match link in MapLinkRegex.Matches(attrs))
+                {
+                    if (int.TryParse(link.Groups["value"].Value, out int mapId) && mapId > 0)
+                        MapNames[mapId] = name;
+                }
+
+                MapNames.TryAdd(areaId, name);
+            }
+        }
+
+        private void LoadPathList(Pal5Vfs vfs, string vfsPath, Dictionary<int, string> target)
+        {
+            if (!vfs.Exists(vfsPath)) return;
+            string text = Pal5Gbk.Decode(vfs.ReadAllBytes(vfsPath));
+            foreach (string rawLine in text.Split('\n'))
+            {
+                string line = rawLine.Trim().TrimEnd('\r');
+                if (line.Length == 0) continue;
+                int comma = line.IndexOf(',');
+                if (comma <= 0) continue;
+                if (!int.TryParse(line[..comma].Trim(), out int id)) continue;
+                target[id] = line[(comma + 1)..].Trim().Replace('\\', '/');
+            }
+        }
+
+        private void LoadTerrainTextures(Pal5Vfs vfs)
+        {
+            const string path = "/Config/Data/T_textureConfig.ini";
+            if (!vfs.Exists(path)) return;
+            string text = Pal5Gbk.Decode(vfs.ReadAllBytes(path));
+            string section = string.Empty;
+            int? textureId = null;
+            foreach (string rawLine in text.Split('\n'))
+            {
+                string line = rawLine.Trim().TrimEnd('\r');
+                if (line.Length == 0) continue;
+                if (line.StartsWith('[') && line.EndsWith(']'))
+                {
+                    if (section.Length > 0 && textureId is int previous)
+                    {
+                        AddTerrainTexture(section, previous);
+                    }
+
+                    section = line[1..^1].Trim();
+                    textureId = null;
+                    continue;
+                }
+
+                int equals = line.IndexOf('=');
+                if (equals <= 0) continue;
+                if (line[..equals].Trim() == "TextureID" &&
+                    int.TryParse(line[(equals + 1)..].Trim(), out int parsed))
+                {
+                    textureId = parsed;
+                }
+            }
+
+            if (section.Length > 0 && textureId is int last) AddTerrainTexture(section, last);
+        }
+
+        private void AddTerrainTexture(string name, int textureId)
+        {
+            TerrainTextureIds[name] = textureId;
+            while (TerrainTextureNames.Count <= textureId) TerrainTextureNames.Add(string.Empty);
+            TerrainTextureNames[textureId] = name;
+        }
+
+        private static bool TryAttribute(Regex regex, string attributes, out int value)
+        {
+            value = 0;
+            Match match = regex.Match(attributes);
+            return match.Success && int.TryParse(match.Groups["value"].Value, NumberStyles.Integer,
+                CultureInfo.InvariantCulture, out value);
+        }
+
+        private static bool TryAttribute(Regex regex, string attributes, out string value)
+        {
+            Match match = regex.Match(attributes);
+            value = match.Success ? match.Groups["value"].Value : string.Empty;
+            return match.Success;
+        }
+    }
+}
