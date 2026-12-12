@@ -200,7 +200,7 @@ namespace Pal5.Cli
             bool realTime = args.Contains("--real-time");
             Pal5GameData data = Pal5GameData.Load(path);
             var context = new Pal5ScriptContext(data) { AutoAdvanceDialogs = !realTime };
-            var director = new Pal5LuaDirector(context, fastForward: !realTime);
+            using var director = new Pal5LuaDirector(context, fastForward: !realTime);
             var timer = Stopwatch.StartNew();
             if (!realTime)
             {
@@ -221,7 +221,7 @@ namespace Pal5.Cli
             Console.WriteLine($"flag 5001={context.FlagGet(5001)} music={context.MusicId} wide={context.WideScreen} fade={context.FadeAlpha:0.00} quest={context.QuestId}");
             Console.WriteLine($"camera eye={context.CameraEye} look={context.CameraLook}");
             Console.WriteLine($"npcs: {string.Join(", ", context.Npcs.Values.Take(12).Select(n => $"{n.Handle}:{n.ModelId}@{n.Position.X:0},{n.Position.Z:0}"))}");
-            return director.Finished ? 0 : 2;
+            return director.Finished && director.Error == null ? 0 : 2;
         }
 
         private static int Model(string path, string[] args)

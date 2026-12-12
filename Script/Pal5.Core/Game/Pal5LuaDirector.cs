@@ -3,31 +3,37 @@ namespace Pal5.Core.Game
     using System;
     using System.Collections.Generic;
     using System.IO;
-    using System.Text;
-    using MoonSharp.Interpreter;
+    using System.Threading.Tasks;
+    using Lua;
+    using Lua.Runtime;
+    using Lua.Standard;
     using Pal5.Core.Formats;
 
     /// <summary>
-    /// PAL5's Lua 5.0 script driver on MoonSharp (Lua 5.2). The shipped
-    /// scripts use no Lua 5.0-only features (no <c>arg</c>, <c>setfenv</c>,
-    /// <c>table.getn</c>, <c>string.gfind</c> or <c>math.mod</c>), so the
-    /// modern runtime is source-compatible. Yielding is kept inside Lua
-    /// functions (the harness), avoiding yields across a C# callback.
+    /// Game-time driven PAL5 scripts. All host calls complete synchronously;
+    /// only the Lua harness suspends execution, once per wait or dialog poll.
     /// </summary>
-    public sealed class Pal5LuaDirector
+    public sealed class Pal5LuaDirector : IDisposable
     {
         private const uint NewGameScriptId = 1;
 
         private readonly HashSet<uint> _executedScripts = new();
 
         private const string Harness = """
+            local function loadScript(id)
+              local chunk, name = __pal5_load(id)
+              if not chunk then return end
+              chunk()
+              return _G[name]
+            end
+
             function global.Include(id)
-              __pal5_load(id)
+              loadScript(id)
             end
 
             function global.CallScript(id)
-              local f = __pal5_load(id)
-              if f then return f() end
+              local f = loadScript(id)
+              if type(f) == "function" then return f() end
             end
 
             function global.Wait(sec)
@@ -84,36 +90,77 @@ namespace Pal5.Core.Game
             end
             """;
 
-        private readonly Script _script;
-        private readonly Dictionary<string, Table> _namespaces = new();
-        private readonly DynValue _entry;
-        private DynValue? _coroutine;
+        private readonly LuaState _script = LuaState.Create();
+        private readonly LuaStack _results = new();
+        private LuaState? _coroutine;
+        private bool _disposed;
 
         public Pal5LuaDirector(Pal5ScriptContext context, bool fastForward = false)
         {
             Context = context;
             FastForward = fastForward;
-            // Preset_Complete initializes MoonSharp's IO module, which calls
-            // Console.OpenStandardInput and throws PlatformNotSupportedException
-            // on Android. PAL5 scripts use no io/os/debug APIs; the soft sandbox
-            // keeps basic/table/string/math/coroutine and avoids the crash.
-            _script = new Script(CoreModules.Preset_SoftSandbox);
-            RegisterApi();
-            InstallHarness();
-            LoadEntry(NewGameScriptId);
-            _entry = _script.Globals.Get("__pal5_main");
-            if (_entry.Type != DataType.Function) throw new InvalidDataException("PAL5 harness did not define __pal5_main");
-            _coroutine = _script.CreateCoroutine(_entry);
-            Context.MovieRequested += id =>
+            try
             {
-                if (FastForward) Context.EndMovie();
-            };
+                // Retail scripts come from user-selected data. All file access
+                // goes through the indexed VFS. Never open io/os/package/debug.
+                _script.OpenBasicLibrary();
+                foreach (string key in new[] { "dofile", "loadfile", "load", "collectgarbage" })
+                    _script.Environment[key] = LuaValue.Nil;
+                _script.OpenTableLibrary();
+                _script.OpenStringLibrary();
+                _script.OpenMathLibrary();
+                _script.OpenCoroutineLibrary();
+                RegisterApi();
+                Complete(_script.DoStringAsync(Harness, "pal5_harness"));
+                LoadEntry(NewGameScriptId);
+                _coroutine = _script.CreateCoroutine(_script.Environment["__pal5_main"].Read<LuaFunction>());
+                Context.MovieRequested += OnMovieRequested;
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
 
+        private void OnMovieRequested(int id)
+        {
+            if (FastForward) Context.EndMovie();
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            Context.MovieRequested -= OnMovieRequested;
+            ReleaseCoroutine();
+            _script.Dispose();
+        }
+
+        private void ReleaseCoroutine()
+        {
+            // Lua-CSharp rejects Dispose on a suspended stack. Drop that
+            // managed thread for GC without resuming it into more gameplay.
+            var thread = _coroutine;
+            _coroutine = null;
+            _results.Clear();
+            if (thread != null && thread.GetCallStackFrames().IsEmpty)
+                thread.Dispose();
+        }
+
+        // Do not block UE's game thread or resume gameplay on a pool thread.
+        private static T Complete<T>(ValueTask<T> operation)
+        {
+            if (!operation.IsCompleted)
+                throw new InvalidOperationException("PAL5 requires synchronous Lua host calls");
+            return operation.GetAwaiter().GetResult();
+        }
+
+        public Exception? Error { get; private set; }
         public Pal5ScriptContext Context { get; }
         public bool FastForward { get; set; }
         public IReadOnlySet<uint> ExecutedScripts => _executedScripts;
-        public bool Finished => Context.Finished || _coroutine == null || _coroutine.Coroutine.State == CoroutineState.Dead;
+        public bool Finished => Context.Finished || _coroutine == null;
         public int ResumeCount { get; private set; }
         public int YieldCount { get; private set; }
 
@@ -136,24 +183,29 @@ namespace Pal5.Core.Game
 
             try
             {
-                DynValue result = _coroutine.Coroutine.Resume();
+                _results.Clear();
+                int count = Complete(_coroutine.ResumeAsync(_results));
                 ResumeCount++;
-                if (_coroutine.Coroutine.State == CoroutineState.Dead)
+                if (count < 1 || !_results[0].Read<bool>())
+                    throw new InvalidDataException(count > 1 ? _results[1].ToString() : "Lua resume failed");
+                if (!_coroutine.CanResume)
                 {
                     Context.MarkFinished();
-                    _coroutine = null;
+                    ReleaseCoroutine();
                     return;
                 }
 
                 YieldCount++;
-                double seconds = result.Type == DataType.Number ? result.Number : 0.05;
+                double seconds = count > 1 && _results[1].Type == LuaValueType.Number
+                    ? _results[1].Read<double>() : 0.05;
                 Context.SetSleep((float)Math.Clamp(seconds, 0.0, 3600.0));
             }
             catch (Exception e)
             {
-                Console.Error.WriteLine($"[PAL5] script VM stopped: {e.Message}");
+                Error = e;
+                Console.Error.WriteLine($"[PAL5] script VM stopped: {e}");
+                ReleaseCoroutine();
                 Context.MarkFinished();
-                _coroutine = null;
             }
         }
 
@@ -163,118 +215,109 @@ namespace Pal5.Core.Game
             FastForward = true;
             int guard = 0;
             while (!Finished && guard++ < maxResumes) Update(1f / 30f);
-            if (guard >= maxResumes) throw new InvalidOperationException("PAL5 script did not terminate");
+            if (Error != null) throw new InvalidOperationException("PAL5 script failed", Error);
+            if (guard >= maxResumes && !Finished) throw new InvalidOperationException("PAL5 script did not terminate");
         }
 
-        private void LoadEntry(uint scriptId)
+        private LuaFunction LoadChunk(uint scriptId, out string name)
         {
             Pal5ScriptEntry entry = Context.Data.Scripts.Find(scriptId)
                 ?? throw new FileNotFoundException($"PAL5 script id {scriptId} is not in scriptlist.ini");
-            _executedScripts.Add(scriptId);
             byte[] source = Context.Data.Scripts.ReadSource(Context.Data.Vfs, scriptId);
-            if (source.Length >= 4 && source[0] == 'S' && source[1] == 'D' && source[2] == 'F' && source[3] == 'A')
-            {
-                throw new InvalidDataException($"PAL5 script {entry.RelativePath} is SDFA-encrypted; that file is not needed for the opening");
-            }
+            if (source.AsSpan().StartsWith("SDFA"u8))
+                throw new InvalidDataException($"PAL5 script {entry.RelativePath} is SDFA-encrypted");
 
-            string text = Pal5Gbk.Decode(source);
-            DynValue chunk = _script.LoadString(text, null, entry.RelativePath);
-            _script.Call(chunk);
+            name = entry.Name;
+            LuaFunction chunk = _script.Load(Pal5Gbk.Decode(source), entry.RelativePath);
+            _executedScripts.Add(scriptId);
+            return chunk;
         }
 
-        private void InstallHarness()
+        private LuaValue LoadEntry(uint scriptId)
         {
-            _script.DoString(Harness, null, "pal5_harness");
+            LuaFunction chunk = LoadChunk(scriptId, out string name);
+            Complete(_script.CallAsync(chunk, []));
+            return _script.Environment[name];
+        }
+
+        // PAL5 frequently omits optional numeric arguments. Preserve zero for
+        // absent/nil/non-number values, including strings that look numeric.
+        private readonly ref struct Arguments(ReadOnlySpan<LuaValue> values)
+        {
+            private readonly ReadOnlySpan<LuaValue> _values = values;
+            public int Count => _values.Length;
+            public LuaValue Get(int index) => index < _values.Length ? _values[index] : LuaValue.Nil;
+            public double Number(int index) => Get(index).Type == LuaValueType.Number ? Get(index).Read<double>() : 0;
+            public string Text(int index) => Get(index).Type == LuaValueType.String ? Get(index).Read<string>() : string.Empty;
         }
 
         private void RegisterApi()
         {
-            Table Ns(string name)
+            LuaTable Ns(string name)
             {
-                if (_namespaces.TryGetValue(name, out Table? existing)) return existing;
-                var table = new Table(_script);
-                var meta = new Table(_script);
-                meta["__index"] = DynValue.NewCallback((_, args) =>
+                if (_script.Environment[name].TryRead<LuaTable>(out var existing)) return existing;
+                var table = new LuaTable { Metatable = new LuaTable() };
+                table.Metatable["__index"] = new LuaFunction((ctx, _) =>
                 {
-                    string member = args[1].String ?? string.Empty;
-                    return DynValue.NewCallback((_, callArgs) =>
+                    string member = ctx.GetArgument(1).ToString();
+                    return new(ctx.Return(new LuaFunction((call, _) =>
                     {
-                        Console.WriteLine($"[PAL5] unimplemented {name}.{member}({callArgs.Count} args)");
-                        return DynValue.NewNumber(0);
-                    });
+                        if (name != "battle")
+                            Console.WriteLine($"[PAL5] unimplemented {name}.{member}({call.ArgumentCount} args)");
+                        return new(call.Return(0));
+                    })));
                 });
-                table.MetaTable = meta;
-                _namespaces[name] = table;
-                _script.Globals[name] = table;
+                _script.Environment[name] = table;
                 return table;
             }
 
-            void Register(string ns, string name, Action<CallbackArguments> handler)
+            void Register(string ns, string name, Action<Arguments> handler)
             {
-                Ns(ns)[name] = DynValue.NewCallback((_, args) =>
+                Ns(ns)[name] = new LuaFunction(name, (ctx, _) =>
                 {
-                    handler(args);
-                    return DynValue.Nil;
+                    handler(new(ctx.Arguments));
+                    return new(ctx.Return(LuaValue.Nil));
                 });
             }
 
-            void RegisterNumber(string ns, string name, Func<CallbackArguments, double> handler)
-            {
-                Ns(ns)[name] = DynValue.NewCallback((_, args) => DynValue.NewNumber(handler(args)));
-            }
+            static LuaFunction Number(Func<Arguments, double> handler) =>
+                new((ctx, _) => new(ctx.Return(handler(new(ctx.Arguments)))));
 
-            void RegisterTuple(string ns, string name, Func<CallbackArguments, DynValue[]> handler)
-            {
-                Ns(ns)[name] = DynValue.NewCallback((_, args) => DynValue.NewTuple(handler(args)));
-            }
+            void RegisterNumber(string ns, string name, Func<Arguments, double> handler) =>
+                Ns(ns)[name] = Number(handler);
 
-            Table global = Ns("global");
-            Table flag = Ns("flag");
-            Table player = Ns("player");
-            Table npc = Ns("npc");
-            Table camera = Ns("camera");
-            Table effect = Ns("effect");
-            Table ui = Ns("ui");
-            Table map = Ns("map");
-            // Battles are out of scope for the story-only port: every battle.*
-            // call must return immediately without spamming the unimplemented
-            // log for each of the ~2500 call sites.
-            Table battle = Ns("battle");
-            var battleMeta = new Table(_script);
-            battleMeta["__index"] = DynValue.NewCallback((_, _) =>
-                DynValue.NewCallback((_, _) => DynValue.NewNumber(0)));
-            battle.MetaTable = battleMeta;
-
-            global["Print"] = DynValue.NewCallback((_, a) => { Context.Print(a[0].ToPrintString()); return DynValue.Nil; });
-            Register("global", "BeginScene", a => Context.BeginScene(a[0].Number));
-            Register("global", "EndScene", a => Context.EndScene(a[0].Number));
-            Register("global", "SetWideScreen", a => Context.SetWideScreen(a[0].Number));
-            Register("global", "SetMotionSpeed", a => Context.SetMotionSpeed(a[0].Number));
-            Register("global", "PlayMusic", a => Context.PlayMusic(a[0].Number, a[1].Number));
+            // Battle is skipped by story-only playback.
+            Ns("battle");
+            Register("global", "Print", a => Context.Print(a.Get(0).ToString()));
+            Register("global", "BeginScene", a => Context.BeginScene(a.Number(0)));
+            Register("global", "EndScene", a => Context.EndScene(a.Number(0)));
+            Register("global", "SetWideScreen", a => Context.SetWideScreen(a.Number(0)));
+            Register("global", "SetMotionSpeed", a => Context.SetMotionSpeed(a.Number(0)));
+            Register("global", "PlayMusic", a => Context.PlayMusic(a.Number(0), a.Number(1)));
             RegisterNumber("global", "GetMusicID", _ => Context.GetMusicId());
-            Register("global", "MusicFadeIn", a => Context.MusicFadeIn(a[0].Number));
-            Register("global", "MusicFadeOut", a => Context.MusicFadeOut(a[0].Number));
-            Register("global", "PlaySound", a => Context.PlaySound(a[0].Number, a[1].Number));
+            Register("global", "MusicFadeIn", a => Context.MusicFadeIn(a.Number(0)));
+            Register("global", "MusicFadeOut", a => Context.MusicFadeOut(a.Number(0)));
+            Register("global", "PlaySound", a => Context.PlaySound(a.Number(0), a.Number(1)));
             Register("global", "StopLastSound", _ => Context.StopLastSound());
-            Register("global", "PlayCg", a => Context.PlayCg(a[0].Number));
+            Register("global", "PlayCg", a => Context.PlayCg(a.Number(0)));
             // Scene entity/effect emitters; the ids are neither role models nor
             // sound.lst entries, so keep them inert until the SE table is RE'd.
             Register("global", "CreateSE", _ => { });
             Register("global", "CreateSERot", _ => { });
             Register("global", "ClearSE", _ => { });
-            Register("global", "PlaySoundLoop", a => Context.PlaySoundLoop(a[0].Number, a[1].Number));
+            Register("global", "PlaySoundLoop", a => Context.PlaySoundLoop(a.Number(0), a.Number(1)));
             Register("global", "SetSoundVolume", _ => { });
             // End-of-story "restart" is a launcher concern; keep the coroutine
             // terminating normally instead of reloading NewGame inside the VM.
             Register("global", "Restart", _ => { });
 
-            Register("flag", "SetValue", a => Context.FlagSet(a[0].Number, a[1].Number));
-            RegisterNumber("flag", "GetValue", a => Context.FlagGet(a[0].Number));
+            Register("flag", "SetValue", a => Context.FlagSet(a.Number(0), a.Number(1)));
+            RegisterNumber("flag", "GetValue", a => Context.FlagGet(a.Number(0)));
 
-            Register("player", "Create", a => Context.PlayerCreate(a[0].Number, a[1].Number, a[2].Number));
-            Register("player", "SetPos", a => Context.PlayerSetPos(a[0].Number, a[1].Number));
-            Register("player", "MoveTo", a => Context.PlayerMoveTo(a[0].Number, a[1].Number));
-            Register("player", "MoveBackTo", a => Context.PlayerMoveTo(a[0].Number, a[1].Number));
+            Register("player", "Create", a => Context.PlayerCreate(a.Number(0), a.Number(1), a.Number(2)));
+            Register("player", "SetPos", a => Context.PlayerSetPos(a.Number(0), a.Number(1)));
+            Register("player", "MoveTo", a => Context.PlayerMoveTo(a.Number(0), a.Number(1)));
+            Register("player", "MoveBackTo", a => Context.PlayerMoveTo(a.Number(0), a.Number(1)));
             Register("player", "SetMoveMode", _ => { });
             Register("player", "SetAnim", _ => { });
             Register("player", "SetXiuWei", _ => { });
@@ -283,22 +326,22 @@ namespace Pal5.Core.Game
             Register("player", "SetMainPlayer", _ => { });
             Register("player", "AddMoney", _ => { });
             Register("player", "ChangeLevel", _ => { });
-            RegisterTuple("player", "GetPos", a =>
+            Ns("player")["GetPos"] = new LuaFunction((ctx, _) =>
             {
-                (double x, double y, double z) = Context.PlayerGetPos(a[0].Number);
-                return [DynValue.NewNumber(x), DynValue.NewNumber(y), DynValue.NewNumber(z)];
+                (double x, double y, double z) = Context.PlayerGetPos(new Arguments(ctx.Arguments).Number(0));
+                return new(ctx.Return(x, y, z));
             });
-            Register("player", "SetVisible", a => Context.PlayerSetVisible(a[0].Number, a[1].Number));
-            Register("player", "Remove", a => Context.PlayerRemove(a[0].Number));
-            Register("player", "SetAt", a => Context.PlayerSetAt(a[0].Number, a[1].Number, a[2].Number));
-            Register("player", "SetAtPos", a => Context.PlayerSetAt(a[0].Number, a[1].Number, a[2].Number));
+            Register("player", "SetVisible", a => Context.PlayerSetVisible(a.Number(0), a.Number(1)));
+            Register("player", "Remove", a => Context.PlayerRemove(a.Number(0)));
+            Register("player", "SetAt", a => Context.PlayerSetAt(a.Number(0), a.Number(1), a.Number(2)));
+            Register("player", "SetAtPos", a => Context.PlayerSetAt(a.Number(0), a.Number(1), a.Number(2)));
             Register("player", "Stop", _ => Context.PlayerStop());
-            Register("player", "Control", a => Context.PlayerControl(a[0].Number));
-            RegisterNumber("player", "IsPlayerInTeam", a => Context.PlayerIsInTeam(a[0].Number));
-            RegisterNumber("player", "GetItemCount", a => Context.PlayerGetItemCount(a[0].Number));
+            Register("player", "Control", a => Context.PlayerControl(a.Number(0)));
+            RegisterNumber("player", "IsPlayerInTeam", a => Context.PlayerIsInTeam(a.Number(0)));
+            RegisterNumber("player", "GetItemCount", a => Context.PlayerGetItemCount(a.Number(0)));
             RegisterNumber("player", "GetMainPlayer", _ => Context.PlayerGetMainPlayer());
             RegisterNumber("player", "GetWeaponModelID", _ => Context.PlayerGetWeaponModelId());
-            Register("player", "Add", a => Context.PlayerAdd(a[0].Number, a[1].Number, a[2].Number));
+            Register("player", "Add", a => Context.PlayerAdd(a.Number(0), a.Number(1), a.Number(2)));
             Register("player", "AddItem", _ => { });
             Register("player", "AddMagic", _ => { });
             Register("player", "AddEquip", _ => { });
@@ -306,72 +349,72 @@ namespace Pal5.Core.Game
             Register("player", "ChangeMP", _ => { });
             Register("player", "ChangeHP", _ => { });
 
-            Register("npc", "Create", a => Context.NpcCreate(a[0].Number, a[1].Number, a[2].Number, a[3].Number));
-            Register("npc", "SetPos", a => Context.NpcSetPos(a[0].Number, a[1].Number, a[2].Number));
-            Register("npc", "SetPos3D", a => Context.NpcSetPos3D(a[0].Number, a[1].Number, a[2].Number, a[3].Number));
-            Register("npc", "MoveTo", a => Context.NpcMoveTo(a[0].Number, a[1].Number, a[2].Number, false));
-            Register("npc", "MoveBackTo", a => Context.NpcMoveTo(a[0].Number, a[1].Number, a[2].Number, false));
-            Register("npc", "RunTo", a => Context.NpcMoveTo(a[0].Number, a[1].Number, a[2].Number, true));
-            Register("npc", "FloatTo", a => Context.NpcFloatTo(a[0].Number, a[1].Number, a[2].Number, a[3].Number));
-            Register("npc", "CreateFloat", a => Context.NpcCreateFloat(a[0].Number, a[1].Number, a[2].Number, a[3].Number, a[4].Number));
-            Register("npc", "DashTo", a => Context.NpcDashTo(a[0].Number, a[1].Number, a[2].Number));
-            Register("npc", "Stop", a => Context.NpcStop(a[0].Number));
-            Register("npc", "AddRefItem", a => Context.NpcAddRefItem(a[0].Number, a[1].Number, a[2].Number));
-            Register("npc", "RemoveRefItem", a => Context.NpcRemoveRefItem(a[0].Number, a[1].Number));
-            Register("npc", "SetVisible", a => Context.NpcSetVisible(a[0].Number, a[1].Number));
+            Register("npc", "Create", a => Context.NpcCreate(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
+            Register("npc", "SetPos", a => Context.NpcSetPos(a.Number(0), a.Number(1), a.Number(2)));
+            Register("npc", "SetPos3D", a => Context.NpcSetPos3D(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
+            Register("npc", "MoveTo", a => Context.NpcMoveTo(a.Number(0), a.Number(1), a.Number(2), false));
+            Register("npc", "MoveBackTo", a => Context.NpcMoveTo(a.Number(0), a.Number(1), a.Number(2), false));
+            Register("npc", "RunTo", a => Context.NpcMoveTo(a.Number(0), a.Number(1), a.Number(2), true));
+            Register("npc", "FloatTo", a => Context.NpcFloatTo(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
+            Register("npc", "CreateFloat", a => Context.NpcCreateFloat(a.Number(0), a.Number(1), a.Number(2), a.Number(3), a.Number(4)));
+            Register("npc", "DashTo", a => Context.NpcDashTo(a.Number(0), a.Number(1), a.Number(2)));
+            Register("npc", "Stop", a => Context.NpcStop(a.Number(0)));
+            Register("npc", "AddRefItem", a => Context.NpcAddRefItem(a.Number(0), a.Number(1), a.Number(2)));
+            Register("npc", "RemoveRefItem", a => Context.NpcRemoveRefItem(a.Number(0), a.Number(1)));
+            Register("npc", "SetVisible", a => Context.NpcSetVisible(a.Number(0), a.Number(1)));
             Register("npc", "Disable", _ => { });
             Register("npc", "Enable", _ => { });
-            Register("npc", "Destroy", a => Context.NpcDestroy(a[0].Number));
-            RegisterNumber("npc", "IsCreated", a => Context.NpcIsCreated(a[0].Number));
-            Register("npc", "SetSpeed", a => Context.NpcSetSpeed(a[0].Number, a[1].Number));
-            Register("npc", "SetAnim", a => Context.NpcSetAnim(a[0].Number, a[1].Number));
-            Register("npc", "AddAnimChain", a => Context.NpcAddAnimChain(a[0].Number, a[1].Number, a[2].Number));
-            Register("npc", "SetAt", a => Context.NpcSetAt(a[0].Number, a[1].Number, a[2].Number));
-            Register("npc", "SetAtPos", a => Context.NpcSetAtPos(a[0].Number, a[1].Number, a[2].Number));
-            Register("npc", "TurnTo", a => Context.NpcTurnTo(a[0].Number, a[1].Number, a[2].Number));
-            Register("npc", "TurnToNpc", a => Context.NpcTurnToNpc(a[0].Number, a[1].Number));
-            Register("npc", "TurnToPlayer", a => Context.NpcTurnToPlayer(a[0].Number));
-            Register("npc", "SetAnimSpeed", a => Context.NpcSetAnimSpeed(a[0].Number, a[1].Number));
-            Register("npc", "SetRot", a => Context.NpcSetRot(a[0].Number, a[1].Number));
-            Register("npc", "SetAppear", a => Context.NpcSetAppear(a[0].Number, a[1].Number));
+            Register("npc", "Destroy", a => Context.NpcDestroy(a.Number(0)));
+            RegisterNumber("npc", "IsCreated", a => Context.NpcIsCreated(a.Number(0)));
+            Register("npc", "SetSpeed", a => Context.NpcSetSpeed(a.Number(0), a.Number(1)));
+            Register("npc", "SetAnim", a => Context.NpcSetAnim(a.Number(0), a.Number(1)));
+            Register("npc", "AddAnimChain", a => Context.NpcAddAnimChain(a.Number(0), a.Number(1), a.Number(2)));
+            Register("npc", "SetAt", a => Context.NpcSetAt(a.Number(0), a.Number(1), a.Number(2)));
+            Register("npc", "SetAtPos", a => Context.NpcSetAtPos(a.Number(0), a.Number(1), a.Number(2)));
+            Register("npc", "TurnTo", a => Context.NpcTurnTo(a.Number(0), a.Number(1), a.Number(2)));
+            Register("npc", "TurnToNpc", a => Context.NpcTurnToNpc(a.Number(0), a.Number(1)));
+            Register("npc", "TurnToPlayer", a => Context.NpcTurnToPlayer(a.Number(0)));
+            Register("npc", "SetAnimSpeed", a => Context.NpcSetAnimSpeed(a.Number(0), a.Number(1)));
+            Register("npc", "SetRot", a => Context.NpcSetRot(a.Number(0), a.Number(1)));
+            Register("npc", "SetAppear", a => Context.NpcSetAppear(a.Number(0), a.Number(1)));
             Register("npc", "SetCollisionType", _ => { });
             Register("npc", "StopSE", _ => { });
             Register("npc", "SetSEVisible", _ => { });
             Register("npc", "CreateScaledSE", _ => { });
-            Register("npc", "CreateSE", a => Context.NpcCreateSE(a[0].Number, a[1].Number));
-            RegisterTuple("npc", "GetAt", a =>
+            Register("npc", "CreateSE", a => Context.NpcCreateSE(a.Number(0), a.Number(1)));
+            Ns("npc")["GetAt"] = new LuaFunction((ctx, _) =>
             {
-                (double x, double z) = Context.NpcGetAt(a[0].Number);
-                return [DynValue.NewNumber(x), DynValue.NewNumber(z)];
+                (double x, double z) = Context.NpcGetAt(new Arguments(ctx.Arguments).Number(0));
+                return new(ctx.Return(x, z));
             });
-            RegisterNumber("npc", "GetCurrentID", a => Context.NpcGetCurrentId(a[0].Number));
-            Register("npc", "TurnToPos", a => Context.NpcTurnToPos(a[0].Number, a[1].Number, a[2].Number));
+            RegisterNumber("npc", "GetCurrentID", a => Context.NpcGetCurrentId(a.Number(0)));
+            Register("npc", "TurnToPos", a => Context.NpcTurnToPos(a.Number(0), a.Number(1), a.Number(2)));
             Register("npc", "AddPatrolPoint", _ => { });
             Register("npc", "SetPatrolType", _ => { });
-            Register("npc", "CreateSE", a => Context.NpcCreateSE(a[0].Number, a[1].Number));
+            Register("npc", "CreateSE", a => Context.NpcCreateSE(a.Number(0), a.Number(1)));
             Register("npc", "CreateObject", _ => { });
             Register("npc", "CreateChest", _ => { });
 
             Register("camera", "ChangeCameraStatic", a => Context.CameraChangeStatic(
-                a[0].Number, a[1].Number, a[2].Number, a[3].Number, a[4].Number, a[5].Number));
+                a.Number(0), a.Number(1), a.Number(2), a.Number(3), a.Number(4), a.Number(5)));
             Register("camera", "ChangeCameraStaticEye", a => Context.CameraChangeStaticEye(
-                a[0].Number, a[1].Number, a[2].Number));
-            Register("camera", "ResetLerp", a => Context.CameraResetLerp(a[0].Number));
-            Register("camera", "ChangeCameraPath", a => Context.CameraChangePath(a[0].String ?? string.Empty, a[1].String ?? string.Empty));
-            Register("camera", "ChangeCameraBindNpc", a => Context.CameraChangeBindNpc(a[0].Number, a[1].Number, a[2].Number, a[3].Number));
-            Register("camera", "SetBindNpcOffset", a => Context.CameraSetBindNpcOffset(a[0].Number, a[1].Number, a[2].Number));
-            Register("camera", "ChangeCameraFixDegree", a => Context.CameraChangeFixDegree(a[0].Number, a[1].Number, a[2].Number));
+                a.Number(0), a.Number(1), a.Number(2)));
+            Register("camera", "ResetLerp", a => Context.CameraResetLerp(a.Number(0)));
+            Register("camera", "ChangeCameraPath", a => Context.CameraChangePath(a.Text(0), a.Text(1)));
+            Register("camera", "ChangeCameraBindNpc", a => Context.CameraChangeBindNpc(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
+            Register("camera", "SetBindNpcOffset", a => Context.CameraSetBindNpcOffset(a.Number(0), a.Number(1), a.Number(2)));
+            Register("camera", "ChangeCameraFixDegree", a => Context.CameraChangeFixDegree(a.Number(0), a.Number(1), a.Number(2)));
             Register("camera", "ChangeCameraStaticToNpc", a => Context.CameraChangeStaticToNpc(
-                a[0].Number, a[1].Number, a[2].Number, a[3].Number));
+                a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
             Register("camera", "Save", _ => Context.CameraSave());
             Register("camera", "Resume", _ => Context.CameraResume());
-            Register("camera", "Shake", a => Context.CameraShake(a[0].Number, a[1].Number));
+            Register("camera", "Shake", a => Context.CameraShake(a.Number(0), a.Number(1)));
 
-            Register("effect", "FadeIn", a => Context.EffectFadeIn(a[0].Number, a[1].Number));
-            Register("effect", "FadeOut", a => Context.EffectFadeOut(a[0].Number, a[1].Number));
-            Register("effect", "FadeInWhite", a => Context.EffectFadeInWhite(a[0].Number, a[1].Number));
-            Register("effect", "FadeOutWhite", a => Context.EffectFadeOutWhite(a[0].Number, a[1].Number));
-            Register("effect", "SetFilterTexture", a => Context.EffectSetFilterTexture(a[0].Number, a[1].Number));
+            Register("effect", "FadeIn", a => Context.EffectFadeIn(a.Number(0), a.Number(1)));
+            Register("effect", "FadeOut", a => Context.EffectFadeOut(a.Number(0), a.Number(1)));
+            Register("effect", "FadeInWhite", a => Context.EffectFadeInWhite(a.Number(0), a.Number(1)));
+            Register("effect", "FadeOutWhite", a => Context.EffectFadeOutWhite(a.Number(0), a.Number(1)));
+            Register("effect", "SetFilterTexture", a => Context.EffectSetFilterTexture(a.Number(0), a.Number(1)));
             Register("effect", "MotionBlur", _ => { });
             Register("effect", "Clear", _ => { });
             Register("effect", "Heat", _ => { });
@@ -379,26 +422,24 @@ namespace Pal5.Core.Game
             Register("effect", "Sepia", _ => { });
 
             Register("ui", "Dialog", a => Context.UiDialog(
-                a[0].Number, a[1].Number, a[2].Number, a[3].Number, a[4].Number, a[5].Number));
+                a.Number(0), a.Number(1), a.Number(2), a.Number(3), a.Number(4), a.Number(5)));
             Register("ui", "Message", a =>
             {
-                if (a[0].Type == DataType.Number) Context.UiMessageById(a[0].Number);
-                else Context.UiMessage(a[0].String ?? string.Empty);
+                if (a.Get(0).Type == LuaValueType.Number) Context.UiMessageById(a.Number(0));
+                else Context.UiMessage(a.Text(0));
             });
-            Register("ui", "SetDialogFontSize", a => Context.UiSetDialogFontSize(a[0].Number));
+            Register("ui", "SetDialogFontSize", a => Context.UiSetDialogFontSize(a.Number(0)));
             Register("ui", "CloseStartMenu", _ => Context.UiCloseStartMenu());
-            Register("ui", "AddQuest", a => Context.UiAddQuest(a[0].Number));
+            Register("ui", "AddQuest", a => Context.UiAddQuest(a.Number(0)));
             Register("ui", "MirrorPic", _ => { });
             Register("ui", "Dialog_t", a => Context.UiDialogT(
-                a[0].Number, a[1].Number, a[2].Number, a[3].Number, a[4].Number, a[5].Number, a[6].Number));
-            Register("ui", "Popo", a => Context.UiPopo(a[0].Number, a[1].Number, a[2].Number, a[3].Number));
-            Register("ui", "Popo_Auto", a => Context.UiPopo(a[0].Number, a[1].Number, a[2].Number, a[3].Number));
+                a.Number(0), a.Number(1), a.Number(2), a.Number(3), a.Number(4), a.Number(5), a.Number(6)));
+            Register("ui", "Popo", a => Context.UiPopo(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
+            Register("ui", "Popo_Auto", a => Context.UiPopo(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
             Register("ui", "DialogChoose", a =>
             {
-                DynValue[] values = a.GetArray();
-                var numbers = new double[values.Length];
-                for (int i = 0; i < values.Length; i++)
-                    numbers[i] = values[i].Type == DataType.Number ? values[i].Number : 0;
+                var numbers = new double[a.Count];
+                for (int i = 0; i < numbers.Length; i++) numbers[i] = a.Number(i);
                 Context.UiDialogChoose(numbers);
             });
             Register("ui", "ShowHelpDlg", _ => { });
@@ -407,50 +448,52 @@ namespace Pal5.Core.Game
             Register("ui", "CloseSmallRender", _ => { });
             Register("ui", "ShowTimerDlg", _ => { });
             Register("ui", "CloseFan", _ => { });
-            Register("ui", "FinishQuest", a => Context.UiFinishQuest(a[0].Number));
+            Register("ui", "FinishQuest", a => Context.UiFinishQuest(a.Number(0)));
 
-            Register("map", "ChangeNoScript", a => Context.MapChangeNoScript(a[0].Number, a[1].Number));
-            Register("map", "Change", a => Context.MapChange(a[0].Number, a[1].Number));
+            Register("map", "ChangeNoScript", a => Context.MapChangeNoScript(a.Number(0), a.Number(1)));
+            Register("map", "Change", a => Context.MapChange(a.Number(0), a.Number(1)));
             RegisterNumber("map", "GetCurrentMapID", _ => Context.MapGetCurrentMapId());
-            Register("map", "AddEvent", a => Context.MapAddEvent(a[0].Number));
-            Register("map", "CreateNameSE", a => Context.MapCreateNameSe(a[0].Number));
+            Register("map", "AddEvent", a => Context.MapAddEvent(a.Number(0)));
+            Register("map", "CreateNameSE", a => Context.MapCreateNameSe(a.Number(0)));
             Register("map", "Weather", a => Context.MapWeather(
-                a[0].Number, a.Count > 1 ? a[1].Number : 0, a.Count > 2 ? a[2].Number : 0));
+                a.Number(0), a.Number(1), a.Number(2)));
             Register("map", "SetAmbColor", _ => { });
             Register("map", "SetDirColor", _ => { });
             Register("map", "EnablePreLight", _ => { });
             Register("map", "ChangeFog", _ => { });
             Register("map", "SetGrassColor", _ => { });
 
-            _script.Globals["__pal5_load"] = DynValue.NewCallback((_, a) =>
+            LuaTable env = _script.Environment;
+            env["__pal5_load"] = new LuaFunction((ctx, _) =>
             {
-                uint id = (uint)a[0].Number;
+                uint id = (uint)ctx.GetArgument<double>(0);
                 try
                 {
-                    return LoadScriptFunction(id);
+                    LuaFunction chunk = LoadChunk(id, out string name);
+                    return new(ctx.Return(chunk, name));
                 }
-                catch (Exception e)
+                catch (Exception error) when (error is IOException or InvalidDataException)
                 {
-                    Console.Error.WriteLine($"[PAL5] load script {id} failed: {e.Message}");
-                    return DynValue.Nil;
+                    // Optional Includes can be listed but absent on disk.
+                    Console.Error.WriteLine($"[PAL5] load script {id} failed: {error.Message}");
+                    return new(ctx.Return(LuaValue.Nil));
                 }
             });
-            _script.Globals["__pal5_done"] = DynValue.NewCallback((_, _) => { Context.MarkFinished(); return DynValue.Nil; });
-            _script.Globals["__pal5_dialog_open"] = DynValue.NewCallback((_, _) => DynValue.NewNumber(Context.IsDialogOpen ? 1 : 0));
-            _script.Globals["__pal5_choice_open"] = DynValue.NewCallback((_, _) => DynValue.NewNumber(Context.IsChoiceOpen ? 1 : 0));
-            _script.Globals["__pal5_movie_playing"] = DynValue.NewCallback((_, _) => DynValue.NewNumber(Context.MoviePlaying ? 1 : 0));
-            _script.Globals["__pal5_npc_at"] = DynValue.NewCallback((_, a) =>
-                DynValue.NewNumber(Context.NpcAt(a[0].Number, a[1].Number, a[2].Number == 0 ? null : a[2].Number, a[3].Number) ? 1 : 0));
-            _script.Globals["__pal5_npc_anim_done"] = DynValue.NewCallback((_, a) =>
-                DynValue.NewNumber(Context.NpcAnimationDone(a[0].Number) ? 1 : 0));
-            _script.Globals["__pal5_npc_turn_done"] = DynValue.NewCallback((_, a) =>
-                DynValue.NewNumber(Context.NpcTurnDone(a[0].Number) ? 1 : 0));
-            _script.Globals["__pal5_camera_lerp"] = DynValue.NewCallback((_, _) =>
-                DynValue.NewNumber(Context.CameraLerpRemaining));
-            _script.Globals["__pal5_npc_gone"] = DynValue.NewCallback((_, a) =>
-                DynValue.NewNumber(Context.NpcGone(a[0].Number) ? 1 : 0));
-            _script.Globals["__pal5_player_at"] = DynValue.NewCallback((_, a) =>
-                DynValue.NewNumber(Context.PlayerAt(a[0].Number, a[1].Number) ? 1 : 0));
+            env["__pal5_done"] = new LuaFunction((ctx, _) =>
+            {
+                Context.MarkFinished();
+                return new(ctx.Return());
+            });
+            env["__pal5_dialog_open"] = Number(_ => Context.IsDialogOpen ? 1 : 0);
+            env["__pal5_choice_open"] = Number(_ => Context.IsChoiceOpen ? 1 : 0);
+            env["__pal5_movie_playing"] = Number(_ => Context.MoviePlaying ? 1 : 0);
+            env["__pal5_npc_at"] = Number(a =>
+                Context.NpcAt(a.Number(0), a.Number(1), a.Number(2) == 0 ? null : a.Number(2), a.Number(3)) ? 1 : 0);
+            env["__pal5_npc_anim_done"] = Number(a => Context.NpcAnimationDone(a.Number(0)) ? 1 : 0);
+            env["__pal5_npc_turn_done"] = Number(a => Context.NpcTurnDone(a.Number(0)) ? 1 : 0);
+            env["__pal5_camera_lerp"] = Number(_ => Context.CameraLerpRemaining);
+            env["__pal5_npc_gone"] = Number(a => Context.NpcGone(a.Number(0)) ? 1 : 0);
+            env["__pal5_player_at"] = Number(a => Context.PlayerAt(a.Number(0), a.Number(1)) ? 1 : 0);
         }
 
         /// <summary>Starts a named story script as a new coroutine in the same context.</summary>
@@ -458,9 +501,11 @@ namespace Pal5.Core.Game
         {
             try
             {
-                DynValue function = LoadScriptFunction(scriptId);
-                if (function.Type != DataType.Function) return false;
-                _coroutine = _script.CreateCoroutine(function);
+                if (!LoadEntry(scriptId).TryRead<LuaFunction>(out var function)) return false;
+                var next = _script.CreateCoroutine(function);
+                ReleaseCoroutine();
+                _coroutine = next;
+                Error = null;
                 Context.ResetFinished();
                 return true;
             }
@@ -469,24 +514,6 @@ namespace Pal5.Core.Game
                 Console.Error.WriteLine($"[PAL5] start script {scriptId} failed: {e.Message}");
                 return false;
             }
-        }
-
-        private DynValue LoadScriptFunction(uint scriptId)
-        {
-            Pal5ScriptEntry entry = Context.Data.Scripts.Find(scriptId)
-                ?? throw new FileNotFoundException($"PAL5 script id {scriptId} is not in scriptlist.ini");
-            _executedScripts.Add(scriptId);
-            byte[] source = Context.Data.Scripts.ReadSource(Context.Data.Vfs, scriptId);
-            if (source.Length >= 4 && source[0] == 'S' && source[1] == 'D' && source[2] == 'F' && source[3] == 'A')
-            {
-                throw new InvalidDataException($"PAL5 script {entry.RelativePath} is SDFA-encrypted");
-            }
-
-            string text = Pal5Gbk.Decode(source);
-            DynValue chunk = _script.LoadString(text, null, entry.RelativePath);
-            _script.Call(chunk);
-            DynValue function = _script.Globals.Get(entry.Name);
-            return function.Type == DataType.Function ? function : DynValue.Nil;
         }
     }
 }

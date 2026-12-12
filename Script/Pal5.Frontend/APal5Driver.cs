@@ -1092,7 +1092,7 @@ public partial class APal5Driver : AActor
 
     private void AdvanceStory(float deltaTime)
     {
-        if (!_autoStory || _director == null || _context == null || _data == null) return;
+        if (!_autoStory || _director == null || _director.Error != null || _context == null || _data == null) return;
         if (!_director.Finished)
         {
             _nextStoryScript = null;
@@ -1458,6 +1458,7 @@ public partial class APal5Driver : AActor
         if (_director != null)
         {
             _director.Context.MarkFinished();
+            _director.Dispose();
             _director = null;
         }
 

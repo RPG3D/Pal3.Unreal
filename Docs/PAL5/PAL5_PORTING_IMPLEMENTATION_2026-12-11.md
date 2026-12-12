@@ -12,7 +12,7 @@
 - story-only 自动续接已实测通过 `m001_5 → m001_6 → m002_1 … m002_6 → m003_1 … m003_5`：flag 6→20，场景覆盖 map 5/7/11/14/20/24/25/101/102；`唐雨柔加入队伍`、`获得/失去凤鸣草`、`合成系统开启`、`封印系统开启` 等 `ui.Message` 正常显示。
 - `ui.DialogChoose` 的首参是结果标志位。交互时等待玩家选择，CLI 快进选择第一项。`Pal5StoryFlow` 为未设置的剧情门槛补值，保留已有选择。
 - 地形（`.mp/.alp` 四层贴图混合）、`.nod` 场景物件、天空盒、角色 DFF/蒙皮/ANM、对白面板都已显示；材质默认改为 **DefaultLit + 常量环境光 0.45**（`M_Pal5SurfaceLit/M_Pal5MaskedLit`），PAL5 的 `_N.dds` 法线仍未接。
-- Headless（无渲染）回归：306 次 Lua resume / 305 次 yield / 0.3 秒跑完第一幕；CLI 可重复验证。
+- Headless（无渲染）回归：396 次 Lua resume / 395 次 yield / 27 次对白跑完第一幕；CLI 可重复验证。
 - 没有修改 UnrealSharp 插件。新增的 UClass（`APal5Driver`）只需一次原生 Editor 构建刷新 UHT，再走既有 `ModulePublisher Editor all`。
 
 ## 2. 工程结构
@@ -28,13 +28,15 @@
 
 ## 3. Lua 虚拟机决策
 
-- 采用 **MoonSharp**（纯 C#、Lua 5.2 语义、BSD-3），DLL 放在 `Binaries/Managed/net10.0/MoonSharp.Interpreter.dll`，由 `Pal5.Core` 引用。
+- 2026-12-13 起使用 **Lua-CSharp 0.5.8**（纯 C#、Lua 5.2 语义）。`Pal5.Core` 通过 NuGet 引用 `LuaCSharp`，CLI 与 UE 共用 `Pal5LuaDirector`。
 - 没有原生 Lua、没有 C/C++ 桥接；host API 全部是 C# 回调，符合 UnrealSharp 的托管模型。
 - 脚本普查（2721 个 `.lua`）：
-  - 2716 个可被 MoonSharp 解析；4 个是原版本身语法残缺的脚本（`battle_aie09`、`qingmuzhongnian`、`Out_yingxiongshanzhuang_kefang2`、`yingxiongshanzhuang_bossnpc`），1 个 `skill/skill137.lua` 是 SDFA 加密文件。
+  - Lua-CSharp 与 MoonSharp 均可解析相同的 2716 个文件；4 个是原版本身语法残缺的脚本（`battle_aie09`、`qingmuzhongnian`、`Out_yingxiongshanzhuang_kefang2`、`yingxiongshanzhuang_bossnpc`），1 个 `skill/skill137.lua` 是 SDFA 加密文件。
   - `arg`、`setfenv/getfenv`、`table.getn/setn`、`string.gfind`、`math.mod`、`gcinfo`、`loadstring`、`...`、`goto` 均未使用。
 - 协程语义：`global.Wait`、`WaitFor*`、`ui.Dialog` 都放在 Lua harness 里用 `coroutine.yield`，不跨 C# 回调 yield；`Include/CallScript` 也是 Lua harness + `__pal5_load` 宿主函数。
-- 若以后战斗/大量脚本循环出现 VM 热点，可把 `Pal5LuaDirector` 后面的实现换成 xLua 5.1.5（生成绑定 + 原生库），游戏层接口不变；当前第一幕实测 VM 不是瓶颈。
+- 每次 Update 最多恢复一次 Lua 协程。宿主回调同步完成，等待时间随游戏时钟推进。禁止从后台线程恢复剧情。仅开放基础函数、表、字符串、数学和协程库，移除文件加载等入口。脚本按 ID 从 VFS 读取并用 GBK 解码。
+- 切换剧情或退出时，已挂起的 Lua 线程仍有调用栈，Lua-CSharp 0.5.8 不允许直接 Dispose。丢弃其引用交给托管 GC，避免恢复并执行旧剧情。退出时释放主状态并退订视频回调。
+- 第一幕回归命令为 `dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- story`。预期地图 14、flag 5001 为 2。迁移时额外用独立脚本按 Pal5StoryFlow 顺序对比两版，共 189 段、5351 次对白、41503 次恢复，逐段检查点与控制台输出一致。Steam 索引的 7097（m026_back.lua）缺文件，两个测试都显式跳过了该条目，游戏逻辑未增加跳过规则。
 
 ## 4. 已移植的数据格式
 
@@ -159,7 +161,7 @@ python Saved/Review/pal5_dialog_probe.py full 30
 
 ## 8.1 第三方依赖
 
-- **MoonSharp**（Lua 5.2，BSD-3-Clause）：`Binaries/Managed/net10.0/MoonSharp.Interpreter.dll`，由 `Pal5.Core` 直接引用；不引入原生 Lua。
+- **Lua-CSharp**（MIT）由 NuGet 还原。发布产物需包含 `Lua.dll` 和 `Lua.Annotations.dll`。
 - PAL5 的 RenderWare DFF/ANM/DDS 读取复用 `Pal4.Core/Formats` 的源码链接（编译进 `Pal5.Core`），因此两个程序集里存在同名 `Pal4.Core.Formats.*` 类型；当前运行/加载正常，但后续若做跨程序集反射或类型身份比较，建议抽成独立 `Rw.Core`。
 
 ## 9. 后续 TODO（2026-12-11 记录）
@@ -171,8 +173,7 @@ python Saved/Review/pal5_dialog_probe.py full 30
 3. **游戏系统**：战斗、存档/读档、菜单、道具/技能/装备/商店/任务都没有实现；PAL5 存档格式也尚未逆向。
 4. **场景/渲染保真**：`.ctr` 草地（当前只有地形贴图 + NOD 草簇）、`PathFile.pth` 相机路径（当前 stub）、PAL5 特效/粒子（`Particle.tb`/`Prt.bin` 等未接）、lit + `_N.dds` 法线材质（当前全 unlit）。
 5. **音频/CG 收尾**：BGM/SFX 可用，但音量/淡入淡出/3D 声源/语音未精调；Bink CG 播放类已实现但默认跳过，需在干净机器验证 136 MiB 转换与播放。
-6. **Lua VM 迁移**：Lua-CSharp 评估已完成（2716/2721 解析一致，第一幕 spike `flag5001=2`）；待抽 `IPal5LuaRuntime` + 与 MoonSharp 做 host 调用序列/最终状态差分后切换。
-7. **Android**：APK 打包、数据路径、MoonSharp/LuaCSharp 运行时与性能实测；PAL5 资源约比 PAL4 大，需关注内存/加载时间。
+6. **Android** 需装机验证 Lua-CSharp 在 Mono 下的剧情、退出与性能。
 
 ## 10. 验证边界
 
@@ -187,7 +188,7 @@ python Saved/Review/pal5_dialog_probe.py full 30
 - UFS staging：`Config/DefaultGame.ini` 除了 Pal3/Pal4 Layouts，必须加
   `+DirectoriesToAlwaysStageAsUFS=(Path="../Script/Pal5.Frontend/Layouts")`，否则 PAL5 对白/淡入淡出/滤镜 JSON 不进包；GameHost Resources 目录已包含 `Games.json`。
 - PAL5 数据：手机 `/sdcard/Download/PAL5` 全量约 7.4GB（Config/Map/Model/Texture/Sound/Movie/script）；`GamePaths.ini` 加 `[pal5] DataPath=/sdcard/Download/PAL5`。
-- **MoonSharp Android 黑屏**：`new Script(CoreModules.Preset_Complete)` 会初始化 IO 模块，`Console.OpenStandardInput()` 在 Android 抛 `PlatformNotSupportedException`。改为 `CoreModules.Preset_SoftSandbox` 后，headless 第一幕回归 `396 resumes / 27 dialogs / flag5001=2`。
+- **历史问题（旧 MoonSharp 的 Android 黑屏）**：`new Script(CoreModules.Preset_Complete)` 会初始化 IO 模块，`Console.OpenStandardInput()` 在 Android 抛 `PlatformNotSupportedException`。改为 `CoreModules.Preset_SoftSandbox` 后，headless 第一幕回归 `396 resumes / 27 dialogs / flag5001=2`。
 - 用 UAT `-SkipCook -Pak -Stage` 重打 OBB 时，`BuildAndroid.bat` 的 Mono BCL staging 步骤不会执行；必须手动复制
   `Plugins/UnrealSharp/Source/ThirdParty/DotNetRuntimeSDK/Mono/Android/arm64/runtime/*.dll|pdb` 到 `Content/Managed/Android`，否则启动报 `Mono runtime files are missing`。
 - MIUI 会拦截 `adb shell input tap`（`INJECT_EVENTS`），启动器“开始游戏”步骤只能人工点按；设备验证时避免在用户使用手机期间安装/启动。
