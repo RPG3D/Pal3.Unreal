@@ -6,6 +6,8 @@ namespace Pal5.Core.Formats
     using System.IO;
     using Pal5.Core.Archive;
 
+    public sealed record Pal5AnimationBinding(string Path, float Start, float End, float Speed, bool Loop);
+
     /// <summary>One <c>role_0N.bin</c> asset entry (model path + folder).</summary>
     public sealed record Pal5AssetItem(uint Id, string FilePath, string Folder)
     {
@@ -22,10 +24,10 @@ namespace Pal5.Core.Formats
     public sealed class Pal5RoleIndex
     {
         private readonly Dictionary<uint, Pal5AssetItem> _byId = new();
-        private readonly Dictionary<(string Folder, int AnimationId), string> _animations = new();
+        private readonly Dictionary<(uint ModelId, int AnimationId), Pal5AnimationBinding> _animations = new();
 
         public IReadOnlyDictionary<uint, Pal5AssetItem> Items => _byId;
-        public IReadOnlyDictionary<(string Folder, int AnimationId), string> Animations => _animations;
+        public IReadOnlyDictionary<(uint ModelId, int AnimationId), Pal5AnimationBinding> Animations => _animations;
 
         public static Pal5RoleIndex Load(Pal5Vfs vfs)
         {
@@ -36,7 +38,6 @@ namespace Pal5.Core.Formats
                 if (!vfs.Exists(path)) continue;
                 byte[] data = vfs.ReadAllBytes(path);
                 index.ParseFile(data);
-                index.ScanAnimations(data);
             }
 
             return index;
@@ -44,12 +45,37 @@ namespace Pal5.Core.Formats
 
         public Pal5AssetItem? Find(uint id) => _byId.TryGetValue(id, out Pal5AssetItem? item) ? item : null;
 
-        public string? AnimationPath(uint modelId, int animationId)
+        public Pal5AnimationBinding? Animation(uint modelId, int animationId) =>
+            _animations.GetValueOrDefault((modelId, animationId));
+
+        public string? AnimationPath(uint modelId, int animationId) => Animation(modelId, animationId)?.Path;
+
+        // The action id precedes its path. The next word after the path belongs
+        // to the next record (or the group's trailer). Folders are not unique.
+        private void ReadAnimations(uint modelId, ReadOnlySpan<byte> group)
         {
-            Pal5AssetItem? item = Find(modelId);
-            if (item == null) return null;
-            string folder = FolderOf(item.NormalizedPath);
-            return _animations.TryGetValue((folder.ToLowerInvariant(), animationId), out string? path) ? path : null;
+            if (group.Length < 4) return;
+            uint count = BinaryPrimitives.ReadUInt32LittleEndian(group);
+            group = group[4..];
+            for (uint i = 0; i < count; i++)
+            {
+                if (group.Length < 41) break;
+                int id = BinaryPrimitives.ReadInt32LittleEndian(group);
+                float start = BinaryPrimitives.ReadSingleLittleEndian(group[8..]);
+                float end = BinaryPrimitives.ReadSingleLittleEndian(group[12..]);
+                float speed = BinaryPrimitives.ReadSingleLittleEndian(group[28..]);
+                bool loop = BinaryPrimitives.ReadUInt32LittleEndian(group[32..]) == 0;
+                group = group[40..];
+                string path = ReadString(ref group).Replace('\\', '/');
+                if (path.Length == 0) break;
+                if (!float.IsFinite(start) || start < 0) start = 0;
+                if (!float.IsFinite(end) || end <= start) end = start;
+                if (!float.IsFinite(speed) || speed <= 0) speed = 1;
+                _animations.TryAdd((modelId, id), new(path, start, end, speed, loop));
+                if (count == 1 && Find(modelId) is { } item &&
+                    path.Equals(Path.ChangeExtension(item.NormalizedPath, ".anm"), StringComparison.OrdinalIgnoreCase))
+                    item.PropAnimationPath = path;
+            }
         }
 
         private void ParseFile(byte[] data)
@@ -73,14 +99,7 @@ namespace Pal5.Core.Formats
                 ReadOnlySpan<byte> record = data.AsSpan((int)start, (int)length);
                 if (i >= models)
                 {
-                    // Several props share a folder and animation number. Bind
-                    // single-clip groups by asset id rather than folder.
-                    if (record.Length <= 44 || BinaryPrimitives.ReadUInt32LittleEndian(record) != 1 ||
-                        Find(id) is not { } item) continue;
-                    record = record[44..];
-                    string path = ReadString(ref record).Replace('\\', '/');
-                    if (path.Equals(Path.ChangeExtension(item.NormalizedPath, ".anm"), StringComparison.OrdinalIgnoreCase))
-                        item.PropAnimationPath = path;
+                    ReadAnimations(id, record);
                     continue;
                 }
 
@@ -106,82 +125,11 @@ namespace Pal5.Core.Formats
             return value;
         }
 
-        /// <summary>
-        /// The role tables interleave scripted animation bindings:
-        /// a GBK path ending in <c>.anm</c> followed by the LE32 animation id.
-        /// </summary>
-        private void ScanAnimations(byte[] data)
-        {
-            byte[] marker = ".anm\0"u8.ToArray();
-            int position = 0;
-            while ((position = IndexOf(data, marker, position)) >= 0)
-            {
-                int pathEnd = position + 4; // just before the NUL
-                int pathStart = position;
-                while (pathStart > 0 && data[pathStart - 1] != 0) pathStart--;
-
-                int idOffset = position + marker.Length;
-                if (idOffset + 4 > data.Length)
-                {
-                    position += marker.Length;
-                    continue;
-                }
-
-                string path = Pal5Gbk.Decode(data, pathStart, pathEnd - pathStart);
-                int animationId = BitConverter.ToInt32(data, idOffset);
-                position = idOffset + 4;
-                if (animationId is < 0 or > 2000) continue;
-
-                int root = FindAnimationRoot(path);
-                if (root < 0) continue;
-                string normalized = path[root..].Replace('\\', '/');
-                int slash = normalized.LastIndexOf('/');
-                if (slash <= 0) continue;
-                string folder = normalized[..slash].ToLowerInvariant();
-                _animations.TryAdd((folder, animationId), normalized);
-            }
-        }
-
-        private static int FindAnimationRoot(string path)
-        {
-            int best = -1;
-            foreach (string root in new[]
-                     {
-                         "NpcP5\\", "MonsterP5\\", "Effect\\", "BuildingP5\\",
-                         "ArmsP5\\", "BattleP5\\", "UI\\", "Npc\\",
-                     })
-            {
-                int at = path.IndexOf(root, StringComparison.OrdinalIgnoreCase);
-                if (at >= 0 && (best < 0 || at < best)) best = at;
-            }
-
-            return best;
-        }
-
-        private static string FolderOf(string normalizedPath)
-        {
-            int slash = normalizedPath.LastIndexOf('/');
-            return slash <= 0 ? string.Empty : normalizedPath[..slash];
-        }
-
         private static uint ReadU32(byte[] data, ref int offset)
         {
             uint value = BitConverter.ToUInt32(data, offset);
             offset += 4;
             return value;
-        }
-
-        private static int IndexOf(byte[] haystack, byte[] needle, int start)
-        {
-            for (int i = start; i <= haystack.Length - needle.Length; i++)
-            {
-                if (haystack[i] != needle[0]) continue;
-                int j = 1;
-                while (j < needle.Length && haystack[i + j] == needle[j]) j++;
-                if (j == needle.Length) return i;
-            }
-
-            return -1;
         }
     }
 }

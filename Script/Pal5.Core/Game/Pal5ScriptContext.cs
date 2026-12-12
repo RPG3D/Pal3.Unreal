@@ -3,42 +3,40 @@ namespace Pal5.Core.Game
     using System;
     using System.Collections.Generic;
     using System.Numerics;
-    using Pal4.Core.Formats;
     using Pal5.Core.Formats;
 
-    public sealed class Pal5NpcState
+    public abstract class Pal5ActorState
+    {
+        public int ModelId { get; init; }
+        public Vector3 Position;
+        public Vector3 Scale = Vector3.One;
+        public bool Visible = true;
+        public Vector2 Facing = new(0f, -1f);
+        public int IdleAnimation = 200;
+        public int Animation = -1;
+        public float AnimationTime;
+        public float AnimationSpeed = 1f;
+        public bool AnimationDone = true;
+        internal Pal5AnimationBinding? Clip;
+        internal bool MovingAnimation;
+        internal Queue<(int From, int To)>? Chain;
+    }
+
+    public sealed class Pal5NpcState : Pal5ActorState
     {
         public int Handle { get; init; }
         public int NpcId { get; init; }
-        public int ModelId { get; init; }
-        public Vector3 Position;
         public Vector3? MoveTarget;
         public float Speed = 90f;
-        public bool Visible = true;
-        public Vector2 Facing = new(0f, -1f);
-        public int Animation = -1;
-        public int? NextAnimation;
-        public float AnimationTime;
-        public float AnimationDuration;
-        public float AnimationSpeed = 1f;
+        internal float MoveSpeed;
         public int Appear;
-        public bool AnimationLooping;
-        public bool AnimationDone = true;
-
+        internal Vector2? TurnTarget;
         public bool IsMoving => MoveTarget.HasValue;
     }
 
-    public sealed class Pal5PlayerState
+    public sealed class Pal5PlayerState : Pal5ActorState
     {
-        public int ModelId { get; init; }
-        public Vector3 Position;
         public Vector3 FormationOffset;
-        public bool Visible = true;
-        public Vector2 Facing = new(0f, -1f);
-        public int Animation = -1;
-        public float AnimationTime;
-        public float AnimationDuration;
-        public bool AnimationDone = true;
     }
 
     public sealed class Pal5DialogState
@@ -78,7 +76,6 @@ namespace Pal5.Core.Game
         private readonly Dictionary<int, int> _flags = new();
         private readonly Dictionary<int, Pal5NpcState> _npcs = new();
         private readonly Dictionary<int, Pal5PlayerState> _players = new();
-        private readonly Dictionary<(uint ModelId, int AnimationId), float> _animationDurations = new();
         private readonly Stack<(Vector3 Eye, Vector3 Look)> _savedCameras = new();
 
         private float _pendingLerpMs;
@@ -86,6 +83,7 @@ namespace Pal5.Core.Game
         private int? _bindNpc;
         private Vector3? _playerMoveTarget;
         private float _playerMoveSpeed = 160f;
+        private bool _playerRuns = true;
         private Vector3 _bindEyeOffset;
         private Vector3 _bindLookOffset;
         private float _fadeAlpha;
@@ -226,10 +224,12 @@ namespace Pal5.Core.Game
             return matches;
         }
 
-        public bool NpcAnimationDone(double handle) =>
-            !_npcs.TryGetValue((int)handle, out Pal5NpcState? npc) || npc.AnimationDone;
+        public bool NpcAnimationDone(double handle, double animation) =>
+            !_npcs.TryGetValue((int)handle, out var npc) || npc.AnimationDone ||
+            (animation > 0 && npc.Animation != (int)animation);
 
-        public bool NpcTurnDone(double handle) => true;
+        public bool NpcTurnDone(double handle) =>
+            !_npcs.TryGetValue((int)handle, out var npc) || npc.TurnTarget == null;
 
         // ---- global -------------------------------------------------
 
@@ -301,11 +301,14 @@ namespace Pal5.Core.Game
         public void PlayerCreate(double modelId, double x, double z)
         {
             var position = new Vector3((float)x, Scene?.HeightAt((float)x, (float)z) ?? 0f, (float)z);
-            _players[(int)modelId] = new Pal5PlayerState { ModelId = (int)modelId, Position = position };
+            var player = new Pal5PlayerState { ModelId = (int)modelId, Position = position };
+            _players[player.ModelId] = player;
+            PlayAnimation(player, player.IdleAnimation);
         }
 
         public void PlayerSetPos(double x, double z)
         {
+            PlayerStop();
             foreach (Pal5PlayerState player in _players.Values)
             {
                 if (player.ModelId == 1)
@@ -322,12 +325,20 @@ namespace Pal5.Core.Game
             }
         }
 
-        public void PlayerMoveTo(double x, double z)
+        public void PlayerSetMoveMode(double mode) => _playerRuns = mode != 0;
+
+        public void PlayerMoveTo(double x, double z, bool backwards = false)
         {
             if (!_players.TryGetValue(1, out Pal5PlayerState? leader)) return;
             var target = new Vector3((float)x, Scene?.HeightAt((float)x, (float)z) ?? 0f, (float)z);
-            leader.Facing = NormalizeFacing(target.X - leader.Position.X, target.Z - leader.Position.Z);
+            if (!backwards)
+                leader.Facing = NormalizeFacing(target.X - leader.Position.X, target.Z - leader.Position.Z);
             _playerMoveTarget = target;
+            foreach (var player in _players.Values)
+            {
+                player.Facing = leader.Facing;
+                PlayAnimation(player, _playerRuns && !backwards ? 202 : 201, moving: true);
+            }
         }
 
         public void PlayerSetMoveSpeed(double speed) =>
@@ -350,7 +361,7 @@ namespace Pal5.Core.Game
         public (double X, double Z) NpcGetAt(double handle)
         {
             if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc))
-                return (npc.Position.X, npc.Position.Z);
+                return (npc.Facing.X, npc.Facing.Y);
             return (0, 0);
         }
 
@@ -372,8 +383,17 @@ namespace Pal5.Core.Game
             }
         }
 
+        public void PlayerSetAnim(double modelId, double animation)
+        {
+            if (_players.TryGetValue((int)modelId, out var player))
+                PlayAnimation(player, (int)animation);
+        }
+
         public void PlayerStop()
         {
+            _playerMoveTarget = null;
+            foreach (var player in _players.Values)
+                if (player.MovingAnimation) PlayAnimation(player, player.IdleAnimation);
         }
 
         public void PlayerControl(double on)
@@ -409,6 +429,7 @@ namespace Pal5.Core.Game
                 Position = new Vector3(fx, Scene?.HeightAt(fx, fz) ?? 0f, fz),
                 FormationOffset = offset,
             };
+            PlayAnimation(_players[id], _players[id].IdleAnimation);
         }
 
         public void SetMotionSpeed(double speed) =>
@@ -416,24 +437,14 @@ namespace Pal5.Core.Game
 
         // ---- npc ----------------------------------------------------
 
-        public void NpcCreate(double npcId, double handle, double x, double z)
-        {
-            int id = (int)npcId;
-            int modelId = Data.Config.NpcModel(id) ?? id;
-            float fx = (float)x, fz = (float)z;
-            _npcs[(int)handle] = new Pal5NpcState
-            {
-                Handle = (int)handle,
-                NpcId = id,
-                ModelId = modelId,
-                Position = new Vector3(fx, Scene?.HeightAt(fx, fz) ?? 0f, fz),
-            };
-        }
+        public void NpcCreate(double npcId, double handle, double x, double z) =>
+            NpcCreateFloat(npcId, handle, x, Scene?.HeightAt((float)x, (float)z) ?? 0f, z);
 
         public void NpcSetPos(double handle, double x, double z)
         {
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
             npc.MoveTarget = null;
+            if (npc.MovingAnimation) PlayAnimation(npc, npc.IdleAnimation);
             npc.Position = new Vector3((float)x, Scene?.HeightAt((float)x, (float)z) ?? 0f, (float)z);
         }
 
@@ -441,30 +452,36 @@ namespace Pal5.Core.Game
         {
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
             npc.MoveTarget = null;
+            if (npc.MovingAnimation) PlayAnimation(npc, npc.IdleAnimation);
             npc.Position = new Vector3((float)x, (float)y, (float)z);
         }
 
-        public void NpcMoveTo(double handle, double x, double z, bool run)
+        public void NpcMoveTo(double handle, double x, double z, bool run, bool backwards = false)
         {
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
             float fx = (float)x, fz = (float)z;
-            npc.Facing = NormalizeFacing(fx - npc.Position.X, fz - npc.Position.Z);
+            npc.TurnTarget = null;
+            if (!backwards) npc.Facing = NormalizeFacing(fx - npc.Position.X, fz - npc.Position.Z);
             npc.MoveTarget = new Vector3(fx, Scene?.HeightAt(fx, fz) ?? 0f, fz);
-            if (run) npc.Speed = MathF.Max(npc.Speed, 150f);
-            SetNpcAnimation(npc, run ? 203 : 202, looping: true);
+            npc.MoveSpeed = run ? MathF.Max(npc.Speed, 150f) : npc.Speed;
+            PlayAnimation(npc, run ? 202 : 201, moving: true);
         }
 
         public void NpcCreateFloat(double npcId, double handle, double x, double y, double z)
         {
             int id = (int)npcId;
             int modelId = Data.Config.NpcModel(id) ?? id;
-            _npcs[(int)handle] = new Pal5NpcState
+            var npc = new Pal5NpcState
             {
                 Handle = (int)handle,
                 NpcId = id,
+                Scale = Data.Config.NpcScales.GetValueOrDefault(id, Vector3.One),
+                IdleAnimation = Data.Config.NpcIdleAnimations.GetValueOrDefault(id, 200),
                 ModelId = modelId,
                 Position = new Vector3((float)x, (float)y, (float)z),
             };
+            _npcs[npc.Handle] = npc;
+            PlayAnimation(npc, npc.IdleAnimation);
         }
 
         public void NpcDashTo(double handle, double x, double z) =>
@@ -475,7 +492,7 @@ namespace Pal5.Core.Game
             if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc))
             {
                 npc.MoveTarget = null;
-                SetNpcAnimation(npc, 200, looping: false);
+                PlayAnimation(npc, npc.IdleAnimation);
             }
         }
 
@@ -491,8 +508,10 @@ namespace Pal5.Core.Game
         {
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
             npc.MoveTarget = new Vector3((float)x, (float)y, (float)z);
-            npc.Speed = MathF.Max(npc.Speed, 150f);
-            SetNpcAnimation(npc, 203, looping: true);
+            npc.MoveSpeed = MathF.Max(npc.Speed, 150f);
+            // FloatTo often follows an explicit flying animation.
+            if (npc.MovingAnimation || npc.Animation == npc.IdleAnimation)
+                PlayAnimation(npc, 202, moving: true);
         }
 
         public void NpcSetAnimSpeed(double handle, double speed)
@@ -503,9 +522,8 @@ namespace Pal5.Core.Game
 
         public void NpcTurnToPlayer(double handle)
         {
-            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc) ||
-                !_players.TryGetValue(1, out Pal5PlayerState? leader)) return;
-            npc.Facing = NormalizeFacing(leader.Position.X - npc.Position.X, leader.Position.Z - npc.Position.Z);
+            if (!_players.TryGetValue(1, out Pal5PlayerState? leader)) return;
+            NpcTurnToPos(handle, leader.Position.X, leader.Position.Z);
         }
 
         public void NpcSetAppear(double handle, double mode)
@@ -516,12 +534,12 @@ namespace Pal5.Core.Game
         public bool NpcGone(double handle) =>
             !_npcs.TryGetValue((int)handle, out Pal5NpcState? npc) || !npc.Visible || npc.Appear == 2;
 
+        // SetAt uses a direction, SetAtPos a point in world space. Neither
+        // moves the actor or cancels movement already scheduled by a script.
         public void NpcSetAtPos(double handle, double x, double z)
         {
-            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
-            float fx = (float)x, fz = (float)z;
-            npc.Position = new Vector3(fx, Scene?.HeightAt(fx, fz) ?? 0f, fz);
-            npc.MoveTarget = null;
+            if (_npcs.TryGetValue((int)handle, out var npc))
+                NpcSetAt(handle, x - npc.Position.X, z - npc.Position.Z);
         }
 
         public void NpcCreateSE(double handle, double effectId)
@@ -535,6 +553,7 @@ namespace Pal5.Core.Game
         {
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
             float radians = (float)(degrees * Math.PI / 180.0);
+            npc.TurnTarget = null;
             npc.Facing = new Vector2(MathF.Sin(radians), MathF.Cos(radians));
         }
 
@@ -549,46 +568,55 @@ namespace Pal5.Core.Game
 
         public void NpcSetSpeed(double handle, double speed)
         {
-            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) npc.Speed = (float)speed * 60f;
+            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) npc.MoveSpeed = npc.Speed = (float)speed * 60f;
         }
 
         public void NpcSetAnim(double handle, double animationId)
         {
             if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc))
             {
-                SetNpcAnimation(npc, (int)animationId, looping: false);
+                PlayAnimation(npc, (int)animationId);
             }
         }
 
         public void NpcAddAnimChain(double handle, double current, double next)
         {
-            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc) && npc.Animation == (int)current)
+            if (!_npcs.TryGetValue((int)handle, out var npc)) return;
+            if (npc.Animation == (int)current && npc.AnimationDone)
             {
-                npc.NextAnimation = (int)next;
+                PlayAnimation(npc, (int)next);
+                return;
             }
+            if (npc.Animation != (int)current && (npc.Chain == null || npc.Chain.Count == 0)) return;
+            npc.Chain ??= new();
+            npc.Chain.Enqueue(((int)current, (int)next));
         }
 
         public void NpcSetAt(double handle, double dx, double dz)
         {
             if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc))
             {
+                npc.TurnTarget = null;
                 npc.Facing = NormalizeFacing((float)dx, (float)dz);
             }
         }
 
-        public void NpcTurnTo(double handle, double dx, double dz) => NpcSetAt(handle, dx, dz);
+        public void NpcTurnTo(double handle, double dx, double dz)
+        {
+            if (_npcs.TryGetValue((int)handle, out var npc))
+                npc.TurnTarget = NormalizeFacing((float)dx, (float)dz);
+        }
 
         public void NpcTurnToNpc(double handle, double other)
         {
-            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc) ||
-                !_npcs.TryGetValue((int)other, out Pal5NpcState? target)) return;
-            npc.Facing = NormalizeFacing(target.Position.X - npc.Position.X, target.Position.Z - npc.Position.Z);
+            if (!_npcs.TryGetValue((int)other, out Pal5NpcState? target)) return;
+            NpcTurnToPos(handle, target.Position.X, target.Position.Z);
         }
 
         public void NpcTurnToPos(double handle, double x, double z)
         {
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
-            npc.Facing = NormalizeFacing((float)x - npc.Position.X, (float)z - npc.Position.Z);
+            npc.TurnTarget = NormalizeFacing((float)x - npc.Position.X, (float)z - npc.Position.Z);
         }
 
         // ---- camera -------------------------------------------------
@@ -958,6 +986,7 @@ namespace Pal5.Core.Game
 
         private void UpdatePlayers(float deltaSeconds)
         {
+            foreach (var player in _players.Values) AdvanceAnimation(player, deltaSeconds);
             if (_playerMoveTarget is not Vector3 target) return;
             if (!_players.TryGetValue(1, out Pal5PlayerState? leader)) return;
 
@@ -967,7 +996,7 @@ namespace Pal5.Core.Game
             if (step >= distance || distance < 0.001f)
             {
                 leader.Position = target;
-                _playerMoveTarget = null;
+                PlayerStop();
             }
             else
             {
@@ -987,16 +1016,34 @@ namespace Pal5.Core.Game
         {
             foreach (Pal5NpcState npc in _npcs.Values)
             {
+                if (npc.TurnTarget is Vector2 facing)
+                {
+                    // Approximate TurnTo by rotating on the shortest arc.
+                    float angle = MathF.Atan2(npc.Facing.X, npc.Facing.Y);
+                    float deltaAngle = MathF.IEEERemainder(MathF.Atan2(facing.X, facing.Y) - angle, MathF.Tau);
+                    float stepAngle = MathF.Tau * deltaSeconds * MotionSpeed;
+                    if (MathF.Abs(deltaAngle) <= stepAngle)
+                    {
+                        npc.Facing = facing;
+                        npc.TurnTarget = null;
+                    }
+                    else
+                    {
+                        angle += MathF.CopySign(stepAngle, deltaAngle);
+                        npc.Facing = new Vector2(MathF.Sin(angle), MathF.Cos(angle));
+                    }
+                }
+
                 if (npc.MoveTarget is Vector3 target)
                 {
                     Vector3 delta = target - npc.Position;
                     float distance = delta.Length();
-                    float step = npc.Speed * deltaSeconds * MotionSpeed;
+                    float step = npc.MoveSpeed * deltaSeconds * MotionSpeed;
                     if (step >= distance || distance < 0.001f)
                     {
                         npc.Position = target;
                         npc.MoveTarget = null;
-                        SetNpcAnimation(npc, 200, looping: false);
+                        if (npc.MovingAnimation) PlayAnimation(npc, npc.IdleAnimation);
                     }
                     else
                     {
@@ -1004,63 +1051,49 @@ namespace Pal5.Core.Game
                     }
                 }
 
-                if (npc.Animation >= 0 && !npc.AnimationDone)
-                {
-                    npc.AnimationTime += deltaSeconds * npc.AnimationSpeed;
-                    if (npc.AnimationTime >= npc.AnimationDuration)
-                    {
-                        if (npc.AnimationLooping)
-                        {
-                            npc.AnimationTime %= MathF.Max(0.001f, npc.AnimationDuration);
-                        }
-                        else if (npc.NextAnimation is int next)
-                        {
-                            npc.NextAnimation = null;
-                            SetNpcAnimation(npc, next, looping: false);
-                        }
-                        else
-                        {
-                            npc.AnimationDone = true;
-                        }
-                    }
-                }
+                AdvanceAnimation(npc, deltaSeconds);
             }
         }
 
-        private void SetNpcAnimation(Pal5NpcState npc, int animationId, bool looping)
+        private void PlayAnimation(Pal5ActorState actor, int id, bool moving = false, bool chained = false)
         {
-            npc.Animation = animationId;
-            npc.AnimationTime = 0f;
-            npc.AnimationLooping = looping;
-            npc.AnimationDone = false;
-            npc.NextAnimation = null;
-            npc.AnimationDuration = AnimationDuration((uint)npc.ModelId, animationId);
-            if (npc.AnimationDuration <= 0f)
+            if (!chained) actor.Chain?.Clear();
+            actor.MovingAnimation = moving;
+            var clip = Data.RoleIndex.Animation((uint)actor.ModelId, id);
+            // Some shared NPC models have no running clip. Keep a valid
+            // walking or idle pose instead of displaying the bind pose.
+            if (clip == null && moving)
             {
-                npc.AnimationDuration = 1f;
-                npc.AnimationDone = true;
+                id = id == 202 && Data.RoleIndex.Animation((uint)actor.ModelId, 201) != null
+                    ? 201 : actor.IdleAnimation;
+                clip = Data.RoleIndex.Animation((uint)actor.ModelId, id);
             }
+            actor.Animation = id;
+            actor.Clip = clip;
+            actor.AnimationTime = clip?.Start ?? 0f;
+            actor.AnimationDone = clip == null || clip.End <= clip.Start;
         }
 
-        private float AnimationDuration(uint modelId, int animationId)
+        private void AdvanceAnimation(Pal5ActorState actor, float deltaSeconds)
         {
-            if (_animationDurations.TryGetValue((modelId, animationId), out float cached)) return cached;
-            float duration = 1f;
-            byte[]? bytes = Data.LoadAnimation(modelId, animationId, out _);
-            if (bytes != null)
-            {
-                try
-                {
-                    duration = Pal4Animation.Read(bytes).Duration;
-                }
-                catch (Exception)
-                {
-                    duration = 1f;
-                }
-            }
+            var clip = actor.Clip;
+            if (clip == null || clip.End <= clip.Start || (actor.AnimationDone && !clip.Loop)) return;
+            actor.AnimationTime += deltaSeconds * clip.Speed * actor.AnimationSpeed;
+            if (actor.AnimationTime < clip.End) return;
 
-            _animationDurations[(modelId, animationId)] = duration;
-            return duration;
+            // WaitForNpcAnim completes after one cycle even when the pose keeps
+            // looping. A queued transition takes precedence over repetition.
+            actor.AnimationDone = true;
+            if (actor.Chain != null && actor.Chain.TryPeek(out var link) && link.From == actor.Animation)
+            {
+                actor.Chain.Dequeue();
+                PlayAnimation(actor, link.To, chained: true);
+            }
+            else if (clip.Loop)
+            {
+                actor.AnimationTime = clip.Start + (actor.AnimationTime - clip.Start) % (clip.End - clip.Start);
+            }
+            else actor.AnimationTime = clip.End;
         }
 
         private static Vector2 NormalizeFacing(float x, float z)

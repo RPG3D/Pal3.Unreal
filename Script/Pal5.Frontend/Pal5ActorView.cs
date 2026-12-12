@@ -19,9 +19,13 @@ internal sealed class Pal5ActorView : IDisposable
     private readonly List<FVector[]> _positions = new();
     private readonly List<FVector[]> _normals = new();
     private bool _disposed;
+    private bool _visible = true;
+    private Vector3 _scale = Vector3.One;
+    public uint ModelId { get; }
 
     public Pal5ActorView(AActor owner, Pal5GameData data, uint modelId, Pal5TextureCache textures)
     {
+        ModelId = modelId;
         _owner = owner;
         _textures = textures;
         byte[]? bytes = data.LoadModel(modelId, out string modelPath);
@@ -55,13 +59,26 @@ internal sealed class Pal5ActorView : IDisposable
 
     public int BoneCount => _model.BoneCount;
 
-    public void Update(Pal5GameData data, Vector3 sourcePosition, Vector2 facing, float animationTime,
-        Pal4Animation? clip, bool visible)
+    public void SetVisible(bool visible)
+    {
+        if (_disposed || _visible == visible) return;
+        _mesh.SetVisibility(visible);
+        _visible = visible;
+    }
+
+    public void Update(Pal5ActorState actor, Pal4Animation? clip)
     {
         if (_disposed) return;
-        _mesh.SetVisibility(visible);
-        if (!visible) return;
-        _model.Sample(clip, animationTime);
+        SetVisible(true);
+        if (_scale != actor.Scale)
+        {
+            _scale = actor.Scale;
+            // PAL axes (X,Y,Z) become (Z,-X,Y). Scale magnitudes stay positive.
+            _mesh.RelativeScale3D = new FVector(_scale.Z, _scale.X, _scale.Y);
+        }
+        var sourcePosition = actor.Position;
+        var facing = actor.Facing;
+        _model.Sample(clip, actor.AnimationTime);
         for (int section = 0; section < _model.Sections.Count; section++)
         {
             Pal5ActorSection source = _model.Sections[section];

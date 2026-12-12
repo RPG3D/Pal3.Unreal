@@ -65,7 +65,7 @@ namespace Pal5.Core.Game
             end
 
             function global.WaitForNpcAnim(handle, animation)
-              while __pal5_npc_anim_done(handle) == 0 do coroutine.yield(0.05) end
+              while __pal5_npc_anim_done(handle, animation) == 0 do coroutine.yield(0.05) end
             end
 
             function global.WaitForNpcTurn(handle)
@@ -317,9 +317,14 @@ namespace Pal5.Core.Game
             Register("player", "Create", a => Context.PlayerCreate(a.Number(0), a.Number(1), a.Number(2)));
             Register("player", "SetPos", a => Context.PlayerSetPos(a.Number(0), a.Number(1)));
             Register("player", "MoveTo", a => Context.PlayerMoveTo(a.Number(0), a.Number(1)));
-            Register("player", "MoveBackTo", a => Context.PlayerMoveTo(a.Number(0), a.Number(1)));
-            Register("player", "SetMoveMode", _ => { });
-            Register("player", "SetAnim", _ => { });
+            // MoveBackTo optionally prefixes the destination with the leader id.
+            Register("player", "MoveBackTo", a =>
+            {
+                int offset = a.Count >= 3 ? 1 : 0;
+                Context.PlayerMoveTo(a.Number(offset), a.Number(offset + 1), backwards: true);
+            });
+            Register("player", "SetMoveMode", a => Context.PlayerSetMoveMode(a.Number(0)));
+            Register("player", "SetAnim", a => Context.PlayerSetAnim(a.Number(0), a.Number(1)));
             Register("player", "SetXiuWei", _ => { });
             Register("player", "AddPointLight", _ => { });
             Register("player", "SetPointLightFlash", _ => { });
@@ -353,7 +358,7 @@ namespace Pal5.Core.Game
             Register("npc", "SetPos", a => Context.NpcSetPos(a.Number(0), a.Number(1), a.Number(2)));
             Register("npc", "SetPos3D", a => Context.NpcSetPos3D(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
             Register("npc", "MoveTo", a => Context.NpcMoveTo(a.Number(0), a.Number(1), a.Number(2), false));
-            Register("npc", "MoveBackTo", a => Context.NpcMoveTo(a.Number(0), a.Number(1), a.Number(2), false));
+            Register("npc", "MoveBackTo", a => Context.NpcMoveTo(a.Number(0), a.Number(1), a.Number(2), false, backwards: true));
             Register("npc", "RunTo", a => Context.NpcMoveTo(a.Number(0), a.Number(1), a.Number(2), true));
             Register("npc", "FloatTo", a => Context.NpcFloatTo(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
             Register("npc", "CreateFloat", a => Context.NpcCreateFloat(a.Number(0), a.Number(1), a.Number(2), a.Number(3), a.Number(4)));
@@ -489,7 +494,7 @@ namespace Pal5.Core.Game
             env["__pal5_movie_playing"] = Number(_ => Context.MoviePlaying ? 1 : 0);
             env["__pal5_npc_at"] = Number(a =>
                 Context.NpcAt(a.Number(0), a.Number(1), a.Number(2) == 0 ? null : a.Number(2), a.Number(3)) ? 1 : 0);
-            env["__pal5_npc_anim_done"] = Number(a => Context.NpcAnimationDone(a.Number(0)) ? 1 : 0);
+            env["__pal5_npc_anim_done"] = Number(a => Context.NpcAnimationDone(a.Number(0), a.Number(1)) ? 1 : 0);
             env["__pal5_npc_turn_done"] = Number(a => Context.NpcTurnDone(a.Number(0)) ? 1 : 0);
             env["__pal5_camera_lerp"] = Number(_ => Context.CameraLerpRemaining);
             env["__pal5_npc_gone"] = Number(a => Context.NpcGone(a.Number(0)) ? 1 : 0);

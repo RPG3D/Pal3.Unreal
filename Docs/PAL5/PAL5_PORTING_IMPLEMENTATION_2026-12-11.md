@@ -12,7 +12,7 @@
 - story-only 自动续接已实测通过 `m001_5 → m001_6 → m002_1 … m002_6 → m003_1 … m003_5`：flag 6→20，场景覆盖 map 5/7/11/14/20/24/25/101/102；`唐雨柔加入队伍`、`获得/失去凤鸣草`、`合成系统开启`、`封印系统开启` 等 `ui.Message` 正常显示。
 - `ui.DialogChoose` 的首参是结果标志位。交互时等待玩家选择，CLI 快进选择第一项。`Pal5StoryFlow` 为未设置的剧情门槛补值，保留已有选择。
 - 地形（`.mp/.alp` 四层贴图混合）、`.nod` 场景物件、天空盒、角色 DFF/蒙皮/ANM、对白面板都已显示；材质默认改为 **DefaultLit + 常量环境光 0.45**（`M_Pal5SurfaceLit/M_Pal5MaskedLit`），PAL5 的 `_N.dds` 法线仍未接。
-- Headless（无渲染）回归：396 次 Lua resume / 395 次 yield / 27 次对白跑完第一幕；CLI 可重复验证。
+- Headless（无渲染）回归：461 次 Lua resume / 460 次 yield / 27 次对白跑完第一幕；CLI 可重复验证。
 - 没有修改 UnrealSharp 插件。新增的 UClass（`APal5Driver`）只需一次原生 Editor 构建刷新 UHT，再走既有 `ModulePublisher Editor all`。
 
 ## 2. 工程结构
@@ -84,7 +84,7 @@
 - 实测快进（`Saved/Review/pal5_story_skip.py`，`skip` 命令按 1/30s 模拟、无真实等待）：flag 9→15、15→20、20→26、26→32 连续推进，覆盖 map 5/7/11/14/20/24/25/33/43/52/65/101/102；到 flag32（第八章）时剧情相关 unimplemented 为 0。
 - 第三十六章出现 `player.GetLevel`（返回等级，当前固定 1，只影响提示/条件）；结局 `global.Restart` 为 no-op。
 - 到达判定：`WaitForNpcPos` 的容差从 1 世界单位放宽到 4。m026_2 里 `RunTo(53,3338,2237)` 后等待 `(3341,2237)`，原版容差显然大于 3；1 单位容差会让 NPC 停在 3338 时永久卡住（`[PAL5] wait npc` 诊断可见）。
-- 本章追加修正：`npc.SetAtPos(handle,x,z)` 是**传送**（此前误当朝向，导致 m006_2 等角色位置不对）；`npc.CreateSE(handle,id)` 让 NPC 消失；`npc.SetAppear(handle,2)` 也要满足 `WaitForNpcDisappear`（m014_5 否则永久卡住）；`player.SetAtPos` 为朝向别名。`WaitForNpcDisappear` 现在判定“不存在 / 不可见 / Appear==2”。
+- 原版矩阵确认 `npc.SetAtPos(handle,x,z)` 保持站位并朝向目标点，`npc.SetPos` 才改变位置。详见[角色与竹筐核查](PAL5_RETAIL_REFERENCE.md#actors)；`npc.CreateSE(handle,id)` 让 NPC 消失；`npc.SetAppear(handle,2)` 也要满足 `WaitForNpcDisappear`（m014_5 否则永久卡住）；`player.SetAtPos` 为朝向别名。`WaitForNpcDisappear` 现在判定“不存在 / 不可见 / Appear==2”。
 - 顺序续接实测：`m013_6_e(flag51) → m013_leave → m014_1(15423) → m014_1_a/b(15458/15459) → m014_2/3(15424/15425) → m014_4/5(15426/15427)`，map 103/38/73/59/12，未再回头重播第七章；m014_5 的 `npc.SetAppear(51,2) + WaitForNpcDisappear(51)` 已能通过（flag55，唐雨柔离开队伍）。
 - 分支取舍：`m013_6_a..e` 是互斥的同伴分支，当前 story-only 会按顺序全部播放（a/b/c 各自 gate 5005/5006/5007==0，d 是 5004 选项、e 是后续）；这保证能拿到 d/e 的 flag51，但不是原版只播一支的行为，后续需要按选择解析分支。
 - 头像表修正：npcdata 里 `小蛮(3)->模型4`、`龙幽(4)->模型8`，原映射 4→bq-l@/8→bq-m@ 会显示错人；改为 `4→bq-m@`、`8→bq-l1@`，并确认 `bq-l@` 前两行是姜云凡、`bq-l1@` 是龙幽、`bq-m@` 是小蛮（`Pal5Story-jump7026portrait/028s.png` 小蛮头像正确）。
@@ -94,7 +94,7 @@
 
 - 地图 24 `kuangfengzhai`：1 个 terrain block、246 patches、423 个 nod、401 个可索引资产；terrain 245 sections、object 746 sections、447 张纹理；场景构建约 2 秒。
 - 地图 14 `kuangfengshanlu`：2 个 block、510 patches、592 个 nod。
-- Headless 第一幕：`resumes=306 yields=305 dialogs=27`，终态 `map=14`、`flag 5001=2`、`quest=501`、22 NPC、1 player。
+- Headless 第一幕：`resumes=461 yields=460 dialogs=27`，终态 `map=14`、`flag 5001=2`、`quest=501`、22 NPC、1 player。
 - UE 第一幕：`npcs=24`（含玩家/NPC），对白面板显示“方采薇 / 呜——”与头像，镜头从村口俯视推轨到抓鸟特写；最新全流程证据在 `Saved/Review/Pal5Dialog-final/`（27 张对白/场景截图，`TakeScreenshotUI` 含 UMG），最终 `scene=kuangfengshanlu map=14`、`flag5001=2`、`finished=True`。
 - BGM/音效实测：`music id=2 type=mp3 bytes=2092336 handle=1`、`sound id=4007 bytes=434744`、`sound id=4101 bytes=1937320`。
 - PAL4 回归：更新 UnrealSharp 运行时后重新启动 PAL4，标题菜单 `ZJM.bsp` + BGM `p01-1`、Q06H 存档加载、GOB/角色动画/BGM `p03` 均正常（`Saved/Review/Pal4Xuanxiao-regress/`）。

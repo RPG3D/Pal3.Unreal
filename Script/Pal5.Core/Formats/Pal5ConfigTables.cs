@@ -4,6 +4,7 @@ namespace Pal5.Core.Formats
     using System.Collections.Generic;
     using System.Globalization;
     using System.Net;
+    using System.Numerics;
     using System.Text.RegularExpressions;
     using Pal5.Core.Archive;
 
@@ -17,12 +18,18 @@ namespace Pal5.Core.Formats
         private static readonly Regex IdRegex = new(@"\bid=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex NpcIdRegex = new(@"编号=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex NpcModelRegex = new(@"模型id=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private static readonly Regex NpcIdleRegex = new(@"默认动作=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private static readonly Regex ScaleX = new(@"x缩放=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private static readonly Regex ScaleY = new(@"y缩放=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private static readonly Regex ScaleZ = new(@"z缩放=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex NpcNameRegex = new(@"名称=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex StrRegex = new(@"\bstr=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex MapIdRegex = new(@"地图id=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex MapNameRegex = new(@"名称=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex MapLinkRegex = new(@"地图(?<index>[1-5])=""(?<value>[^""]*)""", RegexOptions.Compiled);
 
+        public Dictionary<int, Vector3> NpcScales { get; } = new();
+        public Dictionary<int, int> NpcIdleAnimations { get; } = new();
         public Dictionary<int, int> NpcModels { get; } = new();
         public Dictionary<int, string> NpcNames { get; } = new();
         public Dictionary<int, string> Strings { get; } = new();
@@ -66,6 +73,9 @@ namespace Pal5.Core.Formats
             {
                 string attrs = row.Groups["attrs"].Value;
                 if (!TryAttribute(NpcIdRegex, attrs, out int id)) continue;
+                float Scale(Regex key) => TryAttribute(key, attrs, out int value) && value > 0 ? value / 100f : 1f;
+                NpcScales[id] = new Vector3(Scale(ScaleX), Scale(ScaleY), Scale(ScaleZ));
+                if (TryAttribute(NpcIdleRegex, attrs, out int idle)) NpcIdleAnimations[id] = idle;
                 if (TryAttribute(NpcModelRegex, attrs, out int model)) NpcModels[id] = model;
                 if (TryAttribute(NpcNameRegex, attrs, out string name)) NpcNames[id] = WebUtility.HtmlDecode(name);
             }

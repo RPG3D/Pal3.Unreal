@@ -32,6 +32,7 @@ namespace Pal5.Cli
                 {
                     "info" => Info(data),
                     "map" => Map(data, rest.Skip(1).ToArray()),
+                    "check-actors" => CheckActors(data),
                     "story" => Story(data, rest.Skip(1).ToArray()),
                     "model" => Model(data, rest.Skip(1).ToArray()),
                     "anim" => Anim(data, rest.Skip(1).ToArray()),
@@ -61,6 +62,7 @@ namespace Pal5.Cli
                   info                          config/table/script counts
                   map <id|name>                 terrain blocks, patches, nod, env
                   story [--real-time]           run NewGame -> first cutscene
+                  check-actors                  opening positions, clips and animation transitions
                   model <assetId>               DFF clump/geometry stats
                   anim <modelId> <animId>       ANM duration/track count
                   texture <modelPath> <name>    resolve a DFF texture
@@ -192,6 +194,60 @@ namespace Pal5.Cli
                     }
                 }
             }
+            return 0;
+        }
+
+        private static int CheckActors(string path)
+        {
+            static void Check(bool ok, string key)
+            {
+                if (!ok) throw new InvalidDataException("PAL5 actor check failed: " + key);
+            }
+
+            var data = Pal5GameData.Load(path);
+            var context = new Pal5ScriptContext(data);
+            using var director = new Pal5LuaDirector(context);
+            context.MovieRequested += _ => context.EndMovie();
+            for (int i = 0; i < 6000 && !context.IsDialogOpen && !director.Finished; i++)
+                director.Update(1f / 30f);
+            Check(context.IsDialogOpen && context.Scene?.MapId == 24, "first dialog");
+
+            var jiang = context.Npcs[51];
+            var fang = context.Npcs[1];
+            Check(jiang.Position.X == 4760 && jiang.Position.Z == 4661 && fang.Position.X == 4748 &&
+                fang.Position.Z == 4671 && Math.Abs(jiang.Facing.X + 0.883f) < 0.001f, "SetAtPos");
+            Check(context.Npcs[61].Facing.Y == -1 && Math.Abs(context.Npcs[62].Scale.X - 0.3f) < 0.001f,
+                "trap orientation and bird scale");
+            Check(jiang.Animation == 230 && fang.Animation == 200, "opening poses");
+            foreach (var (model, action, file) in new (uint, int, string)[]
+            {
+                (1, 230, "guancha.anm"), (104, 200, "zhanli.anm"), (598, 219, "098si.anm"),
+                (603, 204, "103xiuxian.anm"), (6506, 201, "tiao.anm"), (6506, 202, "fei.anm")
+            })
+            {
+                byte[]? bytes = data.LoadAnimation(model, action, out var clip);
+                Check(bytes != null && Path.GetFileName(clip).Equals(file, StringComparison.OrdinalIgnoreCase)
+                    && Pal4.Core.Formats.Pal4Animation.Read(bytes).Tracks.Count ==
+                       Pal5ActorModel.Read(data.LoadModel(model, out _)!).BoneCount, $"{model}/{action}");
+            }
+
+            float before = jiang.AnimationTime;
+            context.Update(0.1f);
+            Check(jiang.AnimationDone && jiang.AnimationTime != before, "loop after first cycle");
+            context.NpcTurnTo(51, 1, 0);
+            context.Update(0.01f);
+            Check(!context.NpcTurnDone(51), "turn started");
+            context.Update(1f);
+            Check(context.NpcTurnDone(51) && jiang.Facing.X == 1, "turn completed");
+            context.NpcSetAnim(1, 222);
+            context.NpcAddAnimChain(1, 222, 200);
+            context.Update(2f);
+            Check(fang.Animation == 200 && context.NpcAnimationDone(1, 222), "animation chain");
+            context.PlayerSetAnim(1, 230);
+            context.Update(0.5f);
+            Check(context.Players[1].Animation == 230 &&
+                Math.Abs(context.Players[1].AnimationTime - 0.35f) < 0.001f, "player clip speed");
+            Console.WriteLine("PAL5 actor checks passed.");
             return 0;
         }
 

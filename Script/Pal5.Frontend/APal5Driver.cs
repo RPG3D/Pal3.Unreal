@@ -500,45 +500,37 @@ public partial class APal5Driver : AActor
     private void SyncActors()
     {
         if (_data == null || _context == null) return;
-        var live = new HashSet<int>(_context.Npcs.Keys);
-        foreach (int handle in _npcViews.Keys.Where(handle => !live.Contains(handle)).ToList())
-        {
-            _npcViews[handle].Dispose();
-            _npcViews.Remove(handle);
-        }
+        SyncViews(_context.Npcs, _npcViews);
+        SyncViews(_context.Players, _playerViews);
+    }
 
-        foreach (Pal5NpcState npc in _context.Npcs.Values)
+    private void SyncViews<T>(IReadOnlyDictionary<int, T> actors, Dictionary<int, ActorEntry> views)
+        where T : Pal5ActorState
+    {
+        foreach (var (key, entry) in views)
         {
-            if (!npc.Visible) continue;
-            if (!_npcViews.TryGetValue(npc.Handle, out ActorEntry? entry))
+            // Scripts can destroy and recreate one handle between render ticks.
+            if (actors.TryGetValue(key, out var actor) && actor.ModelId == entry.View.ModelId) continue;
+            entry.Dispose();
+            views.Remove(key);
+        }
+        foreach (var (key, actor) in actors)
+        {
+            views.TryGetValue(key, out var entry);
+            if (!actor.Visible)
             {
-                entry = CreateActorEntry((uint)npc.ModelId);
-                if (entry == null) continue;
-                _npcViews[npc.Handle] = entry;
+                entry?.View.SetVisible(false);
+                continue;
             }
 
-            Pal4Animation? clip = npc.Animation >= 0 ? LoadClip((uint)npc.ModelId, npc.Animation, entry.View.BoneCount) : null;
-            entry.View.Update(_data, npc.Position, npc.Facing, npc.AnimationTime, clip, npc.Visible);
-        }
-
-        var livePlayers = new HashSet<int>(_context.Players.Keys);
-        foreach (int model in _playerViews.Keys.Where(model => !livePlayers.Contains(model)).ToList())
-        {
-            _playerViews[model].Dispose();
-            _playerViews.Remove(model);
-        }
-
-        foreach (Pal5PlayerState player in _context.Players.Values)
-        {
-            if (!player.Visible) continue;
-            if (!_playerViews.TryGetValue(player.ModelId, out ActorEntry? entry))
+            if (entry == null)
             {
-                entry = CreateActorEntry((uint)player.ModelId);
+                entry = CreateActorEntry((uint)actor.ModelId);
                 if (entry == null) continue;
-                _playerViews[player.ModelId] = entry;
+                views.Add(key, entry);
             }
-
-            entry.View.Update(_data, player.Position, player.Facing, 0f, null, true);
+            var clip = actor.Animation >= 0 ? LoadClip(entry.View.ModelId, actor.Animation, entry.View.BoneCount) : null;
+            entry.View.Update(actor, clip);
         }
     }
 

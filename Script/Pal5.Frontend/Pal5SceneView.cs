@@ -1536,7 +1536,7 @@ internal sealed class Pal5SceneView : IDisposable
     // PAL5 is Y-up and faces +Z; reflect the horizontal axis for UE's Z-up basis.
     internal static FVector Pal5ToUnreal(float x, float y, float z) => new(z, -x, y);
 
-    internal static float Pal5Yaw(float x, float z) => -MathF.Atan2(x, z);
+    internal static float Pal5Yaw(float x, float z) => -MathF.Atan2(x, z) * (180f / MathF.PI);
 
     private sealed class StaticModel(List<StaticSection> sections, List<Pal5TreeCard> cards,
         List<Pal5Spray> spray, Rotor? rotor, Vector3 root)
