@@ -12,6 +12,10 @@ class UWidgetTree;
 class UWidget;
 class UTexture2D;
 class FJsonObject;
+class UMaterialInterface;
+class FJsonWidgetAnimationPlayer;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FJsonAnimationFinished, FName, AnimationName);
 
 UCLASS()
 class RUNTIMEWIDGETLAYOUT_API URuntimeJsonWidget : public UUserWidget
@@ -22,6 +26,39 @@ public:
 	/** Builds the widget tree from the JSON layout. Returns false on parse errors. */
 	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout")
 	bool BuildFromJson(const FString& Json);
+
+	/** Material tracks bind to the current brush when playback starts. */
+	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout")
+	bool SetElementMaterial(const FString& ElementId, UMaterialInterface* Material);
+
+	UPROPERTY(BlueprintAssignable, Category = "RuntimeWidgetLayout|Animation")
+	FJsonAnimationFinished OnJsonAnimationFinished;
+
+	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout|Animation")
+	bool PlayJsonAnimation(FName AnimationName, bool bLoop = false, float PlaybackSpeed = 1.f);
+
+	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout|Animation")
+	bool StopJsonAnimation(FName AnimationName, bool bRestoreState = false);
+
+	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout|Animation")
+	bool PauseJsonAnimation(FName AnimationName);
+
+	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout|Animation")
+	bool ResumeJsonAnimation(FName AnimationName);
+
+	/** Seeking an inactive clip previews it in the paused state. */
+	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout|Animation")
+	bool SeekJsonAnimation(FName AnimationName, float Seconds);
+
+	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout|Animation")
+	bool FinishJsonAnimation(FName AnimationName);
+
+	UFUNCTION(BlueprintPure, Category = "RuntimeWidgetLayout|Animation")
+	bool IsJsonAnimationPlaying(FName AnimationName) const;
+
+	/** Also true when paused or previewing a clip via Seek. */
+	UFUNCTION(BlueprintPure, Category = "RuntimeWidgetLayout|Animation")
+	bool IsJsonAnimationActive(FName AnimationName) const;
 
 	/** Returns true once per click and stores the JSON element id in OutElementId. */
 	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout")
@@ -88,6 +125,13 @@ public:
 	virtual FReply NativeOnTouchEnded(const FGeometry& InGeometry, const FPointerEvent& InGestureEvent) override;
 
 private:
+	friend class FJsonWidgetAnimationTest;
+	TSharedPtr<FJsonWidgetAnimationPlayer> JsonPlayer;
+	bool BuildAnimations(const TSharedPtr<FJsonObject>& Document);
+	void TickAnimations(float Delta);
+	void InvalidateMaterialTracks(UWidget* Element);
+	virtual void NativeDestruct() override;
+
 	UWidget* BuildElement(const TSharedPtr<FJsonObject>& Element, UWidgetTree* Tree);
 
 	/** Configures drag-to-scroll on a JSON scrollbox (see "touchScroll"). */

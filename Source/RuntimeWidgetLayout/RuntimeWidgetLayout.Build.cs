@@ -7,6 +7,7 @@ public class RuntimeWidgetLayout : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
+		PrivateDependencyModuleNames.Add("PropertyPath");
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
 			"Core", "CoreUObject", "Engine", "InputCore", "UMG", "Slate", "SlateCore", "Json"

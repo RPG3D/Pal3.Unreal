@@ -316,6 +316,7 @@ bool URuntimeJsonWidget::BuildFromJson(const FString& Json)
 		WidgetTree = NewObject<UWidgetTree>(this, TEXT("WidgetTree"));
 	}
 
+	JsonPlayer.Reset();
 	WidgetTree->RootWidget = nullptr;
 	ElementsById.Reset();
 	LastClickedId.Reset();
@@ -372,7 +373,7 @@ bool URuntimeJsonWidget::BuildFromJson(const FString& Json)
 		}
 	}
 
-	return true;
+	return BuildAnimations(Document);
 }
 
 bool URuntimeJsonWidget::IsInTouchScrollArea(const FVector2D& ScreenPosition) const
@@ -576,6 +577,7 @@ void URuntimeJsonWidget::NotifyButtonClicked(const FString& ElementId)
 void URuntimeJsonWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
+	if (JsonPlayer) TickAnimations(InDeltaTime);
 
 	// Fallback for embedded PIE when Slate does not deliver the button event.
 	// Cached Slate geometry already includes layout anchors and DPI scaling.
@@ -758,6 +760,7 @@ bool URuntimeJsonWidget::SetElementImage(const FString& ElementId, UTexture2D* T
 			*ElementId, Texture ? Texture->GetSizeX() : 0, Texture ? Texture->GetSizeY() : 0,
 			Texture ? Texture->GetNumMips() : 0,
 			U0, V0, U1, V1, Brush.ImageSize.X, Brush.ImageSize.Y);
+		InvalidateMaterialTracks(Image);
 		Image->SetBrush(Brush);
 		return true;
 	}
