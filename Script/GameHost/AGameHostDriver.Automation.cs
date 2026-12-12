@@ -16,6 +16,8 @@ public partial class AGameHostDriver
         try
         {
             _fileCommands = UeFileCommands.Create(directory, new { game = "host", simulatedClock = false });
+            // A paused game must still be able to receive a resume request.
+            TickableWhenPaused = true;
             UnrealSharp.Log.UnrealLogger.Log("GameHost", "File command server: " + directory);
         }
         catch (Exception error) { UnrealSharp.Log.UnrealLogger.LogError("GameHost", "Automation unavailable: " + error.Message); }

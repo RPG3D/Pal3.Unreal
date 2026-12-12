@@ -16,6 +16,7 @@ namespace Pal5.Core.Game
         public int[] Triangles { get; init; } = [];
         public Vector3[] Positions { get; init; } = [];
         public Vector3[] Normals { get; init; } = [];
+        public bool IsSkinned => InverseBind.Length != 0;
         internal Matrix4x4[] InverseBind { get; init; } = [];
         internal Matrix4x4 FrameTransform { get; init; } = Matrix4x4.Identity;
         internal Pal5ActorVertex[] Vertices { get; init; } = [];
@@ -144,21 +145,7 @@ namespace Pal5.Core.Game
 
         public void Sample(Pal4Animation? clip, float time)
         {
-            Array.Copy(_bindLocals, _local, _bindLocals.Length);
-            if (clip != null)
-            {
-                for (int i = 0; i < _trackFrames.Length; i++)
-                {
-                    _local[_trackFrames[i]] = clip.Sample(i, time);
-                }
-            }
-
-            foreach (int frame in _frameOrder)
-            {
-                int parent = _frames[frame].Parent;
-                _world[frame] = parent < 0 || parent == frame ? _local[frame] : _local[frame] * _world[parent];
-            }
-
+            SamplePose(clip, time);
             for (int s = 0; s < _sections.Count; s++)
             {
                 Pal5ActorSection section = _sections[s];
@@ -207,6 +194,65 @@ namespace Pal5.Core.Game
                     section.Positions[v] = position;
                     section.Normals[v] = normal;
                 }
+            }
+        }
+
+        // Accept only rigid, constant-speed half-turns about the model X axis.
+        // Sample the pose once at load. The frontend rotates the component,
+        // leaving the unskinned support and the vertex buffers untouched.
+        public bool TryReadRotor(Pal4Animation clip, out Vector3 pivot, out float degreesPerSecond)
+        {
+            pivot = default;
+            degreesPerSecond = 0;
+            if (clip.Duration <= 0 || clip.Tracks.Count != BoneCount) return false;
+            int bone = -1;
+            foreach (Pal5ActorSection section in _sections)
+            {
+                if (!section.IsSkinned) continue;
+                foreach (Pal5ActorVertex vertex in section.Vertices)
+                {
+                    int index = (byte)vertex.Indices;
+                    if (bone < 0) bone = index;
+                    if (index != bone || vertex.Weights != Vector4.UnitX) return false;
+                }
+            }
+            if (bone < 0 || bone >= _indexToFrame.Length) return false;
+            int frame = _indexToFrame[bone];
+            if (frame < 0) return false;
+
+            Sample(clip, 0);
+            Matrix4x4 initial = _world[frame];
+            pivot = initial.Translation;
+            initial.Translation = default;
+            for (int step = 1; step <= 8; step++)
+            {
+                SamplePose(clip, clip.Duration * step / 8f);
+                Matrix4x4 current = _world[frame];
+                if (Vector3.DistanceSquared(pivot, current.Translation) > 0.0001f) return false;
+                Matrix4x4 delta = Matrix4x4.Transpose(initial) * current;
+                float angle = MathF.Atan2(delta.M32, delta.M22);
+                if (step == 1) degreesPerSecond = MathF.CopySign(180f, angle) / clip.Duration;
+                float expected = MathF.CopySign(MathF.PI * step / 8f, degreesPerSecond);
+                if (MathF.Abs(delta.M11 - 1) > 0.0001f || MathF.Cos(angle - expected) < 0.9999f) return false;
+            }
+            return true;
+        }
+
+        private void SamplePose(Pal4Animation? clip, float time)
+        {
+            Array.Copy(_bindLocals, _local, _bindLocals.Length);
+            if (clip != null)
+            {
+                for (int i = 0; i < _trackFrames.Length; i++)
+                {
+                    _local[_trackFrames[i]] = clip.Sample(i, time);
+                }
+            }
+
+            foreach (int frame in _frameOrder)
+            {
+                int parent = _frames[frame].Parent;
+                _world[frame] = parent < 0 || parent == frame ? _local[frame] : _local[frame] * _world[parent];
             }
         }
 

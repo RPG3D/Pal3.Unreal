@@ -7,7 +7,7 @@ namespace Pal5.Core.Formats
     using System.Numerics;
 
     public sealed record Pal5WaterPlane(Vector3 Position, Vector3 RotationDegrees, Vector3 Scale,
-        Vector3 Color, float WaveScroll, float WaveTiling);
+        Vector3 Color, float WaveScroll, float WaveTiling, Vector3 WaveColor, float TransScale, float Crest);
 
     /// <summary>
     /// PAL5 <c>Map/&lt;map&gt;/envinfo.env</c>: ambient + sun colour, fog
@@ -22,9 +22,24 @@ namespace Pal5.Core.Formats
 
         public Vector3 Ambient { get; private init; }
         public Vector3 SunColor { get; private init; }
+        public float SunAzimuth { get; private init; }
+        public float SunElevation { get; private init; }
+        public float ShadowElevation { get; private init; }
+        public Vector3 SunRay => Ray(SunElevation);
+        public Vector3 ShadowRay => Ray(ShadowElevation);
+
+        private Vector3 Ray(float elevation)
+        {
+            float yaw = SunAzimuth * (MathF.PI / 180f);
+            float pitch = elevation * (MathF.PI / 180f);
+            return new Vector3(MathF.Sin(yaw) * MathF.Cos(pitch), -MathF.Sin(pitch),
+                MathF.Cos(yaw) * MathF.Cos(pitch));
+        }
+
         public Vector4 FogColor { get; private init; }
         public float FogParamA { get; private init; }
         public float FogParamB { get; private init; }
+        public int? SkyHeight { get; private init; }
         public uint SkyboxId { get; private init; }
         public Pal5WaterPlane[] WaterPlanes { get; private init; } = [];
 
@@ -44,14 +59,31 @@ namespace Pal5.Core.Formats
             uint U(int offset) => BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(GameBoxHeader + offset));
             byte B(int offset) => raw[GameBoxHeader + offset];
 
+            // The light uses the heading from the fixed header for both passes.
+            // Version 13 added a separate shadow elevation in the environment trailer.
+            uint version = BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(4));
+            float elevation = F(0x1c) is >= 0 and <= 90 ? F(0x1c) : 45f;
+            int trailer = 8 + (version >= 14 ? 16 : 0) + (version >= 15 ? 8 : 0) + (version >= 16 ? 4 : 0);
+            int shadow = version is >= 13 and <= 20 && raw.Length >= GameBoxHeader + FixedHeaderLength + trailer
+                ? BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(raw.Length - trailer + 4))
+                : -1;
+            // Sky placement uses the signed height after the shadow parameters.
+            // Leave older or shortened trailers on the original origin fallback.
+            int? height = version is 19 or 20 && raw.Length >= GameBoxHeader + FixedHeaderLength + trailer
+                ? BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(raw.Length - 4)) : null;
             return new Pal5EnvFile
             {
                 Ambient = new Vector3(F(0x00), F(0x04), F(0x08)),
                 SunColor = new Vector3(F(0x0c), F(0x10), F(0x14)),
-                FogColor = new Vector4(B(0x30) / 255f, B(0x31) / 255f, B(0x32) / 255f, B(0x33) / 255f),
+                SunAzimuth = float.IsFinite(F(0x18)) ? F(0x18) : 0f,
+                SunElevation = elevation,
+                ShadowElevation = shadow is >= 0 and <= 90 ? shadow : elevation,
+                // Packed D3DCOLOR (BGRA in the little-endian file).
+                FogColor = new Vector4(B(0x32) / 255f, B(0x31) / 255f, B(0x30) / 255f, B(0x33) / 255f),
                 FogParamA = F(0x38),
                 FogParamB = F(0x3c),
                 SkyboxId = U(0x40),
+                SkyHeight = height is >= -10000 and <= 10000 ? height : null,
                 WaterPlanes = ReadWaterPlanes(raw),
             };
         }
@@ -97,11 +129,16 @@ namespace Pal5.Core.Formats
                 Vector3 position = VectorAt(offset + 48);
                 Vector3 rotation = VectorAt(offset + 60);
                 Vector3 color = VectorAt(offset + 36);
-                float scroll = FloatAt(offset + 28);
-                float tiling = FloatAt(offset + 32);
+                // waterX2 vertex constants. +28/+32 are distortion strengths.
+                float scroll = FloatAt(offset + 16);
+                float tiling = FloatAt(offset + 20);
+                Vector3 wave = VectorAt(offset + 4);
+                float transScale = FloatAt(offset + 24);
+                float crest = version >= 17 ? FloatAt(offset + 108) : 0f;
                 if (!float.IsFinite(position.X + position.Y + position.Z + rotation.X + rotation.Y + rotation.Z +
-                                    color.X + color.Y + color.Z + scroll + tiling)) break;
-                planes.Add(new Pal5WaterPlane(position, rotation, scale, color, scroll, tiling));
+                                    color.X + color.Y + color.Z + scroll + tiling +
+                                      wave.X + wave.Y + wave.Z + transScale + crest)) break;
+                planes.Add(new Pal5WaterPlane(position, rotation, scale, color, scroll, tiling, wave, transScale, crest));
                 offset += recordSize;
             }
 

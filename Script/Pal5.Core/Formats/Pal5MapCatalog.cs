@@ -11,6 +11,7 @@ namespace Pal5.Core.Formats
         public float? DLit { get; init; }
         public float? Ambient { get; init; }
         public float? HDRExp { get; init; }
+        public float? ScatterExposure { get; init; }
         public float? HDRBright { get; init; }
         public int? UseFog { get; init; }
         public float[]? VolumeFog { get; init; }
@@ -48,6 +49,7 @@ namespace Pal5.Core.Formats
             string? name = null;
             float? sunX = null, sunY = null, sunZ = null;
             float? preLit = null, dLit = null, ambient = null, hdrExp = null, hdrBright = null, visLenScale = null;
+            float? scatterExposure = null;
             int? useFog = null, skyRot = null;
             float[]? volumeFog = null;
             var center = (X: 2560f, Z: 2560f);
@@ -71,6 +73,7 @@ namespace Pal5.Core.Formats
                         Ambient = ambient,
                         HDRExp = hdrExp,
                         HDRBright = hdrBright,
+                        ScatterExposure = scatterExposure,
                         UseFog = useFog,
                         VolumeFog = volumeFog,
                         SkyRot = skyRot,
@@ -84,6 +87,7 @@ namespace Pal5.Core.Formats
                 name = null;
                 sunX = sunY = sunZ = null;
                 preLit = dLit = ambient = hdrExp = hdrBright = visLenScale = null;
+                scatterExposure = null;
                 useFog = skyRot = null;
                 volumeFog = null;
                 center = (2560f, 2560f);
@@ -132,6 +136,10 @@ namespace Pal5.Core.Formats
                         break;
                     case "HDRExp":
                         if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out float he)) hdrExp = he;
+                        break;
+                    case "scatterExp":
+                        if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out float se) &&
+                            float.IsFinite(se)) scatterExposure = Math.Max(0f, se * 0.01f);
                         break;
                     case "HDRBright":
                         if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out float hb)) hdrBright = hb;

@@ -54,6 +54,10 @@ public partial class APal5Driver : AActor
     private AExponentialHeightFog? _fog;
     private ADirectionalLight? _sun;
     private float? _exposureOverride;
+    private UMaterialInstanceDynamic? _scatter;
+    private bool _scatterEnabled = true;
+    private bool _flareEnabled = true;
+    private bool _flareAvailable;
     // PAL5 reuses the host PAL3 level, which ships its own sun/skylight/fog.
     // Those are suppressed for the session and restored to engine defaults
     // on dispose (the bindings expose only SetIntensity, no getter).
@@ -70,6 +74,7 @@ public partial class APal5Driver : AActor
     private float _autoDialogSeconds;
     private bool _started;
     private bool _returnToLauncher;
+    private bool _capturePaused;
     private float _elapsed;
     private readonly HashSet<uint> _startedStoryScripts = new();
     private uint? _nextStoryScript;
@@ -81,6 +86,8 @@ public partial class APal5Driver : AActor
     public override void BeginPlay()
     {
         base.BeginPlay();
+        // Keep the capture hotkey available when the world clock is stopped.
+        TickableWhenPaused = true;
         try
         {
             StartStory(ResolveDataPath());
@@ -95,10 +102,18 @@ public partial class APal5Driver : AActor
     {
         base.Tick(deltaTime);
         if (!_started || _director == null || _context == null) return;
-        float dt = Math.Min(deltaTime, 0.1f);
-        _elapsed += dt;
         try
         {
+            if (_capturePaused && !UGameplayStatics.IsGamePaused()) _capturePaused = false;
+            if (UGameplayStatics.GetPlayerController(0)?.WasInputKeyJustPressed(Keys.P) == true &&
+                (_capturePaused || CanFreeze()))
+            {
+                SetCapturePause(!_capturePaused);
+                return;
+            }
+            if (_capturePaused || UGameplayStatics.IsGamePaused()) return;
+            float dt = Math.Min(deltaTime, 0.1f);
+            _elapsed += dt;
             if (_titleMenu != null)
             {
                 TickTitleMenu();
@@ -225,7 +240,7 @@ public partial class APal5Driver : AActor
         _cameraLens = _camera.AddComponentByClass<UCameraComponent>(false, new FTransform());
         _cameraLens.OverrideAspectRatioAxisConstraint = true;
         _cameraLens.AspectRatioAxisConstraint = EAspectRatioAxisConstraint.AspectRatio_MaintainYFOV;
-        _cameraLens.FieldOfView = 45f;
+        _cameraLens.FieldOfView = _context!.CameraFieldOfView;
         FPostProcessSettings display = _cameraLens.PostProcessSettings;
         // PAL5's D3D9 pipeline uses HDR + glow + dynamic eye adaptation
         // (Config/option.ini HDR=1 Glow=1; the apitrace shows 64x360 glow
@@ -239,6 +254,17 @@ public partial class APal5Driver : AActor
         display.ExpandGamut = 0;
         display.Override_BlueCorrection = true;
         display.BlueCorrection = 0.6f;
+        // Match the softer dark end of the retail HDR curve. Leave the
+        // highlights and per-map exposure independent of this correction.
+        if (hdr)
+        {
+            display.Override_ColorGamma = true;
+            display.ColorGamma = new FVector4(1, 1, 1, 1.06f);
+            display.Override_ColorContrast = true;
+            display.ColorContrast = new FVector4(1, 1, 1, 0.92f);
+            display.Override_ColorSaturation = true;
+            display.ColorSaturation = new FVector4(1, 1, 1, 0.90f);
+        }
         display.Override_AutoExposureMethod = true;
         display.MeteringMode = hdr ? EAutoExposureMethod.AEM_Histogram : EAutoExposureMethod.AEM_Manual;
         display.Override_AutoExposureApplyPhysicalCameraExposure = true;
@@ -372,12 +398,13 @@ public partial class APal5Driver : AActor
         _loading?.Dispose();
         _loading = Pal5LoadingScreen.Create(_data, scene);
         _sceneView ??= new Pal5SceneView(this);
-        _sceneView.BeginBuild(_data, scene);
+        _sceneView.BeginBuild(_data, scene, ambientScale);
         _hudMapName = _data.Config.MapName(scene.MapId) ?? scene.Name;
         _hudMapTimer = 6f;
         SuppressLevelLighting();
         if (Environment.GetEnvironmentVariable("PAL5_DISABLE_FOG") != "1") ApplyFog(scene.Env);
         ApplyLighting(scene);
+        ConfigureScatter(scene);
         _clips.Clear();
         _sceneLoading = true;
     }
@@ -577,7 +604,7 @@ public partial class APal5Driver : AActor
         _camera.SetActorRotation(new FRotator(ueLook - ueEye));
         if (_cameraLens != null) _cameraLens.FieldOfView = _context.CameraFieldOfView;
         _sceneView?.UpdateSky(eye);
-        _sceneView?.UpdateWater(_elapsed);
+        _sceneView?.UpdateSceneMotion(_elapsed);
         _weather?.Tick(_elapsed, _context, eye, look);
     }
 
@@ -775,6 +802,49 @@ public partial class APal5Driver : AActor
         return texture != null;
     }
 
+    private void ConfigureScatter(Pal5Scene scene)
+    {
+        if (_cameraLens == null) return;
+        if (_scatter != null) _cameraLens.RemoveBlendable(_scatter);
+        _scatter = null;
+        _flareAvailable = false;
+        if (scene.Env is not { SkyboxAssetId: not null } env ||
+            Environment.GetEnvironmentVariable("PAL5_DISABLE_SKY") == "1") return;
+        // 25745221 has exposure 0.03 even though the opening map omits
+        // scatterExp. An explicit zero in MapInfo still disables the pass.
+        float exposure = scene.Info?.ScatterExposure ?? 0.03f;
+        // Only the daylight dome 2003 is confirmed to draw this sun. Other
+        // skies may have a moon or no disc at all. Flare and scatter are independent.
+        bool daylight = env.SkyboxAssetId == 2003;
+        if (exposure <= 0f && !daylight) return;
+        var parent = UObject.StaticLoadObject<UMaterialInterface>(
+            "/Game/PAL5/Materials/M_Pal5Scatter.M_Pal5Scatter");
+        if (parent == null) return;
+        _scatter = MaterialLibrary.CreateDynamicMaterialInstance(parent);
+        if (_scatter == null) return;
+        Vector3 sun = -env.SunRay;
+        _scatter.SetVectorParameterValue(new UnrealSharp.Core.FName("SunDirection"),
+            new FLinearColor(sun.Z, -sun.X, sun.Y, 1));
+        UpdateScatterExposure(exposure);
+        _flareAvailable = daylight && _data != null && _sceneView?.BindSunTextures(_data, _scatter) == true;
+        UpdateFlare();
+        _scatter.SetScalarParameterValue(new UnrealSharp.Core.FName("SkyDistance"),
+            scene.Info?.VisLenScale is > 0f and < 50000f ? scene.Info.VisLenScale.Value : 3600f);
+        _cameraLens.AddOrUpdateBlendable(_scatter, 1f);
+    }
+
+    private void UpdateFlare() =>
+        _scatter?.SetScalarParameterValue(new UnrealSharp.Core.FName("FlareStrength"),
+            _flareAvailable && _flareEnabled ? 1f : 0f);
+
+    private void UpdateScatterExposure(float exposure)
+    {
+        // A paused camera keeps its cached blendable list. Update the bound
+        // MID directly so A/B captures can use the same frozen wind phase.
+        _scatter?.SetScalarParameterValue(new UnrealSharp.Core.FName("ScatterExposure"),
+            _scatterEnabled ? exposure : 0f);
+    }
+
     private void ApplyLighting(Pal5Scene scene)
     {
         if (scene.Env == null) return;
@@ -795,11 +865,8 @@ public partial class APal5Driver : AActor
         }
 
         if (_sun == null) return;
-        Vector3 direction = _data?.Maps.Find(scene.Name)?.SunDirection is float[] sun
-            ? new Vector3(sun[0], sun[1], sun[2])
-            : new Vector3(0.3f, 1f, 0.3f);
-        // A directional light's forward axis is the light travel direction.
-        FVector sunForward = Pal5SceneView.Pal5ToUnreal(-direction.X, -direction.Y, -direction.Z);
+        Vector3 direction = scene.Env.ShadowRay;
+        FVector sunForward = Pal5SceneView.Pal5ToUnreal(direction.X, direction.Y, direction.Z);
         _sun.SetActorRotation(new FRotator(sunForward));
         Pal5MapInfo? info = scene.Info;
         float dLit = info?.DLit ?? 0.6f;
@@ -810,11 +877,13 @@ public partial class APal5Driver : AActor
         // map with the old 3+4*DLit value.
         float sunScale = EnvFloat("PAL5_SUN_SCALE", 1f);
         _sun.LightComponent.Intensity = MathF.PI * Math.Clamp(dLit, 0f, 2f) * sunScale;
-        // Soften the sun's shadow edge; retail PAL5 lighting is much softer
-        // than UE's default 0.5-degree directional source.
         if (_sun.LightComponent is UDirectionalLightComponent directional)
         {
-            directional.SourceAngle = 2.5f;
+            // Keep the near cascade dense enough for the holes in the leaf atlas.
+            directional.SourceAngle = 0.5357f;
+            directional.DynamicShadowDistanceMovableLight = 2200f;
+            directional.NumDynamicShadowCascades = 3;
+            directional.DistributionExponent = 2f;
             UPal3AssetHelper.ConfigureVolumetricLight(_sun, 3f);
         }
 
@@ -859,6 +928,28 @@ public partial class APal5Driver : AActor
             ? parsed
             : fallback;
     }
+
+    private bool CanFreeze() => _started && !_returnToLauncher && !_sceneLoading &&
+        _context is { Scene: not null, MoviePlaying: false } && _context.SceneVersion == _shownSceneVersion &&
+        _titleMenu == null && _pauseMenu == null && _loading == null;
+
+    // Menu pause only suspends the director. RenderDoc needs the same world
+    // time on subsequent draws, including Time-driven material offsets.
+    private string SetCapturePause(bool freeze)
+    {
+        bool paused = UGameplayStatics.IsGamePaused();
+        if (!paused) _capturePaused = false;
+        if (freeze != _capturePaused)
+        {
+            if (freeze && (paused || !CanFreeze())) return "error: capture requires an active scene";
+            if (!UGameplayStatics.SetGamePaused(freeze)) return "error: world rejected pause change";
+            _capturePaused = freeze;
+        }
+        return CaptureStatus();
+    }
+
+    private string CaptureStatus() =>
+        FormattableString.Invariant($"freeze={(_capturePaused ? 1 : 0)} time={UGameplayStatics.TimeSeconds:F6}");
 
     private bool PauseRequested()
     {
@@ -1046,9 +1137,8 @@ public partial class APal5Driver : AActor
     private void ApplyFog(Pal5EnvFile? env)
     {
         if (env == null) return;
-        // MapInfo UseFog=0 means the retail map draws no distance fog at all
-        // (kuangfengzhai is one); adding the authored .env fog anyway washes
-        // the scene out and flattens the contrast.
+        // UseFog=0 disables the volume here. Retail props still blend
+        // distance fog in their shaders, including on Kuangfengzhai.
         if (_context?.Scene?.Info?.UseFog == 0)
         {
             if (_fog?.Component != null) _fog.Component.FogDensity = 0f;
@@ -1092,8 +1182,19 @@ public partial class APal5Driver : AActor
     {
         try
         {
+            if (_capturePaused && command is "advance" or "skip" or "step" or "pause" or "scene" or "story"
+                or "camera" or "warp" or "choice-pick" or "choice-demo" or "weather" or "filter" or "flag")
+                return "error: resume with freeze 0 before changing simulation";
             switch (command)
             {
+                case "freeze":
+                    return argument switch
+                    {
+                        "1" or "on" => SetCapturePause(true),
+                        "0" or "off" => SetCapturePause(false),
+                        "" or "status" => CaptureStatus(),
+                        _ => "usage: freeze [1|0|status]",
+                    };
                 case "status":
                     return Status();
                 case "advance":
@@ -1182,6 +1283,20 @@ public partial class APal5Driver : AActor
                     return "bad scene";
                 case "camera":
                     return SetCamera(argument);
+                case "flare":
+                    if (argument is "1" or "0")
+                    {
+                        _flareEnabled = argument == "1";
+                        UpdateFlare();
+                    }
+                    return $"flare={(_flareAvailable && _flareEnabled ? 1 : 0)} available={(_flareAvailable ? 1 : 0)}";
+                case "scatter":
+                    if (argument is "1" or "0" && _context?.Scene is { } scene)
+                    {
+                        _scatterEnabled = argument == "1";
+                        UpdateScatterExposure(scene.Info?.ScatterExposure ?? 0.03f);
+                    }
+                    return $"scatter={(_scatter != null && _scatterEnabled ? 1 : 0)}";
                 case "exposure":
                     if (!float.TryParse(argument, System.Globalization.NumberStyles.Float,
                             System.Globalization.CultureInfo.InvariantCulture, out float ev))
@@ -1192,6 +1307,9 @@ public partial class APal5Driver : AActor
                 case "grassshadow":
                     _sceneView?.SetGrassShadows(argument != "0");
                     return $"grassshadow {(argument != "0")}";
+                case "treeshadow":
+                    _sceneView?.SetTreeShadows(argument != "0");
+                    return $"treeshadow {(argument != "0")}";
                 case "terrashadow":
                     _sceneView?.SetTerrainShadows(argument != "0");
                     return $"terrashadow {(argument != "0")}";
@@ -1214,6 +1332,7 @@ public partial class APal5Driver : AActor
                 case "npcs":
                     return NpcStatus();
                 case "quit":
+                    if (_capturePaused) SetCapturePause(false);
                     _returnToLauncher = true;
                     return "quitting";
                 default:
@@ -1260,7 +1379,7 @@ public partial class APal5Driver : AActor
                $"look={_context.CameraLook.X:0},{_context.CameraLook.Y:0},{_context.CameraLook.Z:0} " +
                $"flag5001={_context.FlagGet(5001):0} finished={_context.Finished} " +
                $"lastmsg='{_context.LastMessage}' filter={_context.FilterTextureId} " +
-               $"loading={(_sceneLoading ? 1 : 0)}";
+               $"loading={(_sceneLoading ? 1 : 0)} {CaptureStatus()}";
     }
 
     private string Step(int frames)
@@ -1335,6 +1454,7 @@ public partial class APal5Driver : AActor
 
     private void DisposeSession()
     {
+        if (_capturePaused) SetCapturePause(false);
         if (_director != null)
         {
             _director.Context.MarkFinished();
@@ -1382,6 +1502,7 @@ public partial class APal5Driver : AActor
         _movies = null;
         foreach (UTexture2D portrait in _portraits.Values) UPal3AssetHelper.ReleaseTransientAsset(portrait);
         _portraits.Clear();
+        _scatter = null;
         if (_camera is { } camera && camera.IsValid()) camera.DestroyActor();
         _camera = null;
         _cameraLens = null;

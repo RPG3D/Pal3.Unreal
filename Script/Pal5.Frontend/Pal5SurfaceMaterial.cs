@@ -2,6 +2,7 @@ using UnrealSharp.Core;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
 using Pal5.Core.Formats;
+using System.Numerics;
 
 namespace ManagedSharpDemo;
 
@@ -22,6 +23,10 @@ internal static class Pal5SurfaceMaterial
         string name = variant switch
         {
             "sky" => "M_Pal5Sky",
+            "beam" => "M_Pal5Beam",
+            "falls" => "M_Pal5Falls",
+            "spray" => "M_Pal5Spray",
+            "tree" => "M_Pal5Tree",
             "masked" => lit ? "M_Pal5MaskedLit" : "M_Pal5Masked",
             "translucent" => "M_Pal5Trans",
             _ => lit
@@ -39,8 +44,8 @@ internal static class Pal5SurfaceMaterial
             string fallback = variant switch
             {
                 "sky" => "M_Pal4Surface_Sky",
-                "masked" => "M_Pal4Surface_Masked",
-                "translucent" => "M_Pal4Surface_Trans",
+                "masked" or "tree" => "M_Pal4Surface_Masked",
+                "translucent" or "falls" or "spray" or "beam" => "M_Pal4Surface_Trans",
                 _ => "M_Pal4Surface",
             };
             parent = UObject.StaticLoadObject<UMaterialInterface>($"/Game/PAL4/Materials/{fallback}.{fallback}");
@@ -67,12 +72,12 @@ internal static class Pal5SurfaceMaterial
         if (parent == null) return null;
         UMaterialInstanceDynamic? material = MaterialLibrary.CreateDynamicMaterialInstance(parent);
         if (material == null) return null;
-        if (waves != null)
-        {
-            material.SetTextureParameterValue(new FName("Waves"), waves);
-            material.SetScalarParameterValue(new FName("WaveWeight"), 1f);
-        }
-        material.SetScalarParameterValue(new FName("WaveScroll"), plane.WaveScroll);
+        if (waves != null) material.SetTextureParameterValue(new FName("Waves"), waves);
+        material.SetVectorParameterValue(new FName("WaveParams"),
+            new FLinearColor(plane.WaveScroll, plane.Crest, waves == null ? 0f : 1f, 1f));
+        material.SetVectorParameterValue(new FName("WaveColor"),
+            new FLinearColor(plane.WaveColor.X, plane.WaveColor.Y, plane.WaveColor.Z, 1f));
+        material.SetScalarParameterValue(new FName("TransScale"), MathF.Max(plane.TransScale, 0f));
         material.SetVectorParameterValue(new FName("WaterTint"),
             new FLinearColor(plane.Color.X, plane.Color.Y, plane.Color.Z, 1f));
         return material;
@@ -84,7 +89,7 @@ internal static class Pal5SurfaceMaterial
     /// original 512px terrain detail at the cost of four samples per pixel.
     /// </summary>
     public static UMaterialInstanceDynamic? CreateTerrainSplat(
-        IReadOnlyList<UTexture2D?> layers, UTexture2D weightMap, float? ambientOverride = null)
+        IReadOnlyList<UTexture2D?> layers, UTexture2D weightMap, Vector3 ambient, Vector3 fill, float directStrength)
     {
         UMaterialInterface? parent = UObject.StaticLoadObject<UMaterialInterface>(
             "/Game/PAL5/Materials/M_Pal5TerrainSplat.M_Pal5TerrainSplat");
@@ -98,26 +103,42 @@ internal static class Pal5SurfaceMaterial
         }
 
         material.SetTextureParameterValue(new FName("WeightMap"), weightMap);
-        material.SetScalarParameterValue(AmbientParameter, ambientOverride ?? Ambient);
+        material.SetScalarParameterValue(new FName("DirectStrength"), directStrength);
+        ApplySceneLight(material, ambient, fill);
         return material;
     }
 
-    /// <summary>
-    /// Retail grass shading: unlit <c>grass * max(lightMap.r, 0.2) * ambColor</c>
-    /// (grass.psh). The light map is sampled with the grass mesh's second UV
-    /// (world/320), matching the original's terrain lookup per tuft.
-    /// </summary>
-    public static UMaterialInstanceDynamic? CreateGrass(
-        UTexture2D diffuse, UTexture2D? lightMap, FLinearColor ambientColor)
+    public static void ApplySceneLight(UMaterialInterface material, Vector3 ambient, Vector3 fill)
     {
-        UMaterialInterface? parent = UObject.StaticLoadObject<UMaterialInterface>(
-            "/Game/PAL5/Materials/M_Pal5Grass.M_Pal5Grass");
+        if (material is not UMaterialInstanceDynamic mid) return;
+        // Approximate the retail display-space product in UE's linear lighting.
+        mid.SetScalarParameterValue(AmbientParameter, 1f);
+        mid.SetVectorParameterValue(new FName("SceneAmbient"),
+            new FLinearColor(ambient.X * ambient.X, ambient.Y * ambient.Y, ambient.Z * ambient.Z, 1f));
+        mid.SetVectorParameterValue(new FName("SceneFill"), new FLinearColor(fill.X, fill.Y, fill.Z, 1f));
+    }
+
+    public static void ApplyPropFog(UMaterialInterface material, Pal5EnvFile env, float range)
+    {
+        if (material is not UMaterialInstanceDynamic mid) return;
+        float start = env.FogParamA * range;
+        float length = (env.FogParamB - env.FogParamA) * range;
+        if (!float.IsFinite(start + length) || length < 1f) return;
+        mid.SetVectorParameterValue(new FName("PropFog"),
+            new FLinearColor(env.FogColor.X, env.FogColor.Y, env.FogColor.Z, 1));
+        mid.SetVectorParameterValue(new FName("FogSpan"), new FLinearColor(start, 1f / length, 0, 0));
+    }
+
+    public static UMaterialInstanceDynamic? CreateGrass(UTexture2D diffuse, float shade, float sunGain, bool edge)
+    {
+        string name = edge ? "M_Pal5GrassEdge" : "M_Pal5Grass";
+        UMaterialInterface? parent = UObject.StaticLoadObject<UMaterialInterface>($"/Game/PAL5/Materials/{name}.{name}");
         if (parent == null) return null;
         UMaterialInstanceDynamic material = MaterialLibrary.CreateDynamicMaterialInstance(parent)
             ?? throw new InvalidOperationException("Cannot create PAL5 grass material.");
         material.SetTextureParameterValue(Diffuse, diffuse);
-        if (lightMap != null) material.SetTextureParameterValue(new FName("LightMap"), lightMap);
-        material.SetVectorParameterValue(new FName("AmbientColor"), ambientColor);
+        material.SetScalarParameterValue(new FName("Shade"), shade);
+        material.SetScalarParameterValue(new FName("SunGain"), sunGain);
         return material;
     }
 }

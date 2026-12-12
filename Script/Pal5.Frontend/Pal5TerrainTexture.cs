@@ -7,7 +7,6 @@ using Pal5.Core.Game;
 /// <summary>
 /// CPU-composites one terrain patch's up-to-four overlay textures using the
 /// block's 64x64 <c>.alp</c> weight raster. The GPU normally blends the layers.
-/// The CPU composite also supplies the current grass light-atlas approximation.
 /// </summary>
 internal static class Pal5TerrainTexture
 {
@@ -63,99 +62,6 @@ internal static class Pal5TerrainTexture
         }
 
         return new Splat { Layers = layers, Weights = weights };
-    }
-
-    /// <summary>
-    /// Builds the per-block grass light atlas used by the retail UV1 lookup.
-    /// grass generator 0x6d4510 computes u = (local/320)*16/18 + 1/18, i.e. a
-    /// 16x16 cell grid with a one-texel border per 320u patch, sampled at
-    /// 20-unit cell resolution. The atlas packs 16x16 patches into
-    /// 288x288 (18 texels per patch); each cell holds the terrain splat colour
-    /// boosted by 0.12 + 2.2*v (the retail light map is brighter than albedo).
-    /// </summary>
-    public const int LightAtlasSize = 288;
-
-    public static byte[] CreateLightAtlas()
-    {
-        int size = LightAtlasSize;
-        var map = new byte[size * size * 4];
-        for (int i = 0; i < map.Length; i += 4)
-        {
-            map[i] = map[i + 1] = map[i + 2] = 180;
-            map[i + 3] = 255;
-        }
-
-        return map;
-    }
-
-    public static void BakeGrassLightPatch(Pal5GameData data, Pal5MapBlock block, Pal5TerrainPatch patch,
-        Dictionary<int, DdsImage?> cache, byte[] map)
-    {
-        const int PatchTexels = 18;
-        const int size = LightAtlasSize;
-        int px = patch.BlockColumn;
-        int pz = patch.BlockRow;
-        byte[] rgba;
-        try { rgba = Bake(data, block, patch, cache); }
-        catch (InvalidDataException) { return; }
-        const int cell = 8; // 128px bake / 16 cells
-        for (int cz = 0; cz < 16; cz++)
-        {
-            for (int cx = 0; cx < 16; cx++)
-            {
-                long r = 0, g = 0, b = 0;
-                for (int sy = 0; sy < cell; sy++)
-                {
-                    for (int sx = 0; sx < cell; sx++)
-                    {
-                        int o = ((cz * cell + sy) * 128 + (cx * cell + sx)) * 4;
-                        r += rgba[o]; g += rgba[o + 1]; b += rgba[o + 2];
-                    }
-                }
-
-                float rr = 30f + 2.2f * (r / (float)(cell * cell));
-                float gg = 30f + 2.2f * (g / (float)(cell * cell));
-                float bb = 30f + 2.2f * (b / (float)(cell * cell));
-                int ax = px * PatchTexels + cx + 1;
-                int az = pz * PatchTexels + cz + 1;
-                int o2 = (az * size + ax) * 4;
-                map[o2] = (byte)Math.Clamp(rr, 0f, 255f);
-                map[o2 + 1] = (byte)Math.Clamp(gg, 0f, 255f);
-                map[o2 + 2] = (byte)Math.Clamp(bb, 0f, 255f);
-                map[o2 + 3] = 255;
-            }
-        }
-
-        // One-texel border: the retail UV1 covers 1/18..17/18, clamping
-        // the patch edge into the duplicate border texels.
-        for (int i = 0; i < 16; i++)
-        {
-            int sx = px * PatchTexels + i + 1;
-            int sz = pz * PatchTexels + i + 1;
-            CopyTexel(map, size, px * PatchTexels, sz, px * PatchTexels + 1, sz);
-            CopyTexel(map, size, px * PatchTexels + 17, sz, px * PatchTexels + 16, sz);
-            CopyTexel(map, size, sx, pz * PatchTexels, sx, pz * PatchTexels + 1);
-            CopyTexel(map, size, sx, pz * PatchTexels + 17, sx, pz * PatchTexels + 16);
-        }
-
-        CopyTexel(map, size, px * PatchTexels, pz * PatchTexels,
-            px * PatchTexels + 1, pz * PatchTexels + 1);
-        CopyTexel(map, size, px * PatchTexels + 17, pz * PatchTexels,
-            px * PatchTexels + 16, pz * PatchTexels + 1);
-        CopyTexel(map, size, px * PatchTexels, pz * PatchTexels + 17,
-            px * PatchTexels + 1, pz * PatchTexels + 16);
-        CopyTexel(map, size, px * PatchTexels + 17, pz * PatchTexels + 17,
-            px * PatchTexels + 16, pz * PatchTexels + 16);
-    }
-
-    private static void CopyTexel(byte[] map, int size, int dstX, int dstZ, int srcX, int srcZ)
-    {
-        int dst = (dstZ * size + dstX) * 4;
-        int src = (srcZ * size + srcX) * 4;
-        map[dst] = map[src];
-        map[dst + 1] = map[src + 1];
-        map[dst + 2] = map[src + 2];
-        map[dst + 3] = 255;
     }
 
     /// <summary>Encodes a linear 0..255 weight for an sRGB sampler.</summary>

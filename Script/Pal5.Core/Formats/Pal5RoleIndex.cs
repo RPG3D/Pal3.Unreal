@@ -1,23 +1,23 @@
 namespace Pal5.Core.Formats
 {
     using System;
+    using System.Buffers.Binary;
     using System.Collections.Generic;
     using System.IO;
-    using System.Text;
     using Pal5.Core.Archive;
 
     /// <summary>One <c>role_0N.bin</c> asset entry (model path + folder).</summary>
     public sealed record Pal5AssetItem(uint Id, string FilePath, string Folder)
     {
+        public string UvAnimationPath { get; init; } = string.Empty;
+        public string? PropAnimationPath { get; internal set; }
         public string NormalizedPath => FilePath.Replace('\\', '/');
     }
 
     /// <summary>
     /// PAL5 <c>Config/role_00.bin</c> .. <c>role_05.bin</c> asset index.
-    /// Layout (LE): u32 magic 0x87654321, u32 version, u32 itemCount,
-    /// u32 headerPadding[4], then <c>itemCount</c> entries:
-    /// u32 id, u32 unknown[17], f32 unknown[3], four NUL-terminated GBK
-    /// strings (filePath, folder, unused, unused).
+    /// Version 105 ends with two tables of (id, offset, size), first the
+    /// models and then the animation groups. Model records are variable length.
     /// </summary>
     public sealed class Pal5RoleIndex
     {
@@ -54,33 +54,56 @@ namespace Pal5.Core.Formats
 
         private void ParseFile(byte[] data)
         {
-            int offset = 0;
-            uint magic = ReadU32(data, ref offset);
-            if (magic != 0x87654321)
-            {
-                throw new InvalidDataException($"PAL5 role index bad magic 0x{magic:x8}");
-            }
+            if (data.Length < 28 || BitConverter.ToUInt32(data) != 0x87654321)
+                throw new InvalidDataException("Invalid PAL5 role header");
+            if (BitConverter.ToUInt32(data, 4) < 105) return;
+            uint models = BitConverter.ToUInt32(data, 8);
+            uint groups = BitConverter.ToUInt32(data, 12);
+            uint table = BitConverter.ToUInt32(data, 24);
+            if (table < 28 || table + 12UL * (models + (ulong)groups) > (ulong)data.Length)
+                throw new InvalidDataException("Invalid PAL5 role index bounds");
 
-            uint version = ReadU32(data, ref offset);
-            uint count = ReadU32(data, ref offset);
-            if (version < 105) return;
-
-            offset += 4 * sizeof(uint); // header padding
-
-            for (uint i = 0; i < count && offset + 88 <= data.Length; i++)
+            int offset = (int)table;
+            for (uint i = 0; i < models + groups; i++)
             {
                 uint id = ReadU32(data, ref offset);
-                offset += 17 * sizeof(uint);
-                offset += 3 * sizeof(float);
+                uint start = ReadU32(data, ref offset);
+                uint length = ReadU32(data, ref offset);
+                if (start < 28 || (ulong)start + length > table) continue;
+                ReadOnlySpan<byte> record = data.AsSpan((int)start, (int)length);
+                if (i >= models)
+                {
+                    // Several props share a folder and animation number. Bind
+                    // single-clip groups by asset id rather than folder.
+                    if (record.Length <= 44 || BinaryPrimitives.ReadUInt32LittleEndian(record) != 1 ||
+                        Find(id) is not { } item) continue;
+                    record = record[44..];
+                    string path = ReadString(ref record).Replace('\\', '/');
+                    if (path.Equals(Path.ChangeExtension(item.NormalizedPath, ".anm"), StringComparison.OrdinalIgnoreCase))
+                        item.PropAnimationPath = path;
+                    continue;
+                }
 
-                string filePath = Pal5Gbk.ReadCString(data, ref offset);
-                string folder = Pal5Gbk.ReadCString(data, ref offset);
-                Pal5Gbk.ReadCString(data, ref offset);
-                Pal5Gbk.ReadCString(data, ref offset);
-
-                if (filePath.Length == 0) continue;
-                _byId.TryAdd(id, new Pal5AssetItem(id, filePath, folder));
+                if (record.Length < 84 || BinaryPrimitives.ReadUInt32LittleEndian(record) != id) continue;
+                uint links = BinaryPrimitives.ReadUInt32LittleEndian(record[80..]);
+                if (links > (record.Length - 84) / 28) continue;
+                record = record[(84 + (int)links * 28)..];
+                string filePath = ReadString(ref record);
+                string folder = ReadString(ref record);
+                ReadString(ref record);
+                string uv = ReadString(ref record).Replace('\\', '/');
+                if (filePath.Length != 0)
+                    _byId.TryAdd(id, new Pal5AssetItem(id, filePath, folder) { UvAnimationPath = uv });
             }
+        }
+
+        private static string ReadString(ref ReadOnlySpan<byte> record)
+        {
+            int end = record.IndexOf((byte)0);
+            if (end < 0) return string.Empty;
+            string value = Pal5Gbk.Decode(record[..end]);
+            record = record[(end + 1)..];
+            return value;
         }
 
         /// <summary>

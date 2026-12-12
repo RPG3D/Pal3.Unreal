@@ -113,7 +113,8 @@ namespace Pal5.Core.Game
         public Vector3 CameraLook { get; private set; }
         public float FadeAlpha => _fadeAlpha;
         public bool FadeWhite { get; private set; }
-        public float CameraFieldOfView { get; private set; } = 45f;
+        // Retail projection m00=1.5 at 16:9. UE expects the horizontal angle.
+        public float CameraFieldOfView { get; private set; } = 2f * MathF.Atan(1f / 1.5f) * 180f / MathF.PI;
         public float MotionSpeed { get; private set; } = 1f;
         public bool WideScreen { get; private set; }
         public int QuestId { get; private set; }

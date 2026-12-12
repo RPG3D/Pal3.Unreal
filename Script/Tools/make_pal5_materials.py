@@ -53,7 +53,11 @@ def surface(name, masked=False, translucent=False, sky=False):
                    parameter_name="Diffuse", texture=white)
 
     if sky:
-        mel.connect_material_property(diffuse, "RGB", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+        # Compensate for blue highlights compressed by the display curve.
+        sky_color = custom_expression(material, -260, -100, "Sky display conversion",
+                                      {"SkyRGB": (diffuse, "RGB")},
+                                      "return SkyRGB * float3(0.84, 1.04, 1.32);")
+        mel.connect_material_property(sky_color, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     elif translucent:
         mel.connect_material_property(diffuse, "RGB", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
         mel.connect_material_property(diffuse, "A", unreal.MaterialProperty.MP_OPACITY)
@@ -81,18 +85,9 @@ def surface_lit(name, masked=False):
         raise RuntimeError("Cannot load the engine white texture.")
     diffuse = node(material, unreal.MaterialExpressionTextureSampleParameter2D, -600, -100,
                    parameter_name="Diffuse", texture=white)
-    mel.connect_material_property(diffuse, "RGB", unreal.MaterialProperty.MP_BASE_COLOR)
+    scene_lighting(material, diffuse, "RGB", prop=True)
     if masked:
         mel.connect_material_property(diffuse, "A", unreal.MaterialProperty.MP_OPACITY_MASK)
-
-    # PAL5 ships no ambient probe; a constant ambient term keeps shadowed
-    # characters/terrain from going pure black under the single sun light.
-    ambient = node(material, unreal.MaterialExpressionScalarParameter, -600, 60,
-                   parameter_name="Ambient", default_value=0.45)
-    tint = node(material, unreal.MaterialExpressionMultiply, -320, 40)
-    mel.connect_material_expressions(diffuse, "RGB", tint, "A")
-    mel.connect_material_expressions(ambient, "", tint, "B")
-    mel.connect_material_property(tint, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
 
     roughness = node(material, unreal.MaterialExpressionConstant, -600, 160)
     roughness.set_editor_property("r", 0.9)
@@ -121,15 +116,8 @@ def surface_normal(name):
     normal = node(material, unreal.MaterialExpressionTextureSampleParameter2D, -700, -420,
                   parameter_name="NormalMap", texture=normal_default or white)
     normal.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
-    mel.connect_material_property(diffuse, "RGB", unreal.MaterialProperty.MP_BASE_COLOR)
+    scene_lighting(material, diffuse, "RGB", prop=True)
     mel.connect_material_property(normal, "RGB", unreal.MaterialProperty.MP_NORMAL)
-
-    ambient = node(material, unreal.MaterialExpressionScalarParameter, -700, 100,
-                   parameter_name="Ambient", default_value=0.45)
-    tint = node(material, unreal.MaterialExpressionMultiply, -360, 40)
-    mel.connect_material_expressions(diffuse, "RGB", tint, "A")
-    mel.connect_material_expressions(ambient, "", tint, "B")
-    mel.connect_material_property(tint, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
 
     roughness = node(material, unreal.MaterialExpressionConstant, -700, 200)
     roughness.set_editor_property("r", 0.9)
@@ -138,6 +126,158 @@ def surface_normal(name):
     specular.set_editor_property("r", 0.1)
     mel.connect_material_property(specular, "", unreal.MaterialProperty.MP_SPECULAR)
 
+    if not unreal.EditorAssetLibrary.save_loaded_asset(material):
+        raise RuntimeError(f"Cannot save material {DIRECTORY}/{name}")
+
+
+def custom_expression(material, x, y, description, sources, code):
+    expression = node(material, unreal.MaterialExpressionCustom, x, y,
+                      description=description, output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    inputs = []
+    for pin in sources:
+        value = unreal.CustomInput()
+        value.set_editor_property("input_name", pin)
+        inputs.append(value)
+    expression.set_editor_property("inputs", inputs)
+    expression.set_editor_property("code", code)
+    for pin, (source, output) in sources.items():
+        if not unreal.MaterialEditingLibrary.connect_material_expressions(source, output, expression, pin):
+            raise RuntimeError(f"Cannot connect {description} input {pin}")
+    return expression
+
+
+def scene_lighting(material, albedo, output, prop=False):
+    mel = unreal.MaterialEditingLibrary
+    ambient = node(material, unreal.MaterialExpressionVectorParameter, 70, 550,
+                   parameter_name="SceneAmbient", default_value=unreal.LinearColor(1, 1, 1, 1))
+    gain = node(material, unreal.MaterialExpressionScalarParameter, 70, 770,
+                parameter_name="Ambient", default_value=0.45)
+    lighting = node(material, unreal.MaterialExpressionTextureCoordinate, 50, -240, coordinate_index=2)
+    fill = node(material, unreal.MaterialExpressionVectorParameter, 50, -440,
+                parameter_name="SceneFill", default_value=unreal.LinearColor(0, 0, 0, 1))
+    if prop:
+        direct = custom_expression(material, 340, -200, "Scene direct light", {
+            "Albedo": (albedo, output), "Terms": (lighting, ""), "FillColor": (fill, "RGB")
+        }, "return Albedo * (1.0 + Terms.x + Terms.y * FillColor);")
+    else:
+        strength = node(material, unreal.MaterialExpressionScalarParameter, 50, -610,
+                        parameter_name="DirectStrength", default_value=0.6)
+        direct = custom_expression(material, 340, -200, "Terrain direct light", {
+            "Albedo": (albedo, output), "Terms": (lighting, ""), "FillColor": (fill, "RGB"),
+            "FloorRGB": (ambient, "RGB"), "SunPower": (strength, "")
+        }, """
+float3 daylight = sqrt(max(FloorRGB, 0)) + SunPower * Terms.x + FillColor * saturate(5 * Terms.x);
+// UE multiplies BaseColor by the projected cosine and sunlight intensity.
+return Albedo * max(daylight * daylight - FloorRGB, 0) / max(SunPower * Terms.y, 0.01);
+""")
+    indirect = node(material, unreal.MaterialExpressionMultiply, 350, 420)
+    mel.connect_material_expressions(albedo, output, indirect, "A")
+    mel.connect_material_expressions(ambient, "RGB", indirect, "B")
+    emissive = node(material, unreal.MaterialExpressionMultiply, 570, 530)
+    mel.connect_material_expressions(indirect, "", emissive, "A")
+    mel.connect_material_expressions(gain, "", emissive, "B")
+    if prop:
+        # The original blends fog in display space after shadow evaluation.
+        # UE shades the sun later, so attenuate it separately from ambient.
+        depth = node(material, unreal.MaterialExpressionPixelDepth, 330, 810)
+        span = node(material, unreal.MaterialExpressionVectorParameter, 330, 980,
+                    parameter_name="FogSpan", default_value=unreal.LinearColor(0, 0, 0, 0))
+        tint = node(material, unreal.MaterialExpressionVectorParameter, 330, 1180,
+                    parameter_name="PropFog", default_value=unreal.LinearColor(0, 0, 0, 0))
+        direct = custom_expression(material, 850, -200, "Prop sun transmission", {
+            "Source": (direct, ""), "Depth": (depth, ""), "Span": (span, "RGB")
+        }, "return Source * (1 - saturate((Depth - Span.x) * Span.y));")
+        emissive = custom_expression(material, 850, 590, "Prop distance fog", {
+            "Source": (emissive, ""), "Tint": (tint, "RGB"), "Depth": (depth, ""), "Span": (span, "RGB")
+        }, """
+float f = saturate((Depth - Span.x) * Span.y);
+float3 display = lerp(sqrt(max(0, Source)), Tint, f);
+return display * display;
+""")
+    mel.connect_material_property(direct, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    mel.connect_material_property(emissive, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+
+
+def tree_material(name):
+    material = get_or_create(name)
+    mel = unreal.MaterialEditingLibrary
+    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
+    material.set_editor_property("two_sided", True)
+    material.set_editor_property("opacity_mask_clip_value", 0.4)
+    diffuse = node(material, unreal.MaterialExpressionTextureSampleParameter2D, -1050, -450,
+                   parameter_name="Diffuse", texture=unreal.load_asset(WHITE_TEXTURE))
+    tint = node(material, unreal.MaterialExpressionVertexColor, -1050, -180)
+    corner = node(material, unreal.MaterialExpressionTextureCoordinate, -1050, 160, coordinate_index=1)
+    sun = node(material, unreal.MaterialExpressionVectorParameter, -1050, -710, parameter_name="ToSun")
+    # D3D9 tree.vsh has two diffuse terms, one from the crown and one from
+    # the five card normals. Interpolate the result, not the normals.
+    light = custom_expression(material, -740, -640, "Leaf vertex lighting", {
+        "Corner": (corner, ""), "Crown": (tint, ""), "Sun": (sun, "RGB"),
+    }, """
+float2 side = sign(Corner);
+float3 normal = normalize(-side.x * ResolvedView.ViewRight + side.y * ResolvedView.ViewUp
+                          - 0.2 * ResolvedView.ViewForward);
+return Crown.rgb * 2 + max(0, dot(normal, Sun));
+""")
+    interp = node(material, unreal.MaterialExpressionVertexInterpolator, -450, -630)
+    if not mel.connect_material_expressions(light, "", interp, ""):
+        raise RuntimeError("Cannot connect tree lighting interpolator")
+    depth = node(material, unreal.MaterialExpressionPixelDepth, -450, -900)
+    span = node(material, unreal.MaterialExpressionVectorParameter, -450, -1100,
+                parameter_name="FogSpan", default_value=unreal.LinearColor(0, 0, 0, 0))
+    fog = node(material, unreal.MaterialExpressionVectorParameter, -450, -1300,
+               parameter_name="PropFog", default_value=unreal.LinearColor(0, 0, 0, 0))
+    color = custom_expression(material, -180, -440, "Display-space canopy lighting", {
+        "Leaf": (diffuse, "RGB"), "Light": (interp, ""), "Depth": (depth, ""),
+        "Span": (span, "RGB"), "FogRGB": (fog, "RGB")
+    }, """
+float3 color = lerp(sqrt(max(Leaf, 0)) * Light * 1.04, FogRGB, saturate((Depth - Span.x) * Span.y));
+return color * color;
+""")
+    mel.connect_material_property(color, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+
+    # The retail tree shadow rejects alpha below 0.8. Keep the main pass softer.
+    mask = node(material, unreal.MaterialExpressionShadowReplace, -340, -180)
+    shadow_alpha = node(material, unreal.MaterialExpressionMultiply, -640, -100, const_b=0.5)
+    mel.connect_material_expressions(diffuse, "A", shadow_alpha, "A")
+    mel.connect_material_expressions(diffuse, "A", mask, "Default")
+    mel.connect_material_expressions(shadow_alpha, "", mask, "Shadow")
+    mel.connect_material_property(mask, "", unreal.MaterialProperty.MP_OPACITY_MASK)
+
+    # Static vertices are already light-facing. UV1 stores signed corner distances.
+    right = node(material, unreal.MaterialExpressionVectorParameter, -1050, 300, parameter_name="ShadowRight")
+    up = node(material, unreal.MaterialExpressionVectorParameter, -1050, 480, parameter_name="ShadowUp")
+    # Recompute bend from each pass's own expanded corner. Retail c15
+    # supplies two phases and two varying amplitudes. The oscillators below
+    # approximate the captured envelopes without ticking individual trees.
+    wind = node(material, unreal.MaterialExpressionTextureCoordinate, -1050, 750, coordinate_index=2)
+    center = node(material, unreal.MaterialExpressionTextureCoordinate, -1050, 930, coordinate_index=3)
+    time = node(material, unreal.MaterialExpressionTime, -1050, 1110)
+    sources = {"Corner": (corner, ""), "WindParams": (wind, ""), "CenterXY": (center, ""),
+               "Seconds": (time, ""), "Seed": (tint, "A"),
+               "LightRight": (right, "RGB"), "LightUp": (up, "RGB")}
+    motion = """
+float3 base = Corner.x * LightRight + Corner.y * LightUp;
+float3 expanded = Corner.x * axisX + Corner.y * axisY;
+float2 delta = abs(CenterXY + float2(-expanded.y, expanded.z));
+float bend = (delta.x * 0.5 + delta.y) * 0.01 * WindParams.x;
+float phase = Seed * 6.2831853;
+float gust = 0.5 + 0.5 * sin(Seconds * 0.48 + phase);
+float primary = Seconds * 0.52 + phase;
+float secondary = (Seconds * 0.83 + phase) * WindParams.y;
+float2 drift = float2(cos(primary), sin(primary + 0.5)) * (1 + gust)
+             + float2(cos(secondary), sin(secondary + 0.5)) * (0.44 - gust * 0.24);
+return expanded - base + bend * (drift.x * axisX + drift.y * axisY);
+"""
+    main = custom_expression(material, -560, 140, "View-facing wind", sources,
+                             "float3 axisX = -ResolvedView.ViewRight, axisY = ResolvedView.ViewUp;" + motion)
+    shadow = custom_expression(material, -560, 700, "Shadow wind", sources,
+                               "float3 axisX = LightRight, axisY = LightUp;" + motion)
+    switch = node(material, unreal.MaterialExpressionShadowReplace, -220, 300)
+    mel.connect_material_expressions(main, "", switch, "Default")
+    mel.connect_material_expressions(shadow, "", switch, "Shadow")
+    mel.connect_material_property(switch, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
     if not unreal.EditorAssetLibrary.save_loaded_asset(material):
         raise RuntimeError(f"Cannot save material {DIRECTORY}/{name}")
 
@@ -185,15 +325,11 @@ def terrain_splat(name):
     vertex_color = node(material, unreal.MaterialExpressionVertexColor, -240, 420)
     lit_total = node(material, unreal.MaterialExpressionMultiply, 60, 0)
     mel.connect_material_expressions(total, "", lit_total, "A")
-    mel.connect_material_expressions(vertex_color, "RGB", lit_total, "B")
-    mel.connect_material_property(lit_total, "", unreal.MaterialProperty.MP_BASE_COLOR)
-
-    ambient = node(material, unreal.MaterialExpressionScalarParameter, -100, 200,
-                   parameter_name="Ambient", default_value=0.45)
-    emissive = node(material, unreal.MaterialExpressionMultiply, 220, 60)
-    mel.connect_material_expressions(lit_total, "", emissive, "A")
-    mel.connect_material_expressions(ambient, "", emissive, "B")
-    mel.connect_material_property(emissive, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    # The combined VertexColor output is unnamed in UE 5.9. "RGB" fails
+    # silently and leaves the multiplier at 1, losing the entire .mp bake.
+    if not mel.connect_material_expressions(vertex_color, "", lit_total, "B"):
+        raise RuntimeError("Cannot connect PAL5 terrain prelight")
+    scene_lighting(material, lit_total, "")
 
     roughness = node(material, unreal.MaterialExpressionConstant, -100, 340)
     roughness.set_editor_property("r", 0.9)
@@ -206,41 +342,73 @@ def terrain_splat(name):
         raise RuntimeError(f"Cannot save material {DIRECTORY}/{name}")
 
 
-def grass_material(name):
-    """Retail grass.psh model: grass * max(lightMap.r, 0.2) * ambColor, masked."""
+def grass_material(name, edge=False):
+    """Use grass_sm shading, including shadow attenuation and distance fog."""
     material = get_or_create(name)
     mel = unreal.MaterialEditingLibrary
-    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
-    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
-    material.set_editor_property("opacity_mask_clip_value", 0.5)
+    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
+    material.set_editor_property("tangent_space_normal", False)
+    if edge:
+        material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+        material.set_editor_property("translucency_lighting_mode",
+                                     unreal.TranslucencyLightingMode.TLM_SURFACE_PER_PIXEL_LIGHTING)
+    else:
+        material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
+        material.set_editor_property("opacity_mask_clip_value", 2.0 / 3.0)
     material.set_editor_property("two_sided", True)
 
     white = unreal.load_asset(WHITE_TEXTURE)
     diffuse = node(material, unreal.MaterialExpressionTextureSampleParameter2D, -900, -120,
                    parameter_name="Diffuse", texture=white)
-    lightmap = node(material, unreal.MaterialExpressionTextureSampleParameter2D, -900, 120,
-                    parameter_name="LightMap", texture=white)
-    lightmap_uv = node(material, unreal.MaterialExpressionTextureCoordinate, -1150, 220,
-                       coordinate_index=1)
-    mel.connect_material_expressions(lightmap_uv, "", lightmap, "UVs")
-
-    floor_value = node(material, unreal.MaterialExpressionConstant, -620, 260)
-    floor_value.set_editor_property("r", 0.2)
-    lum = node(material, unreal.MaterialExpressionMax, -440, 160)
-    mel.connect_material_expressions(lightmap, "R", lum, "A")
-    mel.connect_material_expressions(floor_value, "", lum, "B")
-
-    ambient = node(material, unreal.MaterialExpressionVectorParameter, -620, 360,
-                   parameter_name="AmbientColor",
-                   default_value=unreal.LinearColor(0.8, 0.78, 0.75, 1.0))
-    tinted = node(material, unreal.MaterialExpressionMultiply, -240, 0)
-    mel.connect_material_expressions(diffuse, "RGB", tinted, "A")
-    mel.connect_material_expressions(lum, "", tinted, "B")
-    colored = node(material, unreal.MaterialExpressionMultiply, -40, 80)
-    mel.connect_material_expressions(tinted, "", colored, "A")
-    mel.connect_material_expressions(ambient, "", colored, "B")
-    mel.connect_material_property(colored, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
-    mel.connect_material_property(diffuse, "A", unreal.MaterialProperty.MP_OPACITY_MASK)
+    diffuse.set_editor_property("sampler_source", unreal.SamplerSourceMode.SSM_CLAMP_WORLD_GROUP_SETTINGS)
+    shade = node(material, unreal.MaterialExpressionScalarParameter, -900, 140,
+                 parameter_name="Shade", default_value=0.4225)
+    strength = node(material, unreal.MaterialExpressionScalarParameter, -900, 260,
+                    parameter_name="SunGain", default_value=1.0)
+    depth = node(material, unreal.MaterialExpressionPixelDepth, -900, 380)
+    span = node(material, unreal.MaterialExpressionVectorParameter, -900, 480,
+                parameter_name="FogSpan", default_value=unreal.LinearColor(0, 0, 0, 0))
+    tint = node(material, unreal.MaterialExpressionVectorParameter, -900, 630,
+                parameter_name="PropFog", default_value=unreal.LinearColor(0, 0, 0, 0))
+    ambient = custom_expression(material, -430, 250, "Grass shadow floor", {
+        "Art": (diffuse, "RGB"), "Shade": (shade, ""), "Depth": (depth, ""),
+        "Span": (span, "RGB"), "Tint": (tint, "RGB")
+    }, """
+float f = saturate((Depth - Span.x) * Span.y);
+float3 color = lerp(sqrt(max(Art * Shade, 0)), Tint, f);
+return color * color;
+""")
+    sun = custom_expression(material, -410, 0, "Grass direct light", {
+        "Art": (diffuse, "RGB"), "Gain": (strength, ""), "Depth": (depth, ""), "Span": (span, "RGB")
+    }, "return Art * Gain * (1 - saturate((Depth - Span.x) * Span.y)) * 1.3;")
+    mel.connect_material_property(ambient, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    mel.connect_material_property(sun, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    up = node(material, unreal.MaterialExpressionConstant3Vector, 360, 380,
+              constant=unreal.LinearColor(0, 0, 1, 0))
+    normal = node(material, unreal.MaterialExpressionMultiply, 600, 370)
+    sign = node(material, unreal.MaterialExpressionTwoSidedSign, 360, 530)
+    mel.connect_material_expressions(up, "", normal, "A")
+    mel.connect_material_expressions(sign, "", normal, "B")
+    mel.connect_material_property(normal, "", unreal.MaterialProperty.MP_NORMAL)
+    specular = node(material, unreal.MaterialExpressionConstant, 580, 610, r=0.0)
+    mel.connect_material_property(specular, "", unreal.MaterialProperty.MP_SPECULAR)
+    # D3D9 writes depth while blending. Keep solid texels in the depth
+    # pass and draw only the surviving partial coverage in a second pass.
+    if edge:
+        opacity = node(material, unreal.MaterialExpressionCustom, -360, -400,
+                       description="Grass fringe", output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+        pin = unreal.CustomInput()
+        pin.set_editor_property("input_name", "Coverage")
+        opacity.set_editor_property("inputs", [pin])
+        opacity.set_editor_property("code", """
+float a = Coverage * 1.5;
+return (a >= 100.0 / 255.0 && a < 1.0) ? a : 0;
+""")
+        if not mel.connect_material_expressions(diffuse, "A", opacity, "Coverage"):
+            raise RuntimeError("Cannot connect PAL5 grass opacity")
+        mel.connect_material_property(opacity, "", unreal.MaterialProperty.MP_OPACITY)
+    else:
+        mel.connect_material_property(diffuse, "A", unreal.MaterialProperty.MP_OPACITY_MASK)
 
     # Retail grass.vsh: sway = sin(angle) * uv0.z * c4.y, where c4.x advances
     # 0.00458 rad per 50 Hz logic tick (0.229 rad/s) with no per-tuft phase,
@@ -279,63 +447,254 @@ def grass_material(name):
         raise RuntimeError(f"Cannot save material {DIRECTORY}/{name}")
 
 
+# 18588483..18588518, ordered by draw. Centers are relative to the line
+# from projected sun (0) to viewport center (1). Diameters are at 1080p.
+# The DDS files themselves are loaded from the player's installation.
+FLARE_QUADS = [
+    ("Glow",  0.00,  192, 0xFFB38000),
+    ("Glow",  0.05,  402, 0x80B38000),
+    ("RingA", 0.40,  172, 0x33FF8000),
+    ("RingC", 0.50,  288, 0x3399CC00),
+    ("Halo",  0.63,  480, 0x408080CC),
+    ("RingA", 0.90,  288, 0x33FFFF80),
+    ("Halo",  1.10,  422, 0x4DB30000),
+    ("RingB", 1.25,  556, 0x33FFFF99),
+    ("RingA", 1.30,  864, 0x1AFFB300),
+    ("RingC", 1.50, 1248, 0x1AFF8000),
+    ("RingB", 1.80, 1190, 0x33FFB300),
+    ("Halo",  2.30, 2304, 0x33808000),
+]
+
+
+def flare_quads():
+    # Emit static sampler references for mobile. Each tap is level 0 because
+    # every quad is larger than the source image at the reference resolution.
+    blocks = []
+    for texture, ratio, diameter, argb in FLARE_QUADS:
+        r, g, b, a = [(argb >> shift) & 255 for shift in (16, 8, 0, 24)]
+        alpha = "1.0" if texture == "RingB" else "sampled.a"  # RingB is X8R8G8B8.
+        blocks.append(f"""
+{{
+    float2 localUV = 0.5 + (pixel - floor(lerp(sunPixel, halfScreen, {ratio}))) / {diameter}.0;
+    [branch] if (all(abs(localUV - 0.5) < 0.5))
+    {{
+        float4 sampled = Texture2DSampleLevel({texture}, {texture}Sampler, localUV, 0);
+        float alpha = {alpha} * ({a}.0 / 255.0);
+        if (alpha >= 10.0 / 255.0)
+            glare += sampled.rgb * (float3({r}, {g}, {b}) / 255.0) * alpha;
+    }}
+}}
+""")
+    return "".join(blocks)
+
+
+def scatter_material(name):
+    """Radial sky scattering in the same post-tonemap space as the retail composite."""
+    material = get_or_create(name)
+    mel = unreal.MaterialEditingLibrary
+    material.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
+    material.set_editor_property("blendable_location",
+                                 unreal.BlendableLocation.BL_SCENE_COLOR_AFTER_TONEMAPPING)
+    source = node(material, unreal.MaterialExpressionSceneTexture, -870, -390,
+                  scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0)
+    depth = node(material, unreal.MaterialExpressionSceneTexture, -870, -190,
+                 scene_texture_id=unreal.SceneTextureId.PPI_SCENE_DEPTH)
+    sun = node(material, unreal.MaterialExpressionVectorParameter, -870, 0, parameter_name="SunDirection")
+    power = node(material, unreal.MaterialExpressionScalarParameter, -870, 190,
+                 parameter_name="ScatterExposure", default_value=0.03)
+    distance = node(material, unreal.MaterialExpressionScalarParameter, -870, 330,
+                    parameter_name="SkyDistance", default_value=3600)
+    strength = node(material, unreal.MaterialExpressionScalarParameter, -870, 500,
+                    parameter_name="FlareStrength", default_value=0)
+    pins = {"Source": (source, ""), "ZBuffer": (depth, ""), "Sun": (sun, "RGB"),
+            "Power": (power, ""), "SkyRange": (distance, ""), "Flare": (strength, "")}
+    for i, parameter in enumerate(["SunDisc", "Glow", "Halo", "RingA", "RingB", "RingC"]):
+        tex = node(material, unreal.MaterialExpressionTextureObjectParameter, -870, 680 + i * 180,
+                   parameter_name=parameter, texture=unreal.load_asset(WHITE_TEXTURE))
+        pins[parameter] = (tex, "")
+    result = custom_expression(material, -300, 0, "Sky scattering and lens flare", pins, """
+float4 projected = mul(float4(Sun, 0), ResolvedView.TranslatedWorldToClip);
+if (projected.w <= 0) return Source.rgb;
+float2 sunUV = 0.5 + 0.5 * float2(projected.x, -projected.y) / projected.w;
+float2 origin = saturate(sunUV);
+float2 uv = GetViewportUV(Parameters);
+// Original: 80 steps of density 0.5/128 at quarter resolution. Integrate
+// the 0.99 decay over groups of five samples. Reuse scene depth for sky
+// visibility in place of redrawing a sky-only render target.
+float2 delta = (origin - uv) * (0.5 / 128.0);
+float3 sum = Source.rgb * step(SkyRange, ZBuffer.r);
+float attenuation = 0.15 * (1 - pow(0.99, 5)) / 0.01;
+[unroll]
+for (int i = 0; i < 16; ++i)
+{
+    float2 tap = uv + (5 * i + 3) * delta;
+    float2 depthUV = ViewportUVToSceneTextureUV(tap, PPI_SceneDepth);
+    float z = SceneTextureLookup(Parameters, depthUV, PPI_SceneDepth, false).r;
+    float2 colorUV = ViewportUVToSceneTextureUV(tap, PPI_PostProcessInput0);
+    float3 rgb = SceneTextureLookup(Parameters, colorUV, PPI_PostProcessInput0, true).rgb;
+    sum += rgb * (attenuation * step(SkyRange, z));
+    attenuation *= pow(0.99, 5);
+}
+float3 color = Source.rgb + sum * Power;
+// Flare positions use the unclamped projection. The scatter can still
+// illuminate the sky when the sun is outside the frame.
+[branch] if (Flare <= 0 || any(abs(sunUV - 0.5) >= 0.5)) return color;
+float2 screen = PostProcessOutput_ViewportSize * (1080.0 / PostProcessOutput_ViewportSize.y);
+float2 pixel = uv * screen;
+float2 halfScreen = screen * 0.5;
+float2 sunPixel = floor(sunUV * screen);
+float edge = saturate(min(halfScreen.x - abs(sunPixel.x - halfScreen.x),
+                          halfScreen.y - abs(sunPixel.y - halfScreen.y)) / 28.0);
+// Estimate coverage of the source, not of each ghost. Foreground geometry
+// can hide the disc while the lens reflections cross the entire image.
+float visibility = 0;
+[unroll]
+for (int y = -1; y <= 1; ++y)
+{
+    [unroll]
+    for (int x = -1; x <= 1; ++x)
+    {
+        float2 probe = saturate(sunUV + float2(x, y) * 24.0 / screen);
+        float2 probeUV = ViewportUVToSceneTextureUV(probe, PPI_SceneDepth);
+        visibility += step(SkyRange, SceneTextureLookup(Parameters, probeUV, PPI_SceneDepth, false).r);
+    }
+}
+float2 discUV = 0.5 + (pixel - sunPixel) / 224.0;
+[branch] if (ZBuffer.r >= SkyRange && all(abs(discUV - 0.5) < 0.5))
+{
+    float4 disc = Texture2DSampleLevel(SunDisc, SunDiscSampler, discUV, 0);
+    color = lerp(color, disc.rgb * 1.4, disc.a * Flare * edge);
+}
+[branch] if (visibility == 0) return color;
+float3 glare = 0;
+""" + flare_quads() + """
+return color + glare * (Flare * edge * visibility / 9.0);
+""")
+    if not mel.connect_material_property(result, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR):
+        raise RuntimeError("Cannot connect PAL5 scatter")
+    if not unreal.EditorAssetLibrary.save_loaded_asset(material):
+        raise RuntimeError(f"Cannot save material {DIRECTORY}/{name}")
+
+
+def beam_material(name):
+    material = get_or_create(name)
+    mel = unreal.MaterialEditingLibrary
+    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE)
+    material.set_editor_property("two_sided", True)
+    texture = node(material, unreal.MaterialExpressionTextureSampleParameter2D, -770, -180,
+                   parameter_name="Diffuse", texture=unreal.load_asset(WHITE_TEXTURE))
+    vertex = node(material, unreal.MaterialExpressionVertexColor, -770, 140)
+    opacity = node(material, unreal.MaterialExpressionMultiply, -390, 90)
+    mel.connect_material_expressions(texture, "A", opacity, "A")
+    mel.connect_material_expressions(vertex, "A", opacity, "B")
+    mel.connect_material_property(opacity, "", unreal.MaterialProperty.MP_OPACITY)
+    energy = node(material, unreal.MaterialExpressionMultiply, -350, -200, const_b=0.5)
+    mel.connect_material_expressions(texture, "RGB", energy, "A")
+    mel.connect_material_property(energy, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    if not unreal.EditorAssetLibrary.save_loaded_asset(material):
+        raise RuntimeError(f"Cannot save material {DIRECTORY}/{name}")
+
+
+def falls_material(name, spray=False):
+    material = get_or_create(name)
+    mel = unreal.MaterialEditingLibrary
+    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE if spray
+                                 else unreal.BlendMode.BLEND_TRANSLUCENT)
+    material.set_editor_property("two_sided", True)
+    texture = node(material, unreal.MaterialExpressionTextureSampleParameter2D, -420, -200,
+                   parameter_name="Diffuse", texture=unreal.load_asset(WHITE_TEXTURE))
+    time = node(material, unreal.MaterialExpressionTime, -1160, -220)
+    uv = [node(material, unreal.MaterialExpressionTextureCoordinate, -1160, 160 * i,
+               coordinate_index=i) for i in range(4 if spray else 2)]
+    vertex = node(material, unreal.MaterialExpressionVertexColor, -800, 600)
+    if spray:
+        # One immutable quad per particle. Grow, advect and face the camera
+        # in the vertex shader. Collapse the card at the lifetime boundary.
+        offset = custom_expression(material, -540, 290, "Spray billboard", {
+            "UV": (uv[0], ""), "Cycle": (uv[1], ""), "SizeRange": (uv[2], ""),
+            "Motion": (uv[3], ""), "Seconds": (time, "")
+        }, """
+float life = frac(Cycle.x + Seconds / Cycle.y);
+float age = life * Cycle.y;
+float2 corner = UV - 0.5;
+float size = lerp(SizeRange.x, SizeRange.y, life) * saturate(min(life * 12, (1-life) * 6));
+float3 billboard = corner.x * ResolvedView.ViewRight - corner.y * ResolvedView.ViewUp;
+return billboard * size - float3(0, corner.x, -corner.y)
+     + float3(0, 0, age * (Motion.x + 0.5 * Motion.y * age));
+""")
+        mel.connect_material_property(offset, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    else:
+        speed = node(material, unreal.MaterialExpressionMultiply, -930, -190)
+        mel.connect_material_expressions(time, "", speed, "A")
+        mel.connect_material_expressions(uv[1], "", speed, "B")
+        scroll = node(material, unreal.MaterialExpressionAdd, -670, -200)
+        mel.connect_material_expressions(uv[0], "", scroll, "A")
+        mel.connect_material_expressions(speed, "", scroll, "B")
+        mel.connect_material_expressions(scroll, "", texture, "UVs")
+    opacity = node(material, unreal.MaterialExpressionMultiply, -100, 20)
+    mel.connect_material_expressions(texture, "A", opacity, "A")
+    mel.connect_material_expressions(vertex, "A", opacity, "B")
+    mel.connect_material_property(opacity, "", unreal.MaterialProperty.MP_OPACITY)
+    # The original accumulates smoke in display space. Compensate for
+    # additive blending in linear space before the UE filmic shoulder.
+    energy = custom_expression(material, -90, -260, "Water light", {"Texel": (texture, "RGB")},
+                               "return Texel * float3(2.7, 3.8, 4.2);" if spray
+                               else "return Texel * float3(1.1, 1.32, 1.4);")
+    mel.connect_material_property(energy, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    if not unreal.EditorAssetLibrary.save_loaded_asset(material):
+        raise RuntimeError(f"Cannot save material {DIRECTORY}/{name}")
+
+
 def water_material(name):
     material = get_or_create(name)
     mel = unreal.MaterialEditingLibrary
-    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
+    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
     material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
     material.set_editor_property("two_sided", True)
-    material.set_editor_property("tangent_space_normal", False)
-
-    waves = node(material, unreal.MaterialExpressionTextureObjectParameter, -900, -420,
+    waves = node(material, unreal.MaterialExpressionTextureObjectParameter, -970, -560,
                  parameter_name="Waves", texture=unreal.load_asset(WHITE_TEXTURE))
-    uv = node(material, unreal.MaterialExpressionTextureCoordinate, -900, -280)
-    time = node(material, unreal.MaterialExpressionTime, -900, -160)
-    scroll = node(material, unreal.MaterialExpressionScalarParameter, -900, -40,
-                  parameter_name="WaveScroll", default_value=0.02)
-    weight = node(material, unreal.MaterialExpressionScalarParameter, -900, 80,
-                  parameter_name="WaveWeight", default_value=0.0)
-    normal = node(material, unreal.MaterialExpressionCustom, -610, -260,
-                  description="PAL5 water wave normals",
-                  output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT3)
-    inputs = []
-    for input_name in ("Waves", "UV", "Seconds", "Scroll", "Weight"):
-        custom_input = unreal.CustomInput()
-        custom_input.set_editor_property("input_name", input_name)
-        inputs.append(custom_input)
-    normal.set_editor_property("inputs", inputs)
-    normal.set_editor_property("code", """
-float phase = frac(Seconds * 0.01) * Scroll;
+    uv = node(material, unreal.MaterialExpressionTextureCoordinate, -970, -380)
+    time = node(material, unreal.MaterialExpressionTime, -970, -260)
+    depth = node(material, unreal.MaterialExpressionPixelDepth, -970, -130)
+    water = node(material, unreal.MaterialExpressionVectorParameter, -970, 20,
+                 parameter_name="WaterTint", default_value=unreal.LinearColor(1, 1, 1, 1))
+    wave = node(material, unreal.MaterialExpressionVectorParameter, -970, 190,
+                parameter_name="WaveColor", default_value=unreal.LinearColor(0.2, 0.2, 0.3, 1))
+    params = node(material, unreal.MaterialExpressionVectorParameter, -970, 370,
+                  parameter_name="WaveParams", default_value=unreal.LinearColor(0.008, 0.12, 1, 1))
+    distance = node(material, unreal.MaterialExpressionScalarParameter, -970, 550,
+                    parameter_name="TransScale", default_value=180)
+    # waterX2 uses local grid coordinates and clip W. Use transmission of
+    # the existing scene color until separate reflection/refraction RTs exist.
+    transmission = node(material, unreal.MaterialExpressionDivide, -610, 520)
+    mel.connect_material_expressions(distance, "", transmission, "A")
+    mel.connect_material_expressions(depth, "", transmission, "B")
+    limited = node(material, unreal.MaterialExpressionSaturate, -440, 520)
+    mel.connect_material_expressions(transmission, "", limited, "")
+    opacity = node(material, unreal.MaterialExpressionLinearInterpolate, -190, 510,
+                   const_a=1.0, const_b=0.48)
+    mel.connect_material_expressions(limited, "", opacity, "Alpha")
+    mel.connect_material_property(opacity, "", unreal.MaterialProperty.MP_OPACITY)
+    color = custom_expression(material, -350, -200, "PAL5 pond waves and transmission", {
+        "Waves": (waves, ""), "UV": (uv, ""), "Seconds": (time, ""),
+        "Tint": (water, "RGB"), "Foam": (wave, "RGB"), "Settings": (params, "RGB"),
+    }, """
+float phase = frac(Seconds * 0.01) * Settings.x;
 float3 n = Texture2DSample(Waves, WavesSampler, UV + float2(phase * 200, 0)).rgb;
 n += Texture2DSample(Waves, WavesSampler, UV * 2 + float2(phase * 400, 0)).rgb;
 n += Texture2DSample(Waves, WavesSampler, UV * 4 + float2(phase * 200, 0)).rgb;
 n += Texture2DSample(Waves, WavesSampler, UV * 8 + float2(phase * 100, 0)).rgb;
-n = n * 0.5 - 1.0;
-return normalize(float3(n.y * Weight, -n.x * Weight, max(n.z, 0.01)));
+n = n * 0.5 - 1;
+float up = saturate(n.z * rsqrt(max(dot(n,n), 0.00001)));
+float crest = pow(up * up, 512) * (0.2 + 1.8 * Settings.y) * (1 + 25 * saturate(Settings.y - 0.05));
+float3 deep = Tint * float3(0, 0.10, 0.125);
+float3 reflection = Foam * (float3(0.45, 0.66, 0.51) + 0.35 * n.x * Settings.z);
+float3 rgb = deep + reflection + Foam * crest * Settings.z;
+return rgb * rgb;
 """)
-    for source, target in [(waves, "Waves"), (uv, "UV"), (time, "Seconds"),
-                           (scroll, "Scroll"), (weight, "Weight")]:
-        mel.connect_material_expressions(source, "", normal, target)
-    mel.connect_material_property(normal, "", unreal.MaterialProperty.MP_NORMAL)
-
-    tint = node(material, unreal.MaterialExpressionVectorParameter, -900, 260,
-                parameter_name="WaterTint",
-                default_value=unreal.LinearColor(1.0, 1.0, 1.0, 1.0))
-    color = node(material, unreal.MaterialExpressionMultiply, -610, 260, const_b=0.10)
-    mel.connect_material_expressions(tint, "RGB", color, "A")
-    mel.connect_material_property(color, "", unreal.MaterialProperty.MP_BASE_COLOR)
-
-    # Keep the background visible head-on. UE translucency approximates the
-    # retail composite until its separate reflection/refraction passes exist.
-    fresnel = node(material, unreal.MaterialExpressionFresnel, -610, 420)
-    mel.connect_material_expressions(normal, "", fresnel, "Normal")
-    opacity = node(material, unreal.MaterialExpressionLinearInterpolate, -340, 420,
-                   const_a=0.14, const_b=0.64)
-    mel.connect_material_expressions(fresnel, "", opacity, "Alpha")
-    mel.connect_material_property(opacity, "", unreal.MaterialProperty.MP_OPACITY)
-
-    roughness = node(material, unreal.MaterialExpressionConstant, -620, 600, r=0.10)
-    mel.connect_material_property(roughness, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    mel.connect_material_property(color, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     if not unreal.EditorAssetLibrary.save_loaded_asset(material):
         raise RuntimeError(f"Cannot save material {DIRECTORY}/{name}")
 
@@ -348,9 +707,15 @@ GENERATORS = {
     "M_Pal5SurfaceLit": (surface_lit, {}),
     "M_Pal5MaskedLit": (surface_lit, {"masked": True}),
     "M_Pal5SurfaceLitNormal": (surface_normal, {}),
+    "M_Pal5Scatter": (scatter_material, {}),
+    "M_Pal5Beam": (beam_material, {}),
+    "M_Pal5Falls": (falls_material, {}),
+    "M_Pal5Spray": (falls_material, {"spray": True}),
     "M_Pal5Water": (water_material, {}),
     "M_Pal5TerrainSplat": (terrain_splat, {}),
     "M_Pal5Grass": (grass_material, {}),
+    "M_Pal5GrassEdge": (grass_material, {"edge": True}),
+    "M_Pal5Tree": (tree_material, {}),
 }
 
 for asset_name in sys.argv[1:] or GENERATORS:
