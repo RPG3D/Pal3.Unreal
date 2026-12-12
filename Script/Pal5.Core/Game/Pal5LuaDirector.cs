@@ -86,9 +86,18 @@ namespace Pal5.Core.Game
 
             -- Opening mountain pass. Install the retail NPCs and triggers
             -- before the main script advances the chapter flag.
+            -- Yield before the next same-resume camera, audio or scene effect.
+            -- The frontend resumes only after building the destination scene.
+            local changeNoScript = map.ChangeNoScript
+            function map.ChangeNoScript(...)
+              changeNoScript(...)
+              coroutine.yield(0)
+            end
+
             local changeMap = map.Change
             function map.Change(variant, id)
               changeMap(variant, id)
+              coroutine.yield(0)
               if id == 14 and flag.GetValue(5001) == 1 then
                 global.CallScript(1112)
               end
@@ -396,7 +405,9 @@ namespace Pal5.Core.Game
             Register("npc", "StopSE", _ => { });
             Register("npc", "SetSEVisible", _ => { });
             Register("npc", "CreateScaledSE", _ => { });
-            Register("npc", "CreateSE", a => Context.NpcCreateSE(a.Number(0), a.Number(1)));
+            // An attached effect never owns the NPC. m002_3 uses effects 178 and 4
+            // on both speakers. Disappearance is signalled separately by SetAppear.
+            Register("npc", "CreateSE", _ => { });
             Ns("npc")["GetAt"] = new LuaFunction((ctx, _) =>
             {
                 (double x, double z) = Context.NpcGetAt(new Arguments(ctx.Arguments).Number(0));
@@ -406,7 +417,6 @@ namespace Pal5.Core.Game
             Register("npc", "TurnToPos", a => Context.NpcTurnToPos(a.Number(0), a.Number(1), a.Number(2)));
             Register("npc", "AddPatrolPoint", _ => { });
             Register("npc", "SetPatrolType", _ => { });
-            Register("npc", "CreateSE", a => Context.NpcCreateSE(a.Number(0), a.Number(1)));
             Register("npc", "CreateObject", _ => { });
             Register("npc", "CreateChest", _ => { });
 

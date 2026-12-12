@@ -40,6 +40,8 @@ public partial class APal5Driver : AActor
     private URuntimeJsonWidget? _filterWidget;
     private URuntimeJsonWidget? _advanceWidget;
     private Pal5TitleMenu? _titleMenu;
+    private Pal5ScreenEffect? _mapNameEffect;
+    private int _shownNameRevision;
     private Vector3 _titleCenter;
     private bool _titleOrbit;
     private readonly Pal4TouchStick _stick = new();
@@ -62,6 +64,7 @@ public partial class APal5Driver : AActor
     private Pal5LoadingScreen? _loading;
     private Pal5WeatherView? _weather;
     private bool _sceneLoading;
+    private bool _dismissSceneCover;
     private int _loadingSceneVersion;
     private UTexture2D? _filterTexture;
     private int _shownFilterId = -1;
@@ -190,6 +193,12 @@ public partial class APal5Driver : AActor
             SyncActors();
             UpdateCamera(dt);
             SyncOverlays(dt);
+            if (_dismissSceneCover)
+            {
+                _loading?.Dispose();
+                _loading = null;
+                _dismissSceneCover = false;
+            }
         }
         catch (Exception error)
         {
@@ -213,7 +222,6 @@ public partial class APal5Driver : AActor
 
         DisposeSession();
         _data = Pal5GameData.Load(dataPath);
-        _textures = new Pal5TextureCache();
         _audio = new Pal5AudioPlayback(_data);
         _movies = new Pal5MoviePlayback(_data);
         _context = new Pal5ScriptContext(_data);
@@ -233,6 +241,7 @@ public partial class APal5Driver : AActor
         _context.MusicFadeOutRequested += milliseconds => _audio.FadeOut(milliseconds);
         _context.SoundRequested += (id, volume) => _audio.PlaySound(id, volume);
         _context.SoundLoopRequested += (id, volume) => _audio.PlaySoundLoop(id, volume);
+        _context.SceneChanged += _audio.StopLoop;
         _context.VoiceRequested += stringId => _audio.PlayVoice(stringId);
         _context.VoiceStopRequested += _audio.StopVoice;
         float.TryParse(Environment.GetEnvironmentVariable("PAL5_AUTO_DIALOG_SECONDS"),
@@ -391,14 +400,11 @@ public partial class APal5Driver : AActor
         {
             try
             {
-                // Keep the fade below the CG widget (125) so the opening
-                // fade-out does not black out the movie itself.
+                // m001_4 starts with voices over black. Fade the world and HUD
+                // (up to 105), keeping dialogue (110), advance (112) and CG (125) visible.
                 _fadeWidget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
-                    LayoutFolder + "Pal5Fade.json", 120, false);
-                // Both layers are authored fully opaque; SyncOverlays drives
-                // them afterwards. Zero them here too: the title path returns
-                // before SyncOverlays, and an opaque fade_white there covered
-                // the whole Shushan backdrop.
+                    LayoutFolder + "Pal5Fade.json", 108, false);
+                // Both borders are opaque until the first overlay sync.
                 _fadeWidget?.SetElementRenderOpacity("fade", 0f);
                 _fadeWidget?.SetElementRenderOpacity("fade_white", 0f);
             }
@@ -412,11 +418,16 @@ public partial class APal5Driver : AActor
     private void BeginSceneLoad()
     {
         if (_data == null || _context?.Scene is not { } scene) return;
+        _mapNameEffect?.Dispose();
+        _mapNameEffect = null;
         _loadingSceneVersion = _context.SceneVersion;
         foreach (ActorEntry entry in _npcViews.Values) entry.Dispose();
         foreach (ActorEntry entry in _playerViews.Values) entry.Dispose();
         _npcViews.Clear();
         _playerViews.Clear();
+        _failedModels.Clear();
+        _textures?.Dispose();
+        _textures = new Pal5TextureCache();
 
         Pal5MapInfo? info = scene.Info;
         // .env Ambient is authored as an RGB ambience; MapInfo Ambient/PreLit
@@ -542,8 +553,8 @@ public partial class APal5Driver : AActor
         Pal5Scene? scene = _context?.Scene;
         _shownSceneVersion = _loadingSceneVersion;
         _sceneLoading = false;
-        _loading?.Dispose();
-        _loading = null;
+        _dismissSceneCover = true;
+        // Keep the cover until Lua has positioned the new camera and actors.
         if (scene != null)
         {
             UnrealSharp.Log.UnrealLogger.Log("Pal5",
@@ -571,7 +582,7 @@ public partial class APal5Driver : AActor
         foreach (var (key, actor) in actors)
         {
             views.TryGetValue(key, out var entry);
-            if (!actor.Visible)
+            if (!actor.Visible || actor is Pal5NpcState { Appear: 2 })
             {
                 entry?.View.SetVisible(false);
                 continue;
@@ -936,6 +947,18 @@ public partial class APal5Driver : AActor
             _dialogWidget?.SetElementVisible("portrait_right", false);
         }
 
+        if (_mapNameEffect?.ShouldDismiss() == true)
+        {
+            _mapNameEffect.Dispose();
+            _mapNameEffect = null;
+        }
+        if (_data != null && _context.NameSeRevision != _shownNameRevision && !_sceneLoading)
+        {
+            _shownNameRevision = _context.NameSeRevision;
+            _mapNameEffect?.Dispose();
+            _mapNameEffect = _context.NameSeId > 0 ? Pal5ScreenEffect.CreateMapName(_data, _context.NameSeId) : null;
+            if (_mapNameEffect != null) _hudMapTimer = 0;
+        }
         _hudMapTimer = MathF.Max(0f, _hudMapTimer - deltaTime);
         _hud?.ShowMap(_hudMapName, MathF.Min(1f, _hudMapTimer));
         _hud?.ShowQuest(_context.PlayerControlled && !_context.WideScreen && !_context.MoviePlaying &&
@@ -1699,6 +1722,7 @@ public partial class APal5Driver : AActor
                         if (Pal5MapResolver.Resolve(_data!, storyId, _context.Scene?.MapId ?? 0) is int storyMap && _context.Scene?.MapId != storyMap)
                             _context.MapChange(0, storyMap);
                         if (!_director.StartScript(storyId)) return $"cannot start story {storyId}";
+                        _audio?.StopLoop();
                         _startedStoryScripts.Add(storyId);
                         return $"story {storyId}";
                     }
@@ -1807,7 +1831,7 @@ public partial class APal5Driver : AActor
                $"look={_context.CameraLook.X:0},{_context.CameraLook.Y:0},{_context.CameraLook.Z:0} " +
                $"flag5001={_context.FlagGet(5001):0} finished={_context.Finished} " +
                $"lastmsg='{_context.LastMessage}' filter={_context.FilterTextureId} " +
-               $"control={(_manualRoad ? 1 : 0)} {player} loading={(_sceneLoading || _titleBuild != null ? 1 : 0)} {CaptureStatus()}";
+               $"control={(_manualRoad ? 1 : 0)} {player} loading={(_sceneLoading || _dismissSceneCover || _titleBuild != null ? 1 : 0)} {CaptureStatus()}";
     }
 
     private string Step(int frames)
@@ -1897,12 +1921,16 @@ public partial class APal5Driver : AActor
         _loading?.Dispose();
         _loading = null;
         _sceneLoading = false;
+        _dismissSceneCover = false;
         _shownSceneVersion = -1;
         _titleMenu?.Dispose();
         _titleMenu = null;
         ClosePause();
         _choiceMenu?.Dispose();
         _choiceMenu = null;
+        _mapNameEffect?.Dispose();
+        _mapNameEffect = null;
+        _shownNameRevision = 0;
         _hud?.Dispose();
         _hud = null;
         RemoveOverlay(ref _advanceWidget);

@@ -13,7 +13,7 @@ internal sealed class Pal5AudioPlayback : IDisposable
 
     private readonly Pal5GameData _data;
     private readonly HashSet<int> _effects = new();
-    private readonly HashSet<int> _loops = new();
+    private int _loop;
     private int _music;
     private int _voice;
     private int _lastSound;
@@ -82,6 +82,11 @@ internal sealed class Pal5AudioPlayback : IDisposable
     {
         if (id < 0)
         {
+            if (_lastSound != 0 && _lastSound == _loop)
+            {
+                StopLoop();
+                return;
+            }
             if (_lastSound != 0)
             {
                 UPal3AudioHelper.StopAudio(_lastSound);
@@ -148,8 +153,18 @@ internal sealed class Pal5AudioPlayback : IDisposable
         _voiceDuration = 0f;
     }
 
+    public void StopLoop()
+    {
+        if (_loop == 0) return;
+        UPal3AudioHelper.StopAudio(_loop);
+        if (_lastSound == _loop) _lastSound = 0;
+        UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] sound-loop stopped handle={_loop}");
+        _loop = 0;
+    }
+
     public void PlaySoundLoop(int id, float volume = 0f)
     {
+        StopLoop();
         if (id < 0) return;
         byte[]? bytes = _data.LoadSound(id);
         if (bytes == null) return;
@@ -157,8 +172,7 @@ internal sealed class Pal5AudioPlayback : IDisposable
         int handle = UPal3AudioHelper.PlayAudio(bytes, WavAudioType, gain, -1);
         if (handle != 0)
         {
-            _loops.Add(handle);
-            _effects.Add(handle);
+            _loop = _lastSound = handle;
             UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] sound-loop id={id} bytes={bytes.Length} handle={handle}");
         }
     }
@@ -192,7 +206,8 @@ internal sealed class Pal5AudioPlayback : IDisposable
         _music = 0;
         foreach (int handle in _effects) UPal3AudioHelper.StopAudio(handle);
         _effects.Clear();
-        _loops.Clear();
+        StopLoop();
+        _lastSound = 0;
     }
 
     private static float WavDuration(byte[] bytes)

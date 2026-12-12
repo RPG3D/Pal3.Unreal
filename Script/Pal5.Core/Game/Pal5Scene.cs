@@ -1,5 +1,6 @@
 namespace Pal5.Core.Game
 {
+    using System;
     using System.Collections.Generic;
     using System.IO;
     using Pal5.Core.Formats;
@@ -7,6 +8,7 @@ namespace Pal5.Core.Game
     /// <summary>Loaded PAL5 map: terrain heightfield, placed objects and atmosphere.</summary>
     public sealed class Pal5Scene
     {
+        internal Pal5IndoorFloor? IndoorFloor { get; private init; }
         public int MapId { get; init; }
         public string Name { get; init; } = string.Empty;
         public List<Pal5MapBlock> Blocks { get; init; } = new();
@@ -26,12 +28,15 @@ namespace Pal5.Core.Game
                 catch (InvalidDataException) { paths = null; }
             }
 
+            var nod = data.LoadNod(name);
             return new Pal5Scene
             {
                 MapId = mapId,
                 Name = name,
                 Blocks = data.LoadMapBlocks(name),
-                Nod = data.LoadNod(name),
+                Nod = nod,
+                IndoorFloor = name.StartsWith("sn_", StringComparison.OrdinalIgnoreCase)
+                    ? Pal5IndoorFloor.Load(data, nod) : null,
                 Env = data.LoadEnv(name),
                 Paths = paths,
                 Info = data.Maps.Find(mapId),
@@ -40,6 +45,7 @@ namespace Pal5.Core.Game
 
         public float HeightAt(float x, float z)
         {
+            if (IndoorFloor?.Sample(x, z) is float surface) return surface;
             foreach (Pal5MapBlock block in Blocks)
             {
                 foreach (Pal5TerrainPatch patch in block.Terrain.Patches)

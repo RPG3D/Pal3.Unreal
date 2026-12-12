@@ -8,6 +8,12 @@
 | [PAL5_RUNTIME_STRATEGY_2026-11-29](PAL5_RUNTIME_STRATEGY_2026-11-29.md) | Lua VM 路线研究（原生 Lua vs 纯 C#），仍可作为 VM 替换依据 |
 | [PAL5_OPENPAL3_STATIC_ANALYSIS_2026-11-28](PAL5_OPENPAL3_STATIC_ANALYSIS_2026-11-28.md) | OpenPAL3 PAL5 支持面的早期静态分析（历史记录；第一幕已在 2026-12-11 实际跑通） |
 
+## Android 数据
+
+只改托管代码或外部布局时，参见 [Android 快速更新](../ANDROID_UFS_PATCH.md)。
+
+手机原版数据放在 `/sdcard/Download/PAL5/`。保留 `Config`、`Map`、`Model`、`Texture`、`Sound`、`Music`、`Movie`、`script`、`UI` 和 `flash` 目录。注意 `flash/EXJ_BTJM_nvwoLOGO_*.log` 是菜单动画时间轴，清理运行日志时请保留。缺少这些文件会跳过凤凰入场。地名动画还需要 `flash/EXJ_CJTS_*.log`，拷贝时建议保留完整 flash 目录。
+
 相关实现：
 
 - `Script/Pal5.Core`：数据层 + Lua 主机层 + 角色蒙皮

@@ -29,6 +29,7 @@ namespace Pal5.Core.Game
         public Vector3? MoveTarget;
         public float Speed = 90f;
         internal float MoveSpeed;
+        internal bool FloatingMove;
         public int Appear;
         internal Vector2? TurnTarget;
         internal bool TurningAnimation;
@@ -120,6 +121,7 @@ namespace Pal5.Core.Game
         private int _mainQuestId;
         public string? MainQuestHint => _mainQuestId == 0 ? null : Data.Config.QuestHint(_mainQuestId);
         public int NameSeId { get; private set; }
+        public int NameSeRevision { get; private set; }
         public int MusicId { get; private set; } = -1;
         public int MovieId { get; private set; } = -1;
         public bool MoviePlaying { get; private set; }
@@ -186,8 +188,9 @@ namespace Pal5.Core.Game
             if (_shakeTimer > 0f) _shakeTimer = MathF.Max(0f, _shakeTimer - deltaSeconds);
 
             UpdateCameraLerp(deltaSeconds);
-            UpdateNpcs(deltaSeconds);
-            UpdatePlayers(deltaSeconds);
+            float motionSeconds = deltaSeconds * MotionSpeed;
+            UpdateNpcs(motionSeconds);
+            UpdatePlayers(motionSeconds);
 
             if (Dialog != null && AutoAdvanceDialogs)
             {
@@ -473,8 +476,10 @@ namespace Pal5.Core.Game
             PlayAnimation(_players[id], _players[id].IdleAnimation);
         }
 
-        public void SetMotionSpeed(double speed) =>
-            MotionSpeed = Math.Clamp((float)speed, 0.1f, 10f);
+        // Lua uses percentages (m001_5 ends its slow-motion sequence with 100).
+        // Scale motion once, keeping dialog timers, waits and camera lerps on real time.
+        public void SetMotionSpeed(double percent) =>
+            MotionSpeed = Math.Clamp((float)percent / 100f, 0.01f, 10f);
 
         // ---- npc ----------------------------------------------------
 
@@ -503,6 +508,7 @@ namespace Pal5.Core.Game
             float fx = (float)x, fz = (float)z;
             EndTurn(npc);
             if (!backwards) npc.Facing = NormalizeFacing(fx - npc.Position.X, fz - npc.Position.Z);
+            npc.FloatingMove = false;
             npc.MoveTarget = new Vector3(fx, Scene?.HeightAt(fx, fz) ?? 0f, fz);
             npc.MoveSpeed = run ? MathF.Max(npc.Speed, 150f) : npc.Speed;
             PlayAnimation(npc, run ? 202 : 201, moving: true);
@@ -548,6 +554,7 @@ namespace Pal5.Core.Game
         public void NpcFloatTo(double handle, double x, double y, double z)
         {
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
+            npc.FloatingMove = true;
             npc.MoveTarget = new Vector3((float)x, (float)y, (float)z);
             npc.MoveSpeed = MathF.Max(npc.Speed, 150f);
             // FloatTo often follows an explicit flying animation.
@@ -581,13 +588,6 @@ namespace Pal5.Core.Game
         {
             if (_npcs.TryGetValue((int)handle, out var npc))
                 NpcSetAt(handle, x - npc.Position.X, z - npc.Position.Z);
-        }
-
-        public void NpcCreateSE(double handle, double effectId)
-        {
-            // A one-shot NPC effect (e.g. the monster vanishing). The story
-            // waits for WaitForNpcDisappear, so drop the actor.
-            _npcs.Remove((int)handle);
         }
 
         public void NpcSetRot(double handle, double degrees)
@@ -1010,7 +1010,11 @@ namespace Pal5.Core.Game
 
         public double MapGetCurrentMapId() => Scene?.MapId ?? 0;
 
-        public void MapCreateNameSe(double id) => NameSeId = (int)id;
+        public void MapCreateNameSe(double id)
+        {
+            NameSeId = (int)id;
+            NameSeRevision++;
+        }
 
         public void MapWeather(double type, double count, double speed)
         {
@@ -1032,6 +1036,7 @@ namespace Pal5.Core.Game
         {
             if (Scene != null && Scene.MapId == mapId) return;
             Scene = Pal5Scene.Load(Data, mapId);
+            NameSeId = 0;
             _events.Clear();
             Trail = null;
             if (mapId == 14 && FlagGet(5001) == 1) _npcs.Clear();
@@ -1070,6 +1075,7 @@ namespace Pal5.Core.Game
             if (!_players.TryGetValue(1, out Pal5PlayerState? leader)) return;
 
             Vector3 delta = target - leader.Position;
+            if (Scene?.IndoorFloor != null) delta.Y = 0;
             float distance = delta.Length();
             float step = _playerMoveSpeed * deltaSeconds;
             if (step >= distance || distance < 0.001f)
@@ -1080,6 +1086,8 @@ namespace Pal5.Core.Game
             else
             {
                 leader.Position += delta * (step / distance);
+                if (Scene?.IndoorFloor?.Sample(leader.Position.X, leader.Position.Z) is float floor)
+                    leader.Position.Y = floor;
             }
 
             foreach (Pal5PlayerState player in _players.Values)
@@ -1100,7 +1108,7 @@ namespace Pal5.Core.Game
                     // Approximate TurnTo by rotating on the shortest arc.
                     float angle = MathF.Atan2(npc.Facing.X, npc.Facing.Y);
                     float deltaAngle = MathF.IEEERemainder(MathF.Atan2(facing.X, facing.Y) - angle, MathF.Tau);
-                    float stepAngle = MathF.Tau * deltaSeconds * MotionSpeed;
+                    float stepAngle = MathF.Tau * deltaSeconds;
                     if (MathF.Abs(deltaAngle) <= stepAngle)
                     {
                         npc.Facing = facing;
@@ -1116,8 +1124,10 @@ namespace Pal5.Core.Game
                 if (npc.MoveTarget is Vector3 target)
                 {
                     Vector3 delta = target - npc.Position;
+                    var floor = npc.FloatingMove ? null : Scene?.IndoorFloor;
+                    if (floor != null) delta.Y = 0;
                     float distance = delta.Length();
-                    float step = npc.MoveSpeed * deltaSeconds * MotionSpeed;
+                    float step = npc.MoveSpeed * deltaSeconds;
                     if (step >= distance || distance < 0.001f)
                     {
                         npc.Position = target;
@@ -1127,6 +1137,7 @@ namespace Pal5.Core.Game
                     else
                     {
                         npc.Position += delta * (step / distance);
+                        if (floor?.Sample(npc.Position.X, npc.Position.Z) is float y) npc.Position.Y = y;
                     }
                 }
 

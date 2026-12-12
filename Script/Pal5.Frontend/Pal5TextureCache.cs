@@ -53,7 +53,9 @@ internal sealed class Pal5TextureCache : IDisposable
     {
         string variant = forceVariant ?? "surface";
         var key = (modelPath, material.TextureName + "|" + material.AlphaTextureName, variant);
-        if (_materials.TryGetValue(key, out UMaterialInterface? cached)) return cached;
+        // A managed wrapper does not keep its UE material alive after the last
+        // mesh using it disappears. Recreate the MID if native GC ran meanwhile.
+        if (_materials.TryGetValue(key, out UMaterialInterface? cached) && cached.IsValid()) return cached;
 
         Pal5TextureInfo info = material.TextureName.Length > 0
             ? Get(data, modelPath, material.TextureName)

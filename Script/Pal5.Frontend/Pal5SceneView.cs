@@ -616,7 +616,7 @@ internal sealed class Pal5SceneView : IDisposable
 
         // NOD scale is relative to the DFF root. Scaling the root itself
         // puts the banks below the waterline on downscaled rock instances.
-        Matrix4x4 nodeMatrix = NodeMatrix(node.Position, node.Scale, node.RotationDegrees, model.Root);
+        Matrix4x4 nodeMatrix = Pal5DffUtil.NodeMatrix(node.Position, node.Scale, node.RotationDegrees, model.Root);
         UProceduralMeshComponent target = _objects!;
         if (model.Cards.Count > 0)
         {
@@ -820,7 +820,7 @@ internal sealed class Pal5SceneView : IDisposable
         int count = 0;
         foreach (Pal5WaterPlane plane in planes)
         {
-            Matrix4x4 transform = NodeMatrix(plane.Position, plane.Scale, plane.RotationDegrees);
+            Matrix4x4 transform = Pal5DffUtil.NodeMatrix(plane.Position, plane.Scale, plane.RotationDegrees);
             UMaterialInterface? material = Pal5SurfaceMaterial.CreateWaterPlane(plane, waves);
             if (material == null) continue;
             foreach (StaticSection source in model.Sections)
@@ -1676,16 +1676,6 @@ internal sealed class Pal5SceneView : IDisposable
             Uv = uv,
             Triangles = triangles,
         };
-    }
-
-    private static Matrix4x4 NodeMatrix(Vector3 position, Vector3 scale, Vector3 rotation, Vector3 root = default)
-    {
-        const float toRadians = MathF.PI / 180f;
-        return Matrix4x4.CreateScale(scale, root) *
-               Matrix4x4.CreateRotationZ(-rotation.X * toRadians) *
-               Matrix4x4.CreateRotationY(rotation.Y * toRadians) *
-               Matrix4x4.CreateRotationX(-rotation.Z * toRadians) *
-               Matrix4x4.CreateTranslation(position);
     }
 
     // PAL5 is Y-up and faces +Z; reflect the horizontal axis for UE's Z-up basis.

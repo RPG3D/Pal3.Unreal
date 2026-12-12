@@ -211,6 +211,11 @@ namespace Pal5.Cli
             for (int i = 0; i < 6000 && !context.IsDialogOpen && !director.Finished; i++)
                 director.Update(1f / 30f);
             Check(context.IsDialogOpen && context.Scene?.MapId == 24, "first dialog");
+            var title = data.Flash.Group(943);
+            Check(title.Cues.Any(c => c.Id == 22 && Math.Abs(c.Start - 4.7f) < 0.001f) &&
+                title.Cues.Any(c => c.Id == 23 && Math.Abs(c.Start - 9.1f) < 0.001f), "title cues");
+            Check(context.NameSeId == 1672 && data.Flash.Group(1672).Cues.Any(c => c.Id == 100) &&
+                data.Flash.Group(1684).Cues.Any(c => c.Id == 111), "map name cues");
 
             var jiang = context.Npcs[51];
             var fang = context.Npcs[1];
@@ -252,6 +257,23 @@ namespace Pal5.Cli
             context.Update(0.5f);
             Check(context.Players[1].Animation == 230 &&
                 Math.Abs(context.Players[1].AnimationTime - 0.35f) < 0.001f, "player clip speed");
+            // The indoor base terrain is flat at zero. Sample the model's
+            // floor, bed and two hall levels, including a moving actor.
+            var room = new Pal5ScriptContext(data);
+            room.MapChange(1, 101);
+            var indoor = room.Scene!;
+            Check(Math.Abs(indoor.HeightAt(895, 801) - 8.59f) < 0.1f, "bedside floor");
+            Check(Math.Abs(indoor.HeightAt(860, 788) - 22.90f) < 0.1f, "bed surface");
+            Check(Math.Abs(indoor.HeightAt(2392, 860) - 15.04f) < 0.1f, "hall floor");
+            Check(Math.Abs(indoor.HeightAt(2428, 1147) - 33.25f) < 0.1f, "raised hall entrance");
+            room.NpcCreate(1, 51, 2428, 1147);
+            room.NpcMoveTo(51, 2428, 900, false);
+            room.Update(1.5f);
+            Check(Math.Abs(room.Npcs[51].Position.Y - 15.04f) < 0.1f, "follow hall steps");
+            room.NpcCreateFloat(3501, 63, 2423, 48, 775);
+            room.NpcFloatTo(63, 2423, 48, 900);
+            room.Update(0.5f);
+            Check(room.Npcs[63].Position.Y == 48, "explicit float height");
             var road = new Pal5ScriptContext(data);
             using var run = new Pal5LuaDirector(road, fastForward: true);
             run.RunToCompletion();
@@ -298,6 +320,34 @@ namespace Pal5.Cli
             Check(road.FlagGet(5001) == 3 && !road.PlayerControlled && !hero.Visible, "rescue control");
             run.RunToCompletion();
             Check(road.DialogsShown > 27 && run.Error == null, "rescue finished");
+            // Global slow motion is in percent, independent of time since boot.
+            context.NpcCreateFloat(1, 99, 0, 0, 0);
+            context.NpcMoveTo(99, 1000, 0, false);
+            var walker = context.Npcs[99];
+            context.SetMotionSpeed(50);
+            context.Update(0.2f);
+            Check(MathF.Abs(walker.Position.X - 9) < 0.001f, "half speed");
+            context.SetMotionSpeed(100);
+            for (int i = 0; i < 6; i++) context.Update(1f / 30);
+            Check(MathF.Abs(walker.Position.X - 27) < 0.001f, "normal speed restored");
+
+            var fluteLines = new HashSet<int>();
+            road.VoiceRequested += line =>
+            {
+                if (line is 51726 or 51737 && !road.NpcGone(51) && !road.NpcGone(52) &&
+                    road.Npcs[51].ModelId == 1 && road.Npcs[52].ModelId == 2)
+                    fluteLines.Add(line);
+            };
+            foreach (uint id in new uint[] { 7003, 7006, 7007, 7008, 7009 })
+            {
+                Pal5StoryFlow.SatisfyGate(data, road, id);
+                if (Pal5MapResolver.Resolve(data, id, road.Scene?.MapId ?? 0) is int map && road.Scene?.MapId != map)
+                    road.MapChange(0, map);
+                Check(run.StartScript(id), $"start {id}");
+                run.RunToCompletion();
+                Check(road.MotionSpeed == 1f, $"motion speed after {id}");
+            }
+            Check(fluteLines.Count == 2, "both speakers present after attached effects");
             Console.WriteLine("PAL5 actor checks passed.");
             return 0;
         }

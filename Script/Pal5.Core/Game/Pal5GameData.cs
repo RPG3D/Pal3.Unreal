@@ -35,6 +35,8 @@ namespace Pal5.Core.Game
             Vfs = vfs;
         }
 
+        private Pal5Flash? _flash;
+        public Pal5Flash Flash => _flash ??= new Pal5Flash(Vfs);
         public Pal5Vfs Vfs { get; }
         public Pal5RoleIndex RoleIndex { get; private set; } = null!;
         public Pal5ScriptIndex Scripts { get; private set; } = null!;

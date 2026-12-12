@@ -39,7 +39,7 @@ internal sealed class Pal5TitleMenu : IDisposable
     ];
 
     private readonly List<UTexture2D> _owned;
-    private Pal5TitleIntro? _intro;
+    private Pal5ScreenEffect? _intro;
 
     private Pal5TitleMenu(URuntimeJsonWidget widget, List<UTexture2D> owned)
     {
@@ -170,8 +170,7 @@ internal sealed class Pal5TitleMenu : IDisposable
             widget.SetElementImage(id, texture, 0f, 0f, 1f, 1f);
         var menu = new Pal5TitleMenu(widget, owned);
         if (logo != null && Environment.GetEnvironmentVariable("PAL5_TITLE_INTRO") != "0")
-            menu._intro = Pal5TitleIntro.Create(data, scale, w / 2 + bounds.X * scale,
-                h / 2 + bounds.Y * scale, bounds.W * scale, bounds.H * scale);
+            menu._intro = Pal5ScreenEffect.CreateTitle(data, scale);
         return menu;
     }
 
@@ -217,23 +216,25 @@ internal sealed class Pal5TitleMenu : IDisposable
         if (bytes == null) return null;
         try
         {
-            DdsImage image = DdsReader.Read(bytes);
-            if (x0 < 0 || y0 < 0 || x0 + width > image.Width || y0 + height > image.Height) return null;
-            var pixels = new byte[width * height * 4];
-            for (int y = 0; y < height; y++)
-            {
-                Buffer.BlockCopy(image.Pixels, ((y0 + y) * image.Width + x0) * 4,
-                    pixels, y * width * 4, width * 4);
-            }
-
-            UTexture2D? texture = UPal3AssetHelper.CreateMippedTextureFromRgba(width, height, pixels);
-            if (texture != null) owned.Add(texture);
-            return texture;
+            return CreateRegion(DdsReader.Read(bytes), x0, y0, width, height, owned);
         }
         catch (InvalidDataException)
         {
             return null;
         }
+    }
+
+    internal static UTexture2D? CreateRegion(DdsImage image, int x0, int y0, int width, int height,
+        List<UTexture2D> owned)
+    {
+        if (x0 < 0 || y0 < 0 || width <= 0 || height <= 0 ||
+            x0 + width > image.Width || y0 + height > image.Height) return null;
+        var pixels = new byte[width * height * 4];
+        for (int y = 0; y < height; y++)
+            Buffer.BlockCopy(image.Pixels, ((y0 + y) * image.Width + x0) * 4, pixels, y * width * 4, width * 4);
+        UTexture2D? texture = UPal3AssetHelper.CreateMippedTextureFromRgba(width, height, pixels);
+        if (texture != null) owned.Add(texture);
+        return texture;
     }
 
     private static void AddHitButton(List<JsonObject> root, string id, float x, float y,

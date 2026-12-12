@@ -1,5 +1,6 @@
 namespace Pal5.Core.Game
 {
+    using System;
     using System.Collections.Generic;
     using System.Numerics;
     using Pal4.Core.Formats;
@@ -7,6 +8,17 @@ namespace Pal5.Core.Game
     /// <summary>RenderWare frame math exposed to the UE frontend.</summary>
     public static class Pal5DffUtil
     {
+        // Keep rendered vertices and ground queries in the same PAL5 space.
+        public static Matrix4x4 NodeMatrix(Vector3 position, Vector3 scale, Vector3 rotation, Vector3 root = default)
+        {
+            const float toRadians = MathF.PI / 180f;
+            return Matrix4x4.CreateScale(scale, root) *
+                   Matrix4x4.CreateRotationZ(-rotation.X * toRadians) *
+                   Matrix4x4.CreateRotationY(rotation.Y * toRadians) *
+                   Matrix4x4.CreateRotationX(-rotation.Z * toRadians) *
+                   Matrix4x4.CreateTranslation(position);
+        }
+
         public static Matrix4x4 FrameWorld(IReadOnlyList<DffFrame> frames, int frame)
         {
             var world = new Matrix4x4[frames.Count];

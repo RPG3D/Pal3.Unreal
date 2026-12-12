@@ -56,4 +56,4 @@ if (widget.SetElementMaterial("logo", material) && widget.PlayJsonAnimation(ente
 
 ## 回归
 
-UE 自动化用例 `SharpDemo.Widget.JsonAnimation` 覆盖解析、插值、属性接管、暂停、预览、倍速循环、状态恢复和控件重建。实际材质用法见 [Pal5TitleIntro.cs](../Script/Pal5.Frontend/Pal5TitleIntro.cs)。通过 RC 对实际 Widget 调用 `PauseJsonAnimation`、`SeekJsonAnimation`、`ResumeJsonAnimation`，参数为 `AnimationName` 和跳转时的 `Seconds`。
+UE 自动化用例 `SharpDemo.Widget.JsonAnimation` 覆盖解析、插值、属性接管、暂停、预览、倍速循环、状态恢复和控件重建。实际材质用法见 [Pal5ScreenEffect.cs](../Script/Pal5.Frontend/Pal5ScreenEffect.cs)。通过 RC 对实际 Widget 调用 `PauseJsonAnimation`、`SeekJsonAnimation`、`ResumeJsonAnimation`，参数为 `AnimationName` 和跳转时的 `Seconds`。
