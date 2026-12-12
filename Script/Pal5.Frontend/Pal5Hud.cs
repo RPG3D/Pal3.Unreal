@@ -7,10 +7,11 @@ using UnrealSharp.CoreUObject;
 using UnrealSharp.RuntimeWidgetLayout;
 using UnrealSharp.UMG;
 
-/// <summary>Minimal in-game HUD: map-name toast + touch-friendly menu button.</summary>
+/// <summary>Map-name toast, main quest hint and menu button.</summary>
 internal sealed class Pal5Hud : IDisposable
 {
     public const string Menu = "hud_menu";
+    private string _shownQuest = string.Empty;
 
     private Pal5Hud(URuntimeJsonWidget widget) => Widget = widget;
 
@@ -45,6 +46,21 @@ internal sealed class Pal5Hud : IDisposable
                     },
                     new JsonObject
                     {
+                        ["type"] = "text",
+                        ["id"] = "task_hint",
+                        ["anchor"] = "top_right",
+                        ["position"] = new JsonArray(-28 * s, 104 * s),
+                        ["size"] = new JsonArray(Math.Min(600f, (float)UWidgetLayoutLibrary.ViewportSize.X * 0.46f) * s, 210 * s),
+                        ["fontSize"] = 23 * s,
+                        ["align"] = "right",
+                        ["wrap"] = true,
+                        ["text"] = "",
+                        ["color"] = new JsonArray(1, 1, 1, 1),
+                        ["shadowOffset"] = new JsonArray(2, 2),
+                        ["shadowColor"] = new JsonArray(0, 0, 0, 0.95f)
+                    },
+                    new JsonObject
+                    {
                         ["type"] = "button",
                         ["id"] = Menu,
                         ["anchor"] = "top_right",
@@ -67,10 +83,25 @@ internal sealed class Pal5Hud : IDisposable
         return widget == null ? null : new Pal5Hud(widget);
     }
 
+    public void ShowQuest(string? hint)
+    {
+        string text = hint ?? string.Empty;
+        if (text == _shownQuest) return;
+        _shownQuest = text;
+        Widget.SetElementText("task_hint", text);
+    }
+
     public void ShowMap(string name, float alpha)
     {
         Widget.SetElementText("hud_map", name);
         Widget.SetElementRenderOpacity("hud_map", Math.Clamp(alpha, 0f, 1f));
+    }
+
+    /// <summary>The retail title screen has no HUD; hide it until gameplay.</summary>
+    public void SetVisible(bool visible)
+    {
+        Widget.SetElementVisible("hud_map", visible);
+        Widget.SetElementVisible(Menu, visible);
     }
 
     public bool ConsumeMenuClick() => Widget.ConsumeClickedButton(out FName id) &&

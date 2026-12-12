@@ -1,0 +1,8 @@
+{
+  "_source": "PAL5 retail title camera, recovered from the original D3D9 apitrace (Saved/Review/Pal5Title/orig_trace/title.trace): last-frame view-projection rows c6..c9 (call 6930837/6930865) decomposed into eye/forward, matching c14=(1202.632,1535.218,985.831) and rig at=(-0.78171,0.17290,-0.59919). Reference frame: Saved/Review/Pal5Title/retail_frame_1920.png. Do not hand-edit: regenerate from the trace.",
+  "eye": [1202.632, 1535.218, 985.831],
+  "forward": [-0.7817109, 0.1728983, -0.5991946],
+  "right": [0.6013604, -0.04554587, -0.79767867],
+  "fovX": 67.38013,
+  "nearPlaneDistance": 10.0
+}

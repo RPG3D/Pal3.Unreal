@@ -16,13 +16,21 @@ public static class Pal5UvAnimation
         foreach (RwbsChunk track in RwbsReader.ReadChildren(data, dictionary))
         {
             int p = track.PayloadOffset;
-            if (track.Type != 0x1b || track.PayloadLength != 152 ||
-                BitConverter.ToUInt32(data, p + 4) != 0x1c1 || BitConverter.ToUInt32(data, p + 8) != 2) continue;
+            if (track.Type != 0x1b || track.PayloadLength is not (152 or 216) ||
+                BitConverter.ToUInt32(data, p + 4) != 0x1c1) continue;
+            uint count = BitConverter.ToUInt32(data, p + 8);
+            if (count != (track.PayloadLength - 88) / 32) continue;
             string name = Pal5Gbk.ReadFixedString(data, p + 24, 32);
             float duration = BitConverter.ToSingle(data, p + 16);
             if (name.Length == 0 || !float.IsFinite(duration) || duration <= 0) continue;
             int first = p + 88;
-            int last = first + 32;
+            // Dual UV: two interleaved start/end pairs. Only animate UV0
+            // when UV1 stays fixed (title scan, duluv.vsh).
+            int last = first + (count == 4 ? 64 : 32);
+            if (count == 4 && (!data.AsSpan(first, 28).SequenceEqual(data.AsSpan(first + 32, 28)) ||
+                BitConverter.ToSingle(data, last + 32) != duration ||
+                !data.AsSpan(first + 36, 24).SequenceEqual(data.AsSpan(last + 36, 24)) ||
+                BitConverter.ToInt32(data, last + 28) != 0 || BitConverter.ToInt32(data, last + 60) != 1)) continue;
             if (BitConverter.ToSingle(data, first) != 0 || BitConverter.ToSingle(data, last) != duration ||
                 !data.AsSpan(first + 4, 16).SequenceEqual(data.AsSpan(last + 4, 16)) ||
                 BitConverter.ToSingle(data, first + 20) != 0 || BitConverter.ToSingle(data, first + 24) != 0) continue;

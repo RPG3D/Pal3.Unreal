@@ -31,6 +31,7 @@ namespace Pal5.Core.Game
         internal float MoveSpeed;
         public int Appear;
         internal Vector2? TurnTarget;
+        internal bool TurningAnimation;
         public bool IsMoving => MoveTarget.HasValue;
     }
 
@@ -116,6 +117,8 @@ namespace Pal5.Core.Game
         public float MotionSpeed { get; private set; } = 1f;
         public bool WideScreen { get; private set; }
         public int QuestId { get; private set; }
+        private int _mainQuestId;
+        public string? MainQuestHint => _mainQuestId == 0 ? null : Data.Config.QuestHint(_mainQuestId);
         public int NameSeId { get; private set; }
         public int MusicId { get; private set; } = -1;
         public int MovieId { get; private set; } = -1;
@@ -396,8 +399,46 @@ namespace Pal5.Core.Game
                 if (player.MovingAnimation) PlayAnimation(player, player.IdleAnimation);
         }
 
+        public bool PlayerControlled { get; private set; }
+        public Pal5Trail? Trail { get; private set; }
+
         public void PlayerControl(double on)
         {
+            PlayerControlled = on != 0;
+            Trail = null;
+            if (PlayerControlled && Scene?.MapId == 14 && FlagGet(5001) == 2 && Scene.Paths != null &&
+                _players.TryGetValue(1, out var player) && _events.TryGetValue(7002, out var gate) &&
+                Scene.Paths.Tracks.TryGetValue("path1", out var path) && path.Points.Length >= 2)
+                Trail = new Pal5Trail(Scene, path.Points, player.Position, gate.Center, gate.Radius, 7002);
+        }
+
+        // Return a script only on entering its registered radius. Movement
+        // remains in the core so CLI, RC, touch and keyboard share the same steps.
+        public uint? MovePlayer(Vector2 input, float dt)
+        {
+            if (!PlayerControlled || Trail == null || Scene == null || !Finished || Dialog != null ||
+                Choice != null || MoviePlaying || !_players.TryGetValue(1, out var actor)) return null;
+            var old = actor.Position;
+            var point = input.LengthSquared() > 0.01f
+                ? Trail.Step(input, Math.Clamp(dt, 0, 0.1f)) : new Vector2(old.X, old.Z);
+            actor.Position = new Vector3(point.X, Scene.HeightAt(point.X, point.Y), point.Y);
+            Vector2 travel = new(point.X - old.X, point.Y - old.Z);
+            if (travel.LengthSquared() > 0.000001f)
+            {
+                actor.Facing = Vector2.Normalize(travel);
+                int anim = input.LengthSquared() > 0.36f ? 202 : 201;
+                if (!actor.MovingAnimation || actor.Animation != anim)
+                    PlayAnimation(actor, anim, moving: true);
+            }
+            else if (actor.MovingAnimation) PlayerStop();
+
+            var focus = actor.Position + Vector3.UnitY * 45f;
+            var forward = Trail.Forward;
+            var eye = focus + new Vector3(-forward.X * 235, 115, -forward.Y * 235);
+            // Keep the follow camera out of the sloping terrain.
+            eye.Y = Math.Max(eye.Y, Scene.HeightAt(eye.X, eye.Z) + 55);
+            SetCameraPose(eye, focus + new Vector3(forward.X * 45, 0, forward.Y * 45));
+            return Trail.InRange(point) ? Trail.Script : null;
         }
 
         public double PlayerIsInTeam(double modelId) => 1;
@@ -460,7 +501,7 @@ namespace Pal5.Core.Game
         {
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
             float fx = (float)x, fz = (float)z;
-            npc.TurnTarget = null;
+            EndTurn(npc);
             if (!backwards) npc.Facing = NormalizeFacing(fx - npc.Position.X, fz - npc.Position.Z);
             npc.MoveTarget = new Vector3(fx, Scene?.HeightAt(fx, fz) ?? 0f, fz);
             npc.MoveSpeed = run ? MathF.Max(npc.Speed, 150f) : npc.Speed;
@@ -553,7 +594,7 @@ namespace Pal5.Core.Game
         {
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
             float radians = (float)(degrees * Math.PI / 180.0);
-            npc.TurnTarget = null;
+            EndTurn(npc);
             npc.Facing = new Vector2(MathF.Sin(radians), MathF.Cos(radians));
         }
 
@@ -596,15 +637,39 @@ namespace Pal5.Core.Game
         {
             if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc))
             {
-                npc.TurnTarget = null;
+                EndTurn(npc);
                 npc.Facing = NormalizeFacing((float)dx, (float)dz);
             }
+        }
+
+        private void BeginTurn(Pal5NpcState npc, float dx, float dz)
+        {
+            var target = NormalizeFacing(dx, dz);
+            if (dx * dx + dz * dz < 0.000001f || Vector2.Dot(target, npc.Facing) > 0.99999f)
+            {
+                EndTurn(npc);
+                return;
+            }
+            npc.TurnTarget = target;
+            // Turn in place with the walk cycle. Never replace a scripted
+            // gesture, a queued transition or locomotion owned by MoveTo.
+            if (npc.IsMoving || npc.TurningAnimation || npc.Chain?.Count > 0 ||
+                (npc.Animation != npc.IdleAnimation && !npc.AnimationDone) ||
+                Data.RoleIndex.Animation((uint)npc.ModelId, 201) == null) return;
+            PlayAnimation(npc, 201, moving: true);
+            npc.TurningAnimation = true;
+        }
+
+        private void EndTurn(Pal5NpcState npc)
+        {
+            npc.TurnTarget = null;
+            if (npc.TurningAnimation) PlayAnimation(npc, npc.IdleAnimation);
         }
 
         public void NpcTurnTo(double handle, double dx, double dz)
         {
             if (_npcs.TryGetValue((int)handle, out var npc))
-                npc.TurnTarget = NormalizeFacing((float)dx, (float)dz);
+                BeginTurn(npc, (float)dx, (float)dz);
         }
 
         public void NpcTurnToNpc(double handle, double other)
@@ -616,7 +681,7 @@ namespace Pal5.Core.Game
         public void NpcTurnToPos(double handle, double x, double z)
         {
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
-            npc.TurnTarget = NormalizeFacing((float)x - npc.Position.X, (float)z - npc.Position.Z);
+            BeginTurn(npc, (float)x - npc.Position.X, (float)z - npc.Position.Z);
         }
 
         // ---- camera -------------------------------------------------
@@ -895,6 +960,7 @@ namespace Pal5.Core.Game
         public void UiFinishQuest(double questId)
         {
             if (QuestId == (int)questId) QuestId = 0;
+            if (_mainQuestId == (int)questId) _mainQuestId = 0;
         }
 
         public void UiMessageById(double stringId)
@@ -923,7 +989,13 @@ namespace Pal5.Core.Game
 
         public void UiCloseStartMenu() => _startMenuClosed = true;
 
-        public void UiAddQuest(double questId) => QuestId = (int)questId;
+        public void UiAddQuest(double questId)
+        {
+            QuestId = (int)questId;
+            // Steam journal.xml groups the main story in the 500/600 series.
+            // Side quests and DLC entries must not displace the story hint.
+            if (QuestId is >= 500 and < 700) _mainQuestId = QuestId;
+        }
 
         // ---- map ----------------------------------------------------
 
@@ -948,14 +1020,21 @@ namespace Pal5.Core.Game
             WeatherRevision++;
         }
 
-        public void MapAddEvent(double id)
+        private readonly Dictionary<uint, (Vector2 Center, float Radius)> _events = new();
+
+        public void MapAddEvent(double x, double z, double radius, double script)
         {
+            if (radius > 0 && script > 0)
+                _events[(uint)script] = (new Vector2((float)x, (float)z), (float)radius);
         }
 
         private void LoadScene(int mapId)
         {
             if (Scene != null && Scene.MapId == mapId) return;
             Scene = Pal5Scene.Load(Data, mapId);
+            _events.Clear();
+            Trail = null;
+            if (mapId == 14 && FlagGet(5001) == 1) _npcs.Clear();
             WeatherType = 0;
             WeatherRevision++;
             SceneVersion++;
@@ -1025,7 +1104,7 @@ namespace Pal5.Core.Game
                     if (MathF.Abs(deltaAngle) <= stepAngle)
                     {
                         npc.Facing = facing;
-                        npc.TurnTarget = null;
+                        EndTurn(npc);
                     }
                     else
                     {
@@ -1058,6 +1137,7 @@ namespace Pal5.Core.Game
         private void PlayAnimation(Pal5ActorState actor, int id, bool moving = false, bool chained = false)
         {
             if (!chained) actor.Chain?.Clear();
+            if (actor is Pal5NpcState npc) npc.TurningAnimation = false;
             actor.MovingAnimation = moving;
             var clip = Data.RoleIndex.Animation((uint)actor.ModelId, id);
             // Some shared NPC models have no running clip. Keep a valid

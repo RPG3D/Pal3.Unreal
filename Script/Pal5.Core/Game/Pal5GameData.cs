@@ -353,6 +353,9 @@ namespace Pal5.Core.Game
         public byte[]? LoadUiImage(string name)
         {
             string path = $"/Texture/UI/UIP5/{name}.dds";
+            if (Vfs.Exists(path)) return Vfs.ReadAllBytes(path);
+            // Title logo/button effect sheets (EXJ_BTJM_*) live outside UIP5.
+            path = $"/Texture/Effect/Screen/{name}.dds";
             return Vfs.Exists(path) ? Vfs.ReadAllBytes(path) : null;
         }
 

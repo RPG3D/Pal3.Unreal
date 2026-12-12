@@ -84,6 +84,16 @@ namespace Pal5.Core.Game
               while __pal5_movie_playing() == 1 do coroutine.yield(0.05) end
             end
 
+            -- Opening mountain pass. Install the retail NPCs and triggers
+            -- before the main script advances the chapter flag.
+            local changeMap = map.Change
+            function map.Change(variant, id)
+              changeMap(variant, id)
+              if id == 14 and flag.GetValue(5001) == 1 then
+                global.CallScript(1112)
+              end
+            end
+
             function __pal5_main()
               NewGame()
               __pal5_done()
@@ -458,7 +468,7 @@ namespace Pal5.Core.Game
             Register("map", "ChangeNoScript", a => Context.MapChangeNoScript(a.Number(0), a.Number(1)));
             Register("map", "Change", a => Context.MapChange(a.Number(0), a.Number(1)));
             RegisterNumber("map", "GetCurrentMapID", _ => Context.MapGetCurrentMapId());
-            Register("map", "AddEvent", a => Context.MapAddEvent(a.Number(0)));
+            Register("map", "AddEvent", a => Context.MapAddEvent(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
             Register("map", "CreateNameSE", a => Context.MapCreateNameSe(a.Number(0)));
             Register("map", "Weather", a => Context.MapWeather(
                 a.Number(0), a.Number(1), a.Number(2)));

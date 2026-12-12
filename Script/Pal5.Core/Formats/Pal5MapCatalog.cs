@@ -17,6 +17,9 @@ namespace Pal5.Core.Formats
         public float[]? VolumeFog { get; init; }
         public int? SkyRot { get; init; }
         public float? VisLenScale { get; init; }
+        // Retail map theme; the title screen also plays the shushan entry (15).
+        public string? DisplayName { get; init; }
+        public int? MusicId { get; init; }
     }
 
     /// <summary>
@@ -46,11 +49,12 @@ namespace Pal5.Core.Formats
         {
             string section = string.Empty;
             int? id = null;
-            string? name = null;
+            string? name = null, displayName = null;
             float? sunX = null, sunY = null, sunZ = null;
             float? preLit = null, dLit = null, ambient = null, hdrExp = null, hdrBright = null, visLenScale = null;
             float? scatterExposure = null;
             int? useFog = null, skyRot = null;
+            int? musicId = null;
             float[]? volumeFog = null;
             var center = (X: 2560f, Z: 2560f);
 
@@ -78,17 +82,20 @@ namespace Pal5.Core.Formats
                         VolumeFog = volumeFog,
                         SkyRot = skyRot,
                         VisLenScale = visLenScale,
+                        DisplayName = displayName,
+                        MusicId = musicId,
                     };
                     _byId[mapId] = info;
                     _byName[name!] = info;
                 }
 
                 id = null;
-                name = null;
+                name = displayName = null;
                 sunX = sunY = sunZ = null;
                 preLit = dLit = ambient = hdrExp = hdrBright = visLenScale = null;
                 scatterExposure = null;
                 useFog = skyRot = null;
+                musicId = null;
                 volumeFog = null;
                 center = (2560f, 2560f);
             }
@@ -112,6 +119,9 @@ namespace Pal5.Core.Formats
                 {
                     case "ID":
                         if (int.TryParse(value, out int parsed)) id = parsed;
+                        break;
+                    case "DesTxt":
+                        displayName = string.IsNullOrWhiteSpace(value) ? null : value;
                         break;
                     case "Name":
                         name = value;
@@ -152,6 +162,9 @@ namespace Pal5.Core.Formats
                         break;
                     case "VisLenScale":
                         if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out float vl)) visLenScale = vl;
+                        break;
+                    case "MusicId":
+                        if (int.TryParse(value, out int mid)) musicId = mid;
                         break;
                     case "VolumeFog":
                     {

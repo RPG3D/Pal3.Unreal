@@ -24,6 +24,8 @@ internal static class Pal5SurfaceMaterial
         {
             "sky" => "M_Pal5Sky",
             "beam" => "M_Pal5Beam",
+            "titleFlow" => "M_Pal5TitleFlow",
+            "titleScan" => "M_Pal5TitleScan",
             "falls" => "M_Pal5Falls",
             "spray" => "M_Pal5Spray",
             "tree" => "M_Pal5Tree",
@@ -45,7 +47,7 @@ internal static class Pal5SurfaceMaterial
             {
                 "sky" => "M_Pal4Surface_Sky",
                 "masked" or "tree" => "M_Pal4Surface_Masked",
-                "translucent" or "falls" or "spray" or "beam" => "M_Pal4Surface_Trans",
+                "translucent" or "titleFlow" or "titleScan" or "falls" or "spray" or "beam" => "M_Pal4Surface_Trans",
                 _ => "M_Pal4Surface",
             };
             parent = UObject.StaticLoadObject<UMaterialInterface>($"/Game/PAL4/Materials/{fallback}.{fallback}");

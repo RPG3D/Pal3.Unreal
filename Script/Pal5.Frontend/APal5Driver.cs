@@ -40,6 +40,20 @@ public partial class APal5Driver : AActor
     private URuntimeJsonWidget? _filterWidget;
     private URuntimeJsonWidget? _advanceWidget;
     private Pal5TitleMenu? _titleMenu;
+    private Vector3 _titleCenter;
+    private bool _titleOrbit;
+    private readonly Pal4TouchStick _stick = new();
+    private Vector2 _remoteMove;
+    private float _remoteSeconds;
+    private bool _manualRoad;
+    private IEnumerator<(float Progress, string Detail)>? _titleBuild;
+    private Vector3 _titleEye;
+    private Vector3 _titleForward = -Vector3.UnitZ;
+    private float _titleFov;
+    private double _titleRoll;
+    private FPostProcessSettings? _beforeTitle;
+    private bool _titleCameraData;
+    private string? _titleCameraFixed;
     private Pal5Hud? _hud;
     private Pal5ChoiceMenu? _choiceMenu;
     private Pal5PauseMenu? _pauseMenu;
@@ -53,6 +67,8 @@ public partial class APal5Driver : AActor
     private int _shownFilterId = -1;
     private AExponentialHeightFog? _fog;
     private ADirectionalLight? _sun;
+    private enum ExposureMode { Retail, Adaptive, Legacy }
+    private ExposureMode _exposureMode;
     private float? _exposureOverride;
     private UMaterialInstanceDynamic? _scatter;
     private bool _scatterEnabled = true;
@@ -114,8 +130,23 @@ public partial class APal5Driver : AActor
             if (_capturePaused || UGameplayStatics.IsGamePaused()) return;
             float dt = Math.Min(deltaTime, 0.1f);
             _elapsed += dt;
+            if (_titleBuild != null)
+            {
+                UpdateTitleCamera(dt);
+                UpdateCamera(dt);
+                SyncOverlays(dt);
+                StepTitleLoading();
+                _audio?.Tick(dt);
+                return;
+            }
+
             if (_titleMenu != null)
             {
+                UpdateTitleCamera(dt);
+                UpdateCamera(dt);
+                // Keep the fade/letterbox layers in sync on the title path;
+                // otherwise their authored opaque defaults stay on screen.
+                SyncOverlays(dt);
                 TickTitleMenu();
                 return;
             }
@@ -144,7 +175,9 @@ public partial class APal5Driver : AActor
 
             _director.Update(dt);
             SyncChoiceMenu();
-            AdvanceStory(dt);
+            // RC fast-forward can finish a script before its new scene is
+            // built. Never enqueue a follow-up during that handoff.
+            if (_context.SceneVersion == _shownSceneVersion && !TickPlayerControl(dt)) AdvanceStory(dt);
             _audio?.Tick(dt);
             if (_context.MoviePlaying && _movies != null && !_movies.Tick()) _context.EndMovie();
             if (_context.SceneVersion != _shownSceneVersion)
@@ -207,6 +240,7 @@ public partial class APal5Driver : AActor
             out _autoDialogSeconds);
         _autoDialog = Environment.GetEnvironmentVariable("PAL5_AUTO_DIALOG") == "1";
         _autoStory = Environment.GetEnvironmentVariable("PAL5_AUTO_STORY") != "0";
+        ResetExposure();
         _startedStoryScripts.Add(1);
         _startedStoryScripts.Add(7001);
         SpawnCamera();
@@ -216,7 +250,12 @@ public partial class APal5Driver : AActor
         _started = true;
         // Automation (PAL5_AUTO_STORY=0) drives scripts directly and must not
         // block on the interactive title menu.
-        if (_autoStory) _titleMenu = Pal5TitleMenu.Create(_data);
+        if (_autoStory)
+        {
+            // Retail title is the dedicated Model/load scene. The menu is created when the
+            // staged scene build finishes (StepTitleLoading).
+            StartTitleScene();
+        }
         UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] story started from {_data.Vfs.Root}");
     }
 
@@ -242,11 +281,7 @@ public partial class APal5Driver : AActor
         _cameraLens.AspectRatioAxisConstraint = EAspectRatioAxisConstraint.AspectRatio_MaintainYFOV;
         _cameraLens.FieldOfView = _context!.CameraFieldOfView;
         FPostProcessSettings display = _cameraLens.PostProcessSettings;
-        // PAL5's D3D9 pipeline uses HDR + glow + dynamic eye adaptation
-        // (Config/option.ini HDR=1 Glow=1; the apitrace shows 64x360 glow
-        // ping-pong RTs and a 32x180 luminance pass). Keep UE's tone curve and
-        // auto exposure on instead of the flat PAL4-style linear output;
-        // PAL5_HDR=0 restores the old linear look for A/B.
+        // Map lighting configures metering after the camera has spawned.
         bool hdr = Environment.GetEnvironmentVariable("PAL5_HDR") != "0";
         display.Override_ToneCurveAmount = true;
         display.ToneCurveAmount = hdr ? 1 : 0;
@@ -266,7 +301,7 @@ public partial class APal5Driver : AActor
             display.ColorSaturation = new FVector4(1, 1, 1, 0.90f);
         }
         display.Override_AutoExposureMethod = true;
-        display.MeteringMode = hdr ? EAutoExposureMethod.AEM_Histogram : EAutoExposureMethod.AEM_Manual;
+        display.MeteringMode = EAutoExposureMethod.AEM_Manual;
         display.Override_AutoExposureApplyPhysicalCameraExposure = true;
         display.ApplyPhysicalCameraExposure = false;
         display.Override_AutoExposureBias = true;
@@ -360,7 +395,12 @@ public partial class APal5Driver : AActor
                 // fade-out does not black out the movie itself.
                 _fadeWidget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
                     LayoutFolder + "Pal5Fade.json", 120, false);
+                // Both layers are authored fully opaque; SyncOverlays drives
+                // them afterwards. Zero them here too: the title path returns
+                // before SyncOverlays, and an opaque fade_white there covered
+                // the whole Shushan backdrop.
                 _fadeWidget?.SetElementRenderOpacity("fade", 0f);
+                _fadeWidget?.SetElementRenderOpacity("fade_white", 0f);
             }
             catch (Exception error)
             {
@@ -382,10 +422,29 @@ public partial class APal5Driver : AActor
         // .env Ambient is authored as an RGB ambience; MapInfo Ambient/PreLit
         // are per-map scalars. The original terrain shader adds MapInfo
         // Ambient to the sun term and multiplies by the baked vertex color.
+        float ambientScale = ConfigureSurfaceAmbient(scene);
+
+        _loading?.Dispose();
+        _loading = Pal5LoadingScreen.Create(_data, scene);
+        _sceneView ??= new Pal5SceneView(this);
+        _sceneView.BeginBuild(_data, scene, ambientScale);
+        _hudMapName = _data.Config.MapName(scene.MapId) ?? scene.Info?.DisplayName ?? scene.Name;
+        _hudMapTimer = 6f;
+        SuppressLevelLighting();
+        if (Environment.GetEnvironmentVariable("PAL5_DISABLE_FOG") != "1") ApplyFog(scene.Env, info);
+        ApplyLighting(scene);
+        ConfigureExposure(scene.Info);
+        ConfigureScatter(scene);
+        _clips.Clear();
+        _sceneLoading = true;
+    }
+
+    private static float ConfigureSurfaceAmbient(Pal5Scene scene)
+    {
         float envAmbient = scene.Env is { } env
             ? (env.Ambient.X + env.Ambient.Y + env.Ambient.Z) / 3f
             : 0.6f;
-        float amb = info?.Ambient ?? envAmbient;
+        float amb = scene.Info?.Ambient ?? envAmbient;
         float ambientScale = float.TryParse(
             Environment.GetEnvironmentVariable("PAL5_AMBIENT_SCALE"),
             System.Globalization.NumberStyles.Float,
@@ -394,19 +453,7 @@ public partial class APal5Driver : AActor
             : 1f;
         Pal5SurfaceMaterial.Ambient = Math.Clamp(
             (0.18f + 0.42f * amb) * ambientScale, 0.05f, 0.8f);
-
-        _loading?.Dispose();
-        _loading = Pal5LoadingScreen.Create(_data, scene);
-        _sceneView ??= new Pal5SceneView(this);
-        _sceneView.BeginBuild(_data, scene, ambientScale);
-        _hudMapName = _data.Config.MapName(scene.MapId) ?? scene.Name;
-        _hudMapTimer = 6f;
-        SuppressLevelLighting();
-        if (Environment.GetEnvironmentVariable("PAL5_DISABLE_FOG") != "1") ApplyFog(scene.Env);
-        ApplyLighting(scene);
-        ConfigureScatter(scene);
-        _clips.Clear();
-        _sceneLoading = true;
+        return ambientScale;
     }
 
     /// <summary>
@@ -445,10 +492,16 @@ public partial class APal5Driver : AActor
                 fog.Component.FogDensity = 0f;
             }
 
+            // Temporary diagnostic switch: hiding the host meshes/atmosphere
+            // was only needed while chasing the white title backdrop. Keep the
+            // retail scene untouched by default (kuangfengzhai effects rely on
+            // the previous behaviour: shadows off, actors still visible).
+            bool hideHost = Environment.GetEnvironmentVariable("PAL5_HIDE_HOST_MESHES") == "1";
             UGameplayStatics.GetAllActorsOfClass<ASkyAtmosphere>(out IList<ASkyAtmosphere> atmospheres);
             foreach (ASkyAtmosphere atmosphere in atmospheres)
             {
                 _levelAtmospheres.Add(atmosphere);
+                if (hideHost) atmosphere.SkyAtmosphereComponent.SetVisibility(false);
             }
 
             // The host PAL3 level still owns static meshes (floor/sky planes)
@@ -460,6 +513,7 @@ public partial class APal5Driver : AActor
                 if (mesh.StaticMeshComponent == null) continue;
                 _levelMeshes.Add(mesh);
                 mesh.StaticMeshComponent.CastShadow = false;
+                if (hideHost) mesh.StaticMeshComponent.SetVisibility(false);
             }
 
             UnrealSharp.Log.UnrealLogger.Log("Pal5",
@@ -593,11 +647,266 @@ public partial class APal5Driver : AActor
         FVector ueEye = Pal5SceneView.Pal5ToUnreal(eye.X, eye.Y, eye.Z);
         FVector ueLook = Pal5SceneView.Pal5ToUnreal(look.X, look.Y, look.Z);
         _camera.SetActorLocation(ueEye);
-        _camera.SetActorRotation(new FRotator(ueLook - ueEye));
-        if (_cameraLens != null) _cameraLens.FieldOfView = _context.CameraFieldOfView;
+        var rotation = new FRotator(ueLook - ueEye);
+        if (_titleOrbit && string.IsNullOrWhiteSpace(_titleCameraFixed)) rotation.Roll = _titleRoll;
+        _camera.SetActorRotation(rotation);
+        if (_cameraLens != null)
+        {
+            float fov = _context.CameraFieldOfView;
+            if (_titleOrbit && _titleCameraData && _titleFov > 10f) fov = _titleFov;
+            if (_titleOrbit && float.TryParse(Environment.GetEnvironmentVariable("PAL5_TITLE_FOV"),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out float titleFov) && titleFov > 10f)
+                fov = titleFov;
+            _cameraLens.FieldOfView = fov;
+        }
         _sceneView?.UpdateSky(eye);
         _sceneView?.UpdateSceneMotion(_elapsed);
         _weather?.Tick(_elapsed, _context, eye, look);
+    }
+
+    /// <summary>
+    /// Map 29 provides environment and music. Geometry comes from Model/load.
+    /// </summary>
+    private void StartTitleScene()
+    {
+        if (_data == null) return;
+        try
+        {
+            _beforeTitle = _cameraLens?.PostProcessSettings;
+            Pal5Scene scene = Pal5Scene.Load(_data, 29);
+            SuppressLevelLighting();
+            // The host PAL3 level's floor/sky planes show through the lighter
+            // title composition (story maps cover them). Park them until the
+            // player actually enters the story. The HUD belongs to gameplay.
+            SetHostMeshVisibility(false);
+            _hud?.SetVisible(false);
+            // MapInfo 29 has UseFog=0; the title scene is not _context.Scene,
+            // so pass its MapInfo and honour the shared fog kill switch.
+            if (Environment.GetEnvironmentVariable("PAL5_DISABLE_FOG") != "1") ApplyFog(scene.Env, scene.Info);
+            ApplyLighting(scene);
+            LoadTitleCameraData();
+            // The retail title is brighter and hazier than the story maps;
+            // PAL5_TITLE_EXPOSURE tunes it without touching gameplay.
+            float titleExposure = 0.0f;
+            if (float.TryParse(Environment.GetEnvironmentVariable("PAL5_TITLE_EXPOSURE"),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out float titleEv))
+                titleExposure = titleEv;
+            SetExposureCompensation(titleExposure);
+            ApplyTitlePostProcess();
+
+            // Retail title music is the map theme (shushan MusicId=15). Scripts
+            // use 90 as the default map volume, so mirror that here.
+            if (scene.Info?.MusicId is int musicId) _context?.PlayMusic(musicId, 90);
+
+            // The retail title is a dedicated Model/load scene, not map 29;
+            // keep shushan's env/music for lighting and ambience.
+            ConfigureSurfaceAmbient(scene);
+            _loading?.Dispose();
+            _loading = Pal5LoadingScreen.Create(_data, scene);
+            _sceneView ??= new Pal5SceneView(this);
+            _titleBuild = _sceneView.BuildTitle(_data, scene);
+            ConfigureScatter(scene);
+
+            Vector3 sum = Vector3.Zero;
+            int count = 0;
+            foreach (Pal5Node node in scene.Nod.Nodes)
+            {
+                sum += node.Position;
+                count++;
+            }
+
+            _titleCenter = count > 0 ? sum / count : new Vector3(3000f, 3300f, 1500f);
+            _titleOrbit = true;
+            _titleCameraFixed = Environment.GetEnvironmentVariable("PAL5_TITLE_CAMERA");
+            UnrealSharp.Log.UnrealLogger.Log("Pal5",
+                $"[pal5] title scene shushan: {scene.Nod.Nodes.Count} nodes " +
+                $"skybox={scene.Env?.SkyboxAssetId} center={_titleCenter.X:0},{_titleCenter.Y:0},{_titleCenter.Z:0} " +
+                $"music={scene.Info?.MusicId}");
+        }
+        catch (Exception error)
+        {
+            UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] title scene failed: {error.Message}");
+            _titleBuild?.Dispose();
+            _titleBuild = null;
+            _loading?.Dispose();
+            _loading = null;
+            _titleMenu = Pal5TitleMenu.Create(_data);
+        }
+    }
+
+    private void SetExposureCompensation(float compensation)
+    {
+        if (_cameraLens == null) return;
+        FPostProcessSettings display = _cameraLens.PostProcessSettings;
+        display.Override_AutoExposureBias = true;
+        display.ExposureCompensation = compensation;
+        _cameraLens.PostProcessSettings = display;
+    }
+
+    /// <summary>
+    /// Title-only colour knobs. The retail title keeps a saturated blue sky
+    /// and hard silhouette contrast; expose the few parameters that matter so
+    /// they can be calibrated against retail_frame_1920.png without a rebuild.
+    /// </summary>
+    private void ApplyTitlePostProcess()
+    {
+        if (_cameraLens == null) return;
+        FPostProcessSettings display = _cameraLens.PostProcessSettings;
+        // Calibrated against retail_frame_1920.png: keep more blue/contrast
+        // than the story preset (which is tuned for Kuangfengzhai).
+        float saturation = 1.35f;
+        float contrast = 1.05f;
+        float blue = 0.05f;
+        float bloom = 0.10f;
+        if (float.TryParse(Environment.GetEnvironmentVariable("PAL5_TITLE_SATURATION"),
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out float saturationOverride))
+            saturation = saturationOverride;
+        if (float.TryParse(Environment.GetEnvironmentVariable("PAL5_TITLE_CONTRAST"),
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out float contrastOverride))
+            contrast = contrastOverride;
+        if (float.TryParse(Environment.GetEnvironmentVariable("PAL5_TITLE_BLUE"),
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out float blueOverride))
+            blue = blueOverride;
+        if (float.TryParse(Environment.GetEnvironmentVariable("PAL5_TITLE_BLOOM"),
+            System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out float bloomOverride))
+            bloom = bloomOverride;
+
+        display.Override_ColorSaturation = true;
+        display.ColorSaturation = new FVector4(1f, 1f, 1f, saturation);
+        display.Override_ColorContrast = true;
+        display.ColorContrast = new FVector4(1f, 1f, 1f, contrast);
+        display.Override_BlueCorrection = true;
+        display.BlueCorrection = blue;
+        display.Override_BloomIntensity = true;
+        display.BloomIntensity = bloom;
+        _cameraLens.PostProcessSettings = display;
+    }
+
+    private void SetHostMeshVisibility(bool visible)
+    {
+        foreach (AStaticMeshActor mesh in _levelMeshes)
+        {
+            if (mesh.StaticMeshComponent != null) mesh.StaticMeshComponent.SetVisibility(visible);
+        }
+
+        foreach (ASkyAtmosphere atmosphere in _levelAtmospheres)
+        {
+            if (atmosphere.SkyAtmosphereComponent != null) atmosphere.SkyAtmosphereComponent.SetVisibility(visible);
+        }
+    }
+
+    private void StepTitleLoading()
+    {
+        if (_titleBuild == null || _data == null) return;
+        try
+        {
+            if (_titleBuild.MoveNext())
+            {
+                var (progress, detail) = _titleBuild.Current;
+                _loading?.SetProgress(progress, detail);
+                return;
+            }
+        }
+        catch (Exception error)
+        {
+            UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] title backdrop failed: {error}");
+        }
+        _titleBuild.Dispose();
+        _titleBuild = null;
+        _loading?.Dispose();
+        _loading = null;
+        _titleMenu = Pal5TitleMenu.Create(_data);
+        UnrealSharp.Log.UnrealLogger.Log("Pal5", "[pal5] title scene ready");
+    }
+
+    private void LoadTitleCameraData()
+    {
+        if (_titleCameraData) return;
+        try
+        {
+            var assembly = typeof(APal5Driver).Assembly;
+            string? resource = assembly.GetManifestResourceNames().FirstOrDefault(
+                name => name.EndsWith("Pal5TitleCamera.json", StringComparison.OrdinalIgnoreCase));
+            if (resource == null)
+            {
+                UnrealSharp.Log.UnrealLogger.LogWarning("Pal5",
+                    "[pal5] title camera data missing; keeping default camera");
+                return;
+            }
+
+            using Stream? stream = assembly.GetManifestResourceStream(resource);
+            if (stream == null) return;
+            using var reader = new StreamReader(stream);
+            JsonNode? root = JsonNode.Parse(reader.ReadToEnd());
+            if (root is not JsonObject obj ||
+                obj["eye"] is not JsonArray eyeArray || eyeArray.Count < 3 ||
+                obj["forward"] is not JsonArray forwardArray || forwardArray.Count < 3)
+            {
+                UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", "[pal5] title camera data invalid");
+                return;
+            }
+
+            _titleEye = new Vector3(
+                (float)eyeArray[0]!.GetValue<double>(),
+                (float)eyeArray[1]!.GetValue<double>(),
+                (float)eyeArray[2]!.GetValue<double>());
+            _titleForward = Vector3.Normalize(new Vector3(
+                (float)forwardArray[0]!.GetValue<double>(),
+                (float)forwardArray[1]!.GetValue<double>(),
+                (float)forwardArray[2]!.GetValue<double>()));
+            // The vertical component of the retail right axis survives the
+            // PAL5 -> UE basis conversion as -sin(roll) * cos(pitch).
+            if (obj["right"] is JsonArray right && right.Count == 3)
+            {
+                double cosPitch = Math.Sqrt(1 - _titleForward.Y * _titleForward.Y);
+                if (cosPitch > 0.001)
+                    _titleRoll = Math.Asin(Math.Clamp(-right[1]!.GetValue<double>() / cosPitch, -1, 1)) * 180 / Math.PI;
+            }
+            if (obj["fovX"] is JsonValue fovValue &&
+                fovValue.TryGetValue(out double fov) && fov > 10.0 && fov < 170.0)
+                _titleFov = (float)fov;
+            _titleCameraData = true;
+            UnrealSharp.Log.UnrealLogger.Log("Pal5",
+                $"[pal5] title camera data: eye={_titleEye.X:0.###},{_titleEye.Y:0.###},{_titleEye.Z:0.###} " +
+                $"forward={_titleForward.X:0.####},{_titleForward.Y:0.####},{_titleForward.Z:0.####} fov={_titleFov:0.##}");
+        }
+        catch (Exception error)
+        {
+            UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] title camera data failed: {error.Message}");
+        }
+    }
+
+    private void UpdateTitleCamera(float deltaTime)
+    {
+        if (!_titleOrbit || _context == null) return;
+        if (!string.IsNullOrWhiteSpace(_titleCameraFixed))
+        {
+            string[] parts = _titleCameraFixed.Split(',');
+            if (parts.Length == 6 &&
+                float.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ex) &&
+                float.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ey) &&
+                float.TryParse(parts[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ez) &&
+                float.TryParse(parts[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float lx) &&
+                float.TryParse(parts[4], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float ly) &&
+                float.TryParse(parts[5], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float lz))
+            {
+                _context.CameraChangeStatic(ex, ey, ez, lx, ly, lz);
+                return;
+            }
+        }
+
+        // Eye/forward/FOV come from the embedded Pal5TitleCamera.json, which is
+        // generated from the retail D3D9 trace (see its _source field).
+        // PAL5_TITLE_CAMERA overrides the pose in PAL5 map coordinates.
+        Vector3 eye = _titleEye;
+        Vector3 look = _titleEye + _titleForward * 1000f;
+        _context.CameraChangeStatic(eye.X, eye.Y, eye.Z, look.X, look.Y, look.Z);
     }
 
     private void SyncOverlays(float deltaTime)
@@ -629,6 +938,8 @@ public partial class APal5Driver : AActor
 
         _hudMapTimer = MathF.Max(0f, _hudMapTimer - deltaTime);
         _hud?.ShowMap(_hudMapName, MathF.Min(1f, _hudMapTimer));
+        _hud?.ShowQuest(_context.PlayerControlled && !_context.WideScreen && !_context.MoviePlaying &&
+            dialog == null && !_context.IsChoiceOpen ? _context.MainQuestHint : null);
         SyncFilter();
         _fadeWidget?.SetElementRenderOpacity("fade", _context.FadeWhite ? 0f : _context.FadeAlpha);
         _fadeWidget?.SetElementRenderOpacity("fade_white", _context.FadeWhite ? _context.FadeAlpha : 0f);
@@ -881,35 +1192,91 @@ public partial class APal5Driver : AActor
 
         _sun.LightComponent.SetLightColor(new FLinearColor(scene.Env.SunColor.X, scene.Env.SunColor.Y,
             scene.Env.SunColor.Z, 1f));
-
-        // A second directional light competes with the sun for forward
-        // shading (UE logs a warning and picks one by brightness), so the
-        // ambient fill is carried by the material's Ambient emissive term
-        // instead of a fill light.
-        ConfigureExposure(info);
     }
 
-    /// <summary>
-    /// PAL5's HDR chain scales the scene by MapInfo HDRExp before the filmic
-    /// final pass, so the retail shots read much darker than UE's histogram
-    /// auto-exposure. Use a fixed exposure derived from HDRExp instead.
-    /// </summary>
+    private void ResetExposure()
+    {
+        _exposureMode = Environment.GetEnvironmentVariable("PAL5_EXPOSURE_MODE")?.ToLowerInvariant() switch
+        {
+            "adaptive" => ExposureMode.Adaptive,
+            "legacy" => ExposureMode.Legacy,
+            _ => ExposureMode.Retail
+        };
+        float ev = EnvFloat("PAL5_EXPOSURE_EV", float.NaN);
+        _exposureOverride = float.IsFinite(ev) ? ev : null;
+    }
+
     private void ConfigureExposure(Pal5MapInfo? info)
     {
         if (_cameraLens == null || Environment.GetEnvironmentVariable("PAL5_HDR") == "0") return;
-        float hdrExp = info?.HDRExp ?? 0.08f;
-        float ev = 0.2f + MathF.Log2(MathF.Max(hdrExp, 0.005f) / 0.08f);
-        ev = _exposureOverride ?? EnvFloat("PAL5_EXPOSURE_EV", ev);
+
+        // Retail draw 28549760 binds finalPass.psh. Its original_scene term
+        // bypasses fExposure. HDRExp scales the bloom term only. Normalize UE
+        // bloom against the captured 0.08 / 0.30 reference, keeping the same
+        // base compensation across maps, including dark interiors.
+        const float baseEv = 0.2f;
+        const float referenceExposure = 0.08f;
+        float hdrExp = info?.HDRExp is float exp && float.IsFinite(exp) ? Math.Max(exp, 0f) : referenceExposure;
+        float threshold = info?.HDRBright is float bright && float.IsFinite(bright) ? Math.Max(bright, 0f) : 0.30f;
+        bool legacy = _exposureMode == ExposureMode.Legacy;
+        bool adaptive = _exposureMode == ExposureMode.Adaptive && !_exposureOverride.HasValue;
         FPostProcessSettings display = _cameraLens.PostProcessSettings;
+        display.Override_BloomIntensity = true;
+        display.BloomIntensity = legacy ? 0.6f : 0.6f * hdrExp / referenceExposure;
+        display.Override_BloomThreshold = true;
+        display.BloomThreshold = legacy ? 0.35f : 0.35f * threshold / 0.30f;
         display.Override_AutoExposureMethod = true;
-        display.MeteringMode = EAutoExposureMethod.AEM_Manual;
+        display.MeteringMode = adaptive ? EAutoExposureMethod.AEM_Basic : EAutoExposureMethod.AEM_Manual;
         display.Override_AutoExposureBias = true;
-        display.ExposureCompensation = ev;
         display.Override_AutoExposureApplyPhysicalCameraExposure = true;
         display.ApplyPhysicalCameraExposure = false;
+        display.Override_AutoExposureMinBrightness = adaptive;
+        display.Override_AutoExposureMaxBrightness = adaptive;
+        display.Override_AutoExposureSpeedUp = adaptive;
+        display.Override_AutoExposureSpeedDown = adaptive;
+        if (adaptive)
+        {
+            // Alternative lumAdapt.psh: 1 - exp2(-0.874390364 * dt).
+            // UE Basic smooths log luminance. Keep the EV100 span within the
+            // default exponential region and bound adaptation on fade/cuts.
+            // Metering centre calibrated against the retail outdoor shots.
+            // Limit the correction to +0.85 / -0.65 stops around baseEv.
+            const float referenceEv100 = -2.15f;
+            display.MinBrightness = referenceEv100 - 0.85f;
+            display.MaxBrightness = referenceEv100 + 0.65f;
+            display.SpeedUp = display.SpeedDown = 0.874390364f;
+            display.ExposureCompensation = baseEv + referenceEv100;
+        }
+        else
+        {
+            display.ExposureCompensation = _exposureOverride ?? (legacy
+                ? baseEv + MathF.Log2(MathF.Max(hdrExp, 0.005f) / referenceExposure) : baseEv);
+        }
         _cameraLens.PostProcessSettings = display;
         UnrealSharp.Log.UnrealLogger.Log("Pal5",
-            $"[pal5] exposure hdrExp={hdrExp:0.000} ev={ev:0.00}");
+            $"[pal5] exposure mode={_exposureMode} metering={display.MeteringMode} hdrExp={hdrExp:0.000} " +
+            $"ev={display.ExposureCompensation:0.00} bloom={display.BloomIntensity:0.000}");
+    }
+
+    private string ChangeExposure(string argument)
+    {
+        if (_titleOrbit || _context?.Scene == null || _cameraLens == null) return "exposure requires a gameplay scene";
+        if (Environment.GetEnvironmentVariable("PAL5_HDR") == "0") return "PAL5_HDR disabled";
+        switch (argument.Trim().ToLowerInvariant())
+        {
+            case "reset": ResetExposure(); break;
+            case "retail": _exposureMode = ExposureMode.Retail; _exposureOverride = null; break;
+            case "adaptive": _exposureMode = ExposureMode.Adaptive; _exposureOverride = null; break;
+            case "legacy": _exposureMode = ExposureMode.Legacy; _exposureOverride = null; break;
+            default:
+                if (!float.TryParse(argument, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out float ev) || !float.IsFinite(ev))
+                    return "usage: exposure retail|adaptive|legacy|reset|<ev>";
+                _exposureOverride = ev;
+                break;
+        }
+        ConfigureExposure(_context.Scene.Info);
+        return $"exposure ev={_cameraLens.PostProcessSettings.ExposureCompensation:0.00} mode={_exposureMode}";
     }
 
     private static float EnvFloat(string name, float fallback)
@@ -1035,6 +1402,17 @@ public partial class APal5Driver : AActor
             _context.ResolveChoice(index);
     }
 
+    private void StartFromTitle()
+    {
+        _titleOrbit = false;
+        if (_cameraLens != null && _beforeTitle is { } previous) _cameraLens.PostProcessSettings = previous;
+        _beforeTitle = null;
+        SetHostMeshVisibility(true);
+        _hud?.SetVisible(true);
+        _titleMenu?.Dispose();
+        _titleMenu = null;
+    }
+
     private void TickTitleMenu()
     {
         Pal5TitleMenu? menu = _titleMenu;
@@ -1044,13 +1422,19 @@ public partial class APal5Driver : AActor
                      (controller.WasInputKeyJustPressed(Keys.Enter) ||
                       controller.WasInputKeyJustPressed(Keys.SpaceBar));
         bool escape = controller != null && controller.WasInputKeyJustPressed(Keys.Escape);
+        if (menu.TickIntro(enter || escape)) return;
         if (menu.ConsumeClicked(out string action))
         {
             switch (action)
             {
                 case Pal5TitleMenu.NewGame:
-                    _titleMenu = null;
-                    menu.Dispose();
+                    StartFromTitle();
+                    return;
+                case Pal5TitleMenu.Dlc:
+                    menu.SetStatus("扩展内容尚未开放。");
+                    return;
+                case Pal5TitleMenu.History:
+                    menu.SetStatus("仙剑起源尚未开放。");
                     return;
                 case Pal5TitleMenu.LoadGame:
                     menu.SetStatus("存档/读档尚未实现（剧情流程优先）。");
@@ -1071,8 +1455,7 @@ public partial class APal5Driver : AActor
 
         if (enter)
         {
-            _titleMenu = null;
-            menu.Dispose();
+            StartFromTitle();
         }
         else if (escape)
         {
@@ -1080,6 +1463,61 @@ public partial class APal5Driver : AActor
             _titleMenu = null;
             menu.Dispose();
         }
+    }
+
+    private bool TickPlayerControl(float dt)
+    {
+        var pc = UGameplayStatics.GetPlayerController(0);
+        bool enabled = _context is { Finished: true, PlayerControlled: true, Trail: { } trail,
+            Dialog: null, Choice: null, MoviePlaying: false } && _director?.Error == null &&
+            !_startedStoryScripts.Contains(trail.Script) && !_autoDialog;
+        var stick = pc == null || (!enabled && !_manualRoad) ? default : _stick.Tick(pc, enabled, false).Movement;
+        _manualRoad = enabled;
+        if (!enabled)
+        {
+            _remoteSeconds = 0;
+            return false;
+        }
+
+        Vector2 axis = stick;
+        if (pc != null)
+        {
+            axis.X += (pc.IsInputKeyDown(Keys.D) ? 1 : 0) - (pc.IsInputKeyDown(Keys.A) ? 1 : 0);
+            axis.Y += (pc.IsInputKeyDown(Keys.W) ? 1 : 0) - (pc.IsInputKeyDown(Keys.S) ? 1 : 0);
+        }
+        if (_remoteSeconds > 0)
+        {
+            axis = _remoteMove;
+            dt = Math.Min(dt, _remoteSeconds);
+            _remoteSeconds -= dt;
+        }
+        if (_context!.MovePlayer(axis, dt) is uint script && _director!.StartScript(script))
+        {
+            _context.PlayerStop();
+            _context.PlayerControl(0);
+            _startedStoryScripts.Add(script);
+            _nextStoryScript = null;
+            _remoteSeconds = 0;
+            _manualRoad = false;
+            if (pc != null) _stick.Tick(pc, false, false);
+            UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] player entered story trigger {script}");
+        }
+        return true;
+    }
+
+    private string MoveInput(string argument)
+    {
+        if (!_manualRoad || _pauseMenu != null || _capturePaused) return "player control unavailable";
+        var parts = argument.Split([' ', ','], StringSplitOptions.RemoveEmptyEntries);
+        Span<float> values = stackalloc float[3];
+        if (parts.Length != 3) return "usage: move right forward seconds";
+        for (int i = 0; i < 3; i++)
+            if (!float.TryParse(parts[i], System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out values[i]) || !float.IsFinite(values[i]))
+                return "bad move input";
+        _remoteMove = Vector2.Clamp(new Vector2(values[0], values[1]), -Vector2.One, Vector2.One);
+        _remoteSeconds = Math.Clamp(values[2], 0, 30);
+        return "ok";
     }
 
     private void AdvanceStory(float deltaTime)
@@ -1091,10 +1529,8 @@ public partial class APal5Driver : AActor
             return;
         }
 
-        // The retail game reaches m001_2 through the map EVT trigger after
-        // walking up the mountain, then gates m001_3 behind battle 1031. The
-        // story-only port skips those gameplay gates and starts the adjacent
-        // cutscene when the previous one has set its checkpoint flag.
+        // Auto-dialog and chapters without manual movement keep the
+        // existing story-only continuation (including skipped battles).
         uint flag = (uint)_context.FlagGet(5001);
         if (_nextStoryScript == null)
         {
@@ -1126,12 +1562,14 @@ public partial class APal5Driver : AActor
             UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] story script {next} started");
     }
 
-    private void ApplyFog(Pal5EnvFile? env)
+    private void ApplyFog(Pal5EnvFile? env, Pal5MapInfo? info = null)
     {
         if (env == null) return;
         // UseFog=0 disables the volume here. Retail props still blend
-        // distance fog in their shaders, including on Kuangfengzhai.
-        if (_context?.Scene?.Info?.UseFog == 0)
+        // distance fog in their shaders, including on Kuangfengzhai. The
+        // title scene never enters _context.Scene, so that path passes its
+        // MapInfo explicitly instead of relying on the fallback.
+        if ((info ?? _context?.Scene?.Info)?.UseFog == 0)
         {
             if (_fog?.Component != null) _fog.Component.FogDensity = 0f;
             return;
@@ -1253,8 +1691,7 @@ public partial class APal5Driver : AActor
                     return "settings";
                 case "title-skip":
                     if (_titleMenu == null) return "no title menu";
-                    _titleMenu.Dispose();
-                    _titleMenu = null;
+                    StartFromTitle();
                     return "ok";
                 case "story":
                     if (_director != null && _context != null && uint.TryParse(argument, out uint storyId))
@@ -1290,12 +1727,7 @@ public partial class APal5Driver : AActor
                     }
                     return $"scatter={(_scatter != null && _scatterEnabled ? 1 : 0)}";
                 case "exposure":
-                    if (!float.TryParse(argument, System.Globalization.NumberStyles.Float,
-                            System.Globalization.CultureInfo.InvariantCulture, out float ev))
-                        return "usage: exposure <ev>";
-                    _exposureOverride = ev;
-                    ConfigureExposure(_context?.Scene?.Info);
-                    return $"exposure ev={ev:0.00}";
+                    return ChangeExposure(argument);
                 case "grassshadow":
                     _sceneView?.SetGrassShadows(argument != "0");
                     return $"grassshadow {(argument != "0")}";
@@ -1314,6 +1746,8 @@ public partial class APal5Driver : AActor
                         return "usage: sun <intensity>";
                     _sun.LightComponent.Intensity = sunIntensity;
                     return $"sun {sunIntensity:0.00}";
+                case "move":
+                    return MoveInput(argument);
                 case "warp":
                     return Warp(argument);
                 case "exec":
@@ -1365,13 +1799,15 @@ public partial class APal5Driver : AActor
     {
         if (_context == null) return "not started";
         string dialog = _context.Dialog?.VisibleText.Replace('\n', ' ') ?? "-";
+        string player = _context.Players.TryGetValue(1, out var hero)
+            ? $"player={hero.Position.X:0},{hero.Position.Y:0},{hero.Position.Z:0} anim={hero.Animation}" : "";
         return $"scene={_context.Scene?.Name ?? "-"} map={_context.Scene?.MapId ?? 0} " +
                $"npcs={_context.Npcs.Count} dialog='{dialog}' fad={_context.FadeAlpha:0.00} " +
                $"eye={_context.CameraEye.X:0},{_context.CameraEye.Y:0},{_context.CameraEye.Z:0} " +
                $"look={_context.CameraLook.X:0},{_context.CameraLook.Y:0},{_context.CameraLook.Z:0} " +
                $"flag5001={_context.FlagGet(5001):0} finished={_context.Finished} " +
                $"lastmsg='{_context.LastMessage}' filter={_context.FilterTextureId} " +
-               $"loading={(_sceneLoading ? 1 : 0)} {CaptureStatus()}";
+               $"control={(_manualRoad ? 1 : 0)} {player} loading={(_sceneLoading || _titleBuild != null ? 1 : 0)} {CaptureStatus()}";
     }
 
     private string Step(int frames)
@@ -1456,6 +1892,8 @@ public partial class APal5Driver : AActor
 
         _weather?.Dispose();
         _weather = null;
+        _titleBuild?.Dispose();
+        _titleBuild = null;
         _loading?.Dispose();
         _loading = null;
         _sceneLoading = false;
@@ -1473,6 +1911,9 @@ public partial class APal5Driver : AActor
         RemoveOverlay(ref _filterWidget);
         ReleaseFilterTexture();
         _shownFilterId = -1;
+        _manualRoad = false;
+        _remoteSeconds = 0;
+        _stick.Dispose();
         _startedStoryScripts.Clear();
         _nextStoryScript = null;
         _returnToLauncher = false;
@@ -1513,9 +1954,16 @@ public partial class APal5Driver : AActor
         foreach (AExponentialHeightFog levelFog in _levelFogs)
             if (levelFog.IsValid() && levelFog.Component != null) levelFog.Component.FogDensity = 0.02f;
         _levelFogs.Clear();
+        foreach (ASkyAtmosphere atmosphere in _levelAtmospheres)
+            if (atmosphere.IsValid() && atmosphere.SkyAtmosphereComponent != null)
+                atmosphere.SkyAtmosphereComponent.SetVisibility(true);
         _levelAtmospheres.Clear();
         foreach (AStaticMeshActor mesh in _levelMeshes)
-            if (mesh.IsValid() && mesh.StaticMeshComponent != null) mesh.StaticMeshComponent.CastShadow = true;
+            if (mesh.IsValid() && mesh.StaticMeshComponent != null)
+            {
+                mesh.StaticMeshComponent.CastShadow = true;
+                mesh.StaticMeshComponent.SetVisibility(true);
+            }
         _levelMeshes.Clear();
         _levelLightingSuppressed = false;
         _started = false;

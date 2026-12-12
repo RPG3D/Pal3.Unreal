@@ -11,39 +11,35 @@ using UnrealSharp.RuntimeWidgetLayout;
 using UnrealSharp.SharpDemo;
 using UnrealSharp.UMG;
 
-/// <summary>
-/// PAL5 start menu laid out from <c>UI/StartMenuDlg1280.xml</c>. The retail
-/// banners are 128x512 cells inside 16x4 sprite sheets (button01..04); the
-/// engine's private NormalPic table is unavailable, so each action uses the
-/// fully lit cell whose baked label matches it.
-/// </summary>
+using System.Globalization;
+using System.Xml.Linq;
+using Pal5.Core.Formats;
+
+/// <summary>Retail title layout with a separate hit area for each idle badge.</summary>
 internal sealed class Pal5TitleMenu : IDisposable
 {
     public const string NewGame = "title_new";
     public const string LoadGame = "title_load";
     public const string Gallery = "title_gallery";
+    public const string History = "title_history";
+    public const string Dlc = "title_dlc";
     public const string About = "title_about";
     public const string Quit = "title_quit";
 
-    private const float LogicalWidth = 1280f;
-    private const float LogicalHeight = 1024f;
-    private const int CellWidth = 128;
-    private const int CellHeight = 512;
-
-    // (atlas, column, row) of a fully lit banner frame:
-    // button01 (1,1) 故事初始, button02 (0,0) 往事重现,
-    // button02 (8,2) 仙剑起源, button03 (8,1) 制作讯息,
-    // button04 (8,3) 离开游戏.
-    private static readonly (string Atlas, int Column, int Row)[] BannerArt =
+    // NormalPic -> atlas cell in the retail title frame (see PAL5_RETAIL_REFERENCE).
+    private static readonly (int Pic, string Id, string Label, string Sheet, int Col, int Row)[] Buttons =
     [
-        ("button01@", 1, 1),
-        ("button02@", 0, 0),
-        ("button02@", 8, 2),
-        ("button03@", 8, 1),
-        ("button04@", 8, 3),
+        (9200, Dlc, "扩", "DLC", 12, 2),
+        (2721, NewGame, "初", "01", 12, 2),
+        (2792, LoadGame, "续", "04", 0, 2),
+        (2780, Gallery, "现", "02", 9, 1),
+        (2784, History, "源", "03", 6, 0),
+        (2788, About, "讯", "03", 3, 3),
+        (2796, Quit, "离", "05", 13, 0),
     ];
 
     private readonly List<UTexture2D> _owned;
+    private Pal5TitleIntro? _intro;
 
     private Pal5TitleMenu(URuntimeJsonWidget widget, List<UTexture2D> owned)
     {
@@ -53,81 +49,105 @@ internal sealed class Pal5TitleMenu : IDisposable
 
     public URuntimeJsonWidget Widget { get; }
 
-    public static Pal5TitleMenu? Create(Pal5GameData? data = null)
+    private static XElement? ReadPlane(Pal5GameData data, bool wide)
     {
-        FVector2D viewport = UWidgetLayoutLibrary.ViewportSize;
-        double viewportScale = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
-        float logicalWidth = (float)(viewport.X / viewportScale);
-        float logicalHeight = (float)(viewport.Y / viewportScale);
-        float scale = MathF.Min(logicalWidth / LogicalWidth, logicalHeight / LogicalHeight);
-        if (!float.IsFinite(scale) || scale <= 0.1f) scale = 1f;
-        UnrealSharp.Log.UnrealLogger.Log("Pal5",
-            $"[pal5] title viewport={viewport.X:0}x{viewport.Y:0} dpi={viewportScale:0.00} " +
-            $"logical={logicalWidth:0}x{logicalHeight:0} scale={scale:0.00}");
-
-        var root = new JsonArray();
-
-        root.Add(new JsonObject
+        string path = wide ? "/UI/StartMenuDlg1440.xml" : "/UI/StartMenuDlg1280.xml";
+        try
         {
-            ["type"] = "border",
-            ["id"] = "title_bg",
-            ["anchor"] = "full",
-            ["color"] = new JsonArray(0.015, 0.055, 0.065, 1),
-        });
-
-        root.Add(Text("title_name", "仙剑奇侠传五", 68 * scale, 72 * scale, 52 * scale,
-            760 * scale, new JsonArray(0.93, 0.86, 0.64, 1)));
-        root.Add(Text("title_sub", "PAL5 · SharpDemo story port", 22 * scale,
-            72 * scale, 132 * scale, 520 * scale, new JsonArray(0.52, 0.72, 0.66, 1)));
-
-        // Original StartMenuDlg1280 banner row: x=698..1082, y=455, 128x512.
-        // The 75px pitch intentionally overlaps the transparent sides.
-        string[] actions = [NewGame, LoadGame, Gallery, About, Quit];
-        float[] slots = [698f, 773f, 850f, 1004f, 1082f];
-        string[] fallback = ["新\n的\n开\n始", "旧\n的\n回\n忆", "前\n尘\n忆\n梦", "关\n于", "退\n出"];
-        float[][] fallbackColors =
-        [
-            [0.93f, 0.86f, 0.64f], [0.60f, 0.78f, 0.72f], [0.52f, 0.68f, 0.66f],
-            [0.52f, 0.68f, 0.66f], [0.72f, 0.58f, 0.58f],
-        ];
-
-        var atlasCache = new Dictionary<string, UTexture2D?>();
-        var owned = new List<UTexture2D>();
-        var placed = new List<(string Id, UTexture2D Texture)>();
-        for (int i = 0; i < actions.Length; i++)
+            return XDocument.Parse(Pal5Gbk.Decode(data.Vfs.ReadAllBytes(path))).Root?.Element("Plane");
+        }
+        catch (Exception e) when (e is IOException or System.Xml.XmlException)
         {
-            (string atlas, int column, int row) = BannerArt[i];
-            UTexture2D? texture = LoadBanner(data, atlas, column, row, atlasCache, owned);
-            float x = slots[i] * scale;
-            float y = 455f * scale;
-            float width = CellWidth * scale;
-            float height = CellHeight * scale;
-            if (texture != null)
+            UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] {path}: {e.Message}");
+            return null;
+        }
+    }
+
+    private static (float X, float Y, float W, float H) LogoBounds(Pal5GameData data)
+    {
+        const string path = "/flash/EXJ_BTJM_nvwoLOGO_2_logo.log";
+        try
+        {
+            using var reader = new StreamReader(data.Vfs.OpenRead(path));
+            while (reader.ReadLine() is { } header)
             {
-                string imageId = "title_img_" + actions[i];
-                root.Add(new JsonObject
-                {
-                    ["type"] = "image",
-                    ["id"] = imageId,
-                    ["anchor"] = "top_left",
-                    ["position"] = new JsonArray(x, y),
-                    ["size"] = new JsonArray(width, height),
-                    ["color"] = new JsonArray(1, 1, 1, 1),
-                });
-                placed.Add((imageId, texture));
-                AddHitButton(root, actions[i], x, y, width, height);
-            }
-            else
-            {
-                float[] rgb = fallbackColors[i];
-                AddButton(root, actions[i], fallback[i], slots[i], scale, rgb[0], rgb[1], rgb[2]);
+                string[] fields = header.Split(';');
+                if (fields.Length < 6 || fields[4] != "99999999" || fields[5] == "0") continue;
+                float Read() => float.Parse(reader.ReadLine() ?? "", CultureInfo.InvariantCulture);
+                float bottom = Read(), top = Read(), right = Read(), left = Read();
+                if (right > left && bottom > top && float.IsFinite(right - left + bottom - top))
+                    return (left, top, right - left, bottom - top);
             }
         }
+        catch (Exception e) when (e is IOException or FormatException)
+        {
+            UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] {path}: {e.Message}");
+        }
+        // Same final key as the Steam edition, for installs missing the Flash logs.
+        return (-520.05f, -382f, 1024f, 512f);
+    }
 
-        root.Add(Text("title_hint", "Enter / 点击「故事初始」开始游戏", 18 * scale,
-            72 * scale, 940 * scale, 620 * scale, new JsonArray(0.58f, 0.70f, 0.66f, 1)));
-        root.Add(Text("title_error", "", 18 * scale,
-            72 * scale, 968 * scale, 760 * scale, new JsonArray(0.95f, 0.66f, 0.50f, 1)));
+    public static Pal5TitleMenu? Create(Pal5GameData data)
+    {
+        FVector2D viewport = UWidgetLayoutLibrary.ViewportSize;
+        double dpi = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
+        float w = (float)(viewport.X / dpi), h = (float)(viewport.Y / dpi);
+        XElement? plane = ReadPlane(data, w >= h * 1.5f);
+        static int Number(XElement? e, string key, int fallback) =>
+            int.TryParse(e?.Attribute(key)?.Value, out int n) && n > 0 ? n : fallback;
+        int designWidth = Number(plane, "Width", 1440), designHeight = Number(plane, "Height", 900);
+        float scale = Math.Min(w / designWidth, h / designHeight);
+        float dx = (w - designWidth * scale) / 2, dy = (h - designHeight * scale) / 2;
+        UnrealSharp.Log.UnrealLogger.Log("Pal5",
+            $"[pal5] title viewport={viewport.X:0}x{viewport.Y:0} dpi={dpi:0.000} design={designWidth}x{designHeight} scale={scale:0.000}");
+
+        var root = new JsonArray();
+        var hits = new List<JsonObject>();
+        var owned = new List<UTexture2D>();
+        var placed = new List<(string Id, UTexture2D Texture)>();
+
+        void AddImage(string id, UTexture2D texture, float x, float y, float width, float height)
+        {
+            root.Add(new JsonObject
+            {
+                ["type"] = "image",
+                ["id"] = id,
+                ["anchor"] = "top_left",
+                ["position"] = new JsonArray(x, y),
+                ["size"] = new JsonArray(width, height),
+                ["color"] = new JsonArray(1, 1, 1, 1),
+            });
+            placed.Add((id, texture));
+        }
+
+        var bounds = LogoBounds(data);
+        var logo = LoadAtlasRegion(data, "EXJ_BTJM_nvwoLOGO3@", 0, 0, 1024, 512, owned);
+        if (logo != null)
+            AddImage("title_logo", logo, w / 2 + bounds.X * scale, h / 2 + bounds.Y * scale,
+                bounds.W * scale, bounds.H * scale);
+
+        for (int i = 0; i < Buttons.Length; i++)
+        {
+            var (pic, id, label, sheet, col, row) = Buttons[i];
+            XElement? button = plane?.Elements().FirstOrDefault(e => Number(e, "NormalPic", 0) == pic);
+            float width = Number(button, "Width", 128) * scale;
+            float height = Number(button, "Height", 512) * scale;
+            float x = dx + Number(button, "Left", designWidth / 2 - 17 + 76 * i) * scale;
+            float y = dy + Number(button, "Top", designHeight / 2 - 57) * scale;
+            var texture = LoadAtlasRegion(data, $"button{sheet}@", col * 128, row * 512, 128, 512, owned);
+            // The transparent cells overlap. Only the opaque badge is interactive.
+            float hit = 72 * scale;
+            float left = x + width * 78 / 128 - hit / 2, top = y + height * 198 / 512 - hit / 2;
+            if (texture != null)
+            {
+                AddImage("title_img_" + id, texture, x, y, width, height);
+                AddHitButton(hits, id, left, top, hit, hit);
+            }
+            else AddButton(hits, id, label, left, top, hit, 0.93f, 0.86f, 0.64f);
+        }
+        foreach (var hit in hits) root.Add(hit);
+        root.Add(Text("title_error", "", 18 * scale, dx + 60 * scale, h - 55 * scale,
+            w - 120 * scale, new JsonArray(0.95f, 0.86f, 0.68f, 1)));
 
         var document = new JsonObject
         {
@@ -148,7 +168,22 @@ internal sealed class Pal5TitleMenu : IDisposable
 
         foreach ((string id, UTexture2D texture) in placed)
             widget.SetElementImage(id, texture, 0f, 0f, 1f, 1f);
-        return new Pal5TitleMenu(widget, owned);
+        var menu = new Pal5TitleMenu(widget, owned);
+        if (logo != null && Environment.GetEnvironmentVariable("PAL5_TITLE_INTRO") != "0")
+            menu._intro = Pal5TitleIntro.Create(data, scale, w / 2 + bounds.X * scale,
+                h / 2 + bounds.Y * scale, bounds.W * scale, bounds.H * scale);
+        return menu;
+    }
+
+    public bool TickIntro(bool skip)
+    {
+        if (_intro == null) return false;
+        if (skip || _intro.ShouldDismiss())
+        {
+            _intro.Dispose();
+            _intro = null;
+        }
+        return true;
     }
 
     public void SetStatus(string text) => Widget.SetElementText("title_error", text);
@@ -167,55 +202,41 @@ internal sealed class Pal5TitleMenu : IDisposable
 
     public void Dispose()
     {
+        _intro?.Dispose();
+        _intro = null;
         URuntimeJsonWidgetLibrary.RemoveJsonWidget(Widget);
         foreach (UTexture2D texture in _owned) UPal3AssetHelper.ReleaseTransientAsset(texture);
         _owned.Clear();
     }
 
-    private static UTexture2D? LoadBanner(Pal5GameData? data, string atlas, int column, int row,
-        Dictionary<string, UTexture2D?> cache, List<UTexture2D> owned)
+    internal static UTexture2D? LoadAtlasRegion(Pal5GameData? data, string atlas,
+        int x0, int y0, int width, int height, List<UTexture2D> owned)
     {
-        string key = $"{atlas}#{column}#{row}";
-        if (cache.TryGetValue(key, out UTexture2D? cached)) return cached;
-
-        UTexture2D? texture = null;
-        if (data != null)
+        if (data == null) return null;
+        byte[]? bytes = data.LoadUiImage(atlas);
+        if (bytes == null) return null;
+        try
         {
-            byte[]? bytes = data.LoadUiImage(atlas);
-            if (bytes != null)
+            DdsImage image = DdsReader.Read(bytes);
+            if (x0 < 0 || y0 < 0 || x0 + width > image.Width || y0 + height > image.Height) return null;
+            var pixels = new byte[width * height * 4];
+            for (int y = 0; y < height; y++)
             {
-                try
-                {
-                    DdsImage image = DdsReader.Read(bytes);
-                    int x0 = column * CellWidth;
-                    int y0 = row * CellHeight;
-                    if (x0 + CellWidth <= image.Width && y0 + CellHeight <= image.Height)
-                    {
-                        var pixels = new byte[CellWidth * CellHeight * 4];
-                        for (int y = 0; y < CellHeight; y++)
-                        {
-                            Buffer.BlockCopy(image.Pixels,
-                                ((y0 + y) * image.Width + x0) * 4,
-                                pixels, y * CellWidth * 4, CellWidth * 4);
-                        }
-
-                        texture = UPal3AssetHelper.CreateMippedTextureFromRgba(
-                            CellWidth, CellHeight, pixels);
-                        if (texture != null) owned.Add(texture);
-                    }
-                }
-                catch (InvalidDataException)
-                {
-                    texture = null;
-                }
+                Buffer.BlockCopy(image.Pixels, ((y0 + y) * image.Width + x0) * 4,
+                    pixels, y * width * 4, width * 4);
             }
-        }
 
-        cache[key] = texture;
-        return texture;
+            UTexture2D? texture = UPal3AssetHelper.CreateMippedTextureFromRgba(width, height, pixels);
+            if (texture != null) owned.Add(texture);
+            return texture;
+        }
+        catch (InvalidDataException)
+        {
+            return null;
+        }
     }
 
-    private static void AddHitButton(JsonArray root, string id, float x, float y,
+    private static void AddHitButton(List<JsonObject> root, string id, float x, float y,
         float width, float height)
     {
         root.Add(new JsonObject
@@ -233,18 +254,18 @@ internal sealed class Pal5TitleMenu : IDisposable
         });
     }
 
-    private static void AddButton(JsonArray root, string id, string text, float logicalX,
-        float scale, float r, float g, float b)
+    private static void AddButton(List<JsonObject> root, string id, string text, float x, float y,
+        float size, float r, float g, float b)
     {
         var button = new JsonObject
         {
             ["type"] = "button",
             ["id"] = id,
             ["anchor"] = "top_left",
-            ["position"] = new JsonArray((logicalX + 28f) * scale, 455f * scale),
-            ["size"] = new JsonArray(72f * scale, 512f * scale),
+            ["position"] = new JsonArray(x, y),
+            ["size"] = new JsonArray(size, size),
             ["text"] = text,
-            ["fontSize"] = MathF.Max(14f, 24f * scale),
+            ["fontSize"] = MathF.Max(14f, size * 0.45f),
             ["wrap"] = true,
             ["align"] = "center",
             ["color"] = new JsonArray(r, g, b, 1),

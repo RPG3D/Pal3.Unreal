@@ -49,7 +49,7 @@
 - 狂风寨确实执行径向散射。即便 MapInfo 没有显式 `scatterExp`，25745216–25745251 仍绑定并合成 lightScatter，详见下方推镜对照。
 
 ### 1.6 HDR / 阴影
-- `finalPass2.psh`：曝光 `fExposure/(lum+0.001)` + filmic 曲线 + bloom；`bright.psh` 阈值 HDRBright
+- 狂风寨实测走 `finalPass.psh`，场景底色直接通过，`HDRExp` 影响泛光。`finalPass2.psh` 是带亮度适应的另一条路径。见[曝光对照](#pal5-exposure)。
 - 阴影：shadowmap/shadowmapping/shadowblend/grass_shadow 一整套；原版有实时阴影图
 - MapInfo 字段（Config/Data/MapInfo.ini，GBK）：`PreLit/DLit/Ambient/HDRExp/HDRBright/SkyRot/Reflection/scatterExp/UseFog/MusicId/loadBackID/...`
   - 狂风寨：PreLit=0.3，Ambient=0.65，DLit=0.6，HDRExp=0.08，HDRBright=0.3，UseFog=0，MusicId=1
@@ -273,4 +273,148 @@ Win64 离屏验证时，水车画面的两次查询均为 `time=18.120458`，两
 - 第 21903 帧 28549369 和 28549390 分别为支杆和竹筐。模型 1001 的 DFF 局部变换叠加脚本朝向 (0,−1) 后，支杆落在 (4585.031,600.018,4551.987)，筐体落在 (4594.609,607.953,4552)。1920×1080 下两者中心投影 X 约为 657、510。支杆应在右侧。
 - role_00 至 role_05 的第二张索引表给出模型动作组。每组按计数遍历 40 字节固定头与零结尾 GBK 路径，动作 ID 在头部偏移 0。按模型和动作 ID 定位，共 4972 条。偏移 8、12、28 分别按起点、终点、倍速读取。偏移 32 为零按循环处理，其余按单次处理，少数大于 1 的值还需核实。转身速度暂按每秒一圈估算。
 - 动作 230 对应姜云凡的 guancha.anm。把采样的蒙皮矩阵与原版重排后的骨骼调色板做最近邻匹配，在同一相位下每帧抽查 37 个矩阵，四帧的 3×4 分量 RMS 中位数均低于 0.0003。该检查用于确认动作选择，不证明所有骨骼一一对应。
-- 运行 `dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- check-actors` 验证第一句对白、脚本坐标、动作文件与骨骼数、待机循环、转向、动画链和玩家倍速。运行 `story` 验证第一幕 27 次对白后到达地图 14。独立快进回归沿用迁移时的数据和跳过缺失脚本 7097 的规则。189 段的脚本 ID、地图、flag 5001、累计对白、NPC 数与任务 ID 逐段一致。动作计时有变化，恢复次数不作为跨版本判据。
+- 运行 `dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- check-actors` 验证第一句对白、脚本坐标、动作文件与骨骼数、待机循环、转向、动画链和玩家倍速。运行 `story` 验证第一幕 27 次对白后到达地图 14。当时的独立快进回归沿用迁移时的数据和跳过缺失脚本 7097 的规则。189 段的脚本 ID、地图、flag 5001、累计对白、NPC 数与任务 ID 逐段一致。动作计时有变化，恢复次数不作为跨版本判据。
+
+<a id="title"></a>
+## 原版标题界面（Load 场景）· 2026-12-13
+
+**结论：标题背景不是 Map 29 / shushan 地图，而是 `Model/load` 下的专用界面场景。** 结论来自原版 D3D9 apitrace（`Saved/Review/Pal5Title/orig_trace/title.trace`，179 MB / 9497 帧；Steam 启动 + apitrace d3d9 wrapper 放游戏目录，trace 落 `Desktop\Pal5.trace`）以及 `Config/role_01.bin` 资产表。
+
+| 资产 | 路径 | 说明 |
+| --- | --- | --- |
+| 7001 | `load/jiemian.dff` | 主构图：浮岛、殿顶、石桥、石柱，14 geometries / 18 frames，9.9 MB |
+| 7002 | `load/xianhe.dff` | 仙鹤，15 frames |
+| 7003 | `load/feixing.dff` | 飞行物，10 geometries |
+| 7007 | `load/jiemiantexiao.dff` | 扫描光效，197 顶点圆盘，贴图 `saomiaoguang` |
+| 7006 | `load/jiemianxiangji.dff` | 相机 rig，frame 0 pos (1102.63, 1335.22, 685.83)，at (-0.78, 0.17, -0.60) |
+| 2023 | `BuildingP5/yingdi/_skybox_jiemian.dff` | 标题专用天空盒，贴图 `skybox_jiemian_01/02/ding` |
+| 8000 | `load/jiemianyun.dff` + `.anm` | 两套云层实例，CLI `model 8000` 已确认 |
+
+- 标题帧所有场景 draw 基本为 `SRCALPHA/INVSRCALPHA`；扫描圆盘是 `SRCALPHA / DESTBLEND_ONE`（加色），用普通 alpha blend 会变成实心白环。
+- 相机见 `one.txt` 调用 6561。eye = (1202.632, 1535.218, 985.831)，前向 = (−0.781711, 0.172898, −0.599195)，与相机 rig 的根位置加 (100, 200, 300) 及 at 轴一致。16:9 下水平 FOV 67.38°。投影右轴的 Y 分量为 −0.06831881 / 1.5，横滚约 2.65°，只传 eye 和 look 会丢失横滚。
+- **曝光**：零售标题帧均值 (130.3,170.3,210.5)；UE 0.35 EV 为 (79.7,112.9,160.6)，0.95 EV 为 (138.3,170.1,204.7)。上述为早期测量。当前标题默认 0 EV，进入剧情恢复标题前的后处理设置。
+- 标题期间隐藏 HUD 菜单按钮。布局依据见[标题 UI](#title-ui)。
+- **相机数据**：`Script/Pal5.Frontend/Data/Pal5TitleCamera.json`（EmbeddedResource）由 trace 末帧 view-projection 分解生成，eye (1202.632,1535.218,985.831)、forward (-0.7817109,0.1728983,-0.5991946)、fovX 67.38；运行时读取，`PAL5_TITLE_CAMERA`/`PAL5_TITLE_FOV` 可覆盖。不要再把机位写回代码常量。
+- **颜色**：标题默认 exposure 0.0、saturation 1.35、contrast 1.05、BlueCorrection 0.05、Bloom 0.10（对比 retail 帧均值 130/170/210，当前约 134/177/196；`PAL5_TITLE_*` 可覆盖）。
+- 标题加载沿用 `Pal5LoadingScreen`，构建完成后显示菜单。当前 BGM 取 Map 29 的 MusicId 15（`map/015.mp3`，音量 90）。
+
+<a id="title-matrices"></a>
+### 标题静态摆位 · 2026-12-13
+
+对照 `Saved/Review/Pal5Title/orig_trace/one.txt` 的 `D3DTS_WORLD`。下表的 Frame 与调用按顺序对应。10 组矩阵的平移分量最大误差小于 0.00063，旋转及缩放分量小于 0.0000001。UE 已按实例表实现，交接记录确认静态构图通过目测验收。
+
+| 模型 | 目标根位置（Y 向上） | 缩放 | Frame | 调用 |
+|---|---|---|---|---|
+| 7001 主景 | (100, 200, 300) | 1 | 2、3、6、9、17 | 6559、6580、6596、6633、7176 |
+| 8000 云层 A | (100, 210, 320) | 1 | 17、15 | 7399、7593 |
+| 8000 云层 B | 原始根位置 + (2500, 1000, 2500) | 0.5 | 15、17 | 7472、7518 |
+| 7007 扫描环 | (410, 2090, −250) | 1 | 1 | 7539 |
+
+保留 `FrameWorld` 的根旋转和父子层级。已烘入原始根平移时，`NodeMatrix` 绕 `model.Root` 缩放，再平移 `targetRoot - model.Root`。禁止将相机偏移套给所有模型。尚未定位摆位配置来源，无法断定来自 EXE。
+
+静态匹配无需采样 ANM。动画映射由 `DffReader.ReadHanimBoneFrames` 读取 Frame 扩展 `0x11E`。7001 的轨道 0 对应 Frame 1，轨道 1–16 依次对应 Frame 17–2。`jiemian.anm` 的轨道 14 后段有位移，不能从首帧推断整段静止。
+
+### 标题白屏 · 已验证
+
+标题分支曾跳过 `SyncOverlays`，留下全屏不透明的 `fade_white`。初始化时将黑白两层透明度同时置零，标题期间继续同步，移除临时底板。早期蜀山测试中，禁用 Fade 与修复后默认启动的 RGB 均值分别为 (127.5, 123.7, 110.8) 和 (127.6, 123.8, 110.8)。标题雾设置另行显式传入 MapInfo 并遵守 `PAL5_DISABLE_FOG`。
+
+<a id="title-ui"></a>
+### 标题 UI · 原版 1920×1080 末帧
+
+对照 `Saved/Review/Pal5Title/retail_frame_1920.png` 与 `orig_trace/one_blob.txt`、`orig_trace/blobs2/blob_call*.bin`。原版布局和 UE 回归结果分列如下。宽屏按钮与 `UI/StartMenuDlg1440.xml` 的 1440×900 居中布局吻合。单帧不能确定引擎实际选择的 XML、其他宽高比的规则或通用 Flash 舞台尺寸。
+
+**Logo**　调用 7977 的 6 个顶点（步长 36 字节）只画一张完整的 `Texture/Effect/Screen/EXJ_BTJM_nvwoLOGO3@.dds`，UV 覆盖全图。43,404 个不透明像素与参考帧的 RGB 平均绝对误差为 5.90/255。凤凰、题字和“五”已合成，无独立绘制矩形。
+
+读取 `flash/EXJ_BTJM_nvwoLOGO_2_logo.log`。此处末态记录的帧号为 99999999，按图层检查 Alpha，不能把末条记录一律视作可见。旧分层日志中 nvwo1、nvwo2 末态 Alpha 分别为 0%、100%。本帧 LOGO3 的四个值依次为下、上、右、左，原点在屏幕中心，Y 向下。边界已包含尺寸，勿重复缩放。
+
+```text
+W, H = ViewportSize / ViewportScale       // UMG 逻辑尺寸，核对原版像素时用 1920、1080
+s = H / 900
+B, T, R, L = 130, -382, 503.95, -520.05  // 从日志读取
+logo = (W/2 + L*s, H/2 + T*s, (R-L)*s, (B-T)*s)
+button = ((W-1440*s)/2 + Left*s, Top*s, Width*s, Height*s)
+```
+
+Logo 的 (x, y, w, h) 在 1920×1080 为 (335.94, 81.60, 1228.80, 614.40)，与顶点一致。1280×720 **逻辑尺寸**下为 (223.96, 54.4, 819.2, 409.6)。若容器另有设计缩放，先抵消该缩放，避免重复应用。
+
+**按钮**　读取 XML 控件和 NormalPic。下表是从顶点 UV 和像素复核得到的静态映射，图集位于 `Texture/UI/UIP5/button{后缀}@.dds`。列、行从 0 开始，按 16×4 网格绘制整个 128×512 单元。七个圆点与参考帧的亮度相关系数为 0.958–0.978。
+
+| XML 控件 | NormalPic | Left | 后缀 | 列、行 | 顶点数据调用 | 屏幕左边界 X |
+|---|---:|---:|---|---|---:|---:|
+| ButtonDLC | 9200 | 703 | DLC | 12, 2 | 8029 | 938 |
+| ButtonNewGame | 2721 | 778 | 01 | 12, 2 | 7983 | 1028 |
+| ButtonLoadGame | 2792 | 853 | 04 | 0, 2 | 8023 | 1118 |
+| ButtonCgReplay | 2780 | 930 | 02 | 9, 1 | 7999 | 1211 |
+| ButtonHistory | 2784 | 1010 | 03 | 6, 0 | 8005 | 1307 |
+| ButtonInfo | 2788 | 1084 | 03 | 3, 3 | 8011 | 1395 |
+| ButtonQuitGame | 2796 | 1162 | 05 | 13, 0 | 8017 | 1489 |
+
+XML 的 Top 均为 393。原版顶点加回 D3D9 半像素后，完整单元 Y = 471，宽高 154×615，公式与实测相差约 1–2 px。可见圆点约 68×68，中心 Y 约 708–710。绘制保留透明边距，点击区单独限定在圆点附近。表中控件名照录 XML，第四、五项的实际操作需点击验证。
+
+### 标题特效与加载回归 · 2026-12-13
+
+- 瀑布和云海来自 8000 的 3D 网格。`jiemianyun.uva` 通过材质扩展 0x135 关联 UV 轨道。原版调用 7396、7424、7435、7446 的 V 偏移对应 116.67 秒内 −30、−46、−36、−90 圈。标题流动材质保留顶点预光和透明度，UV 在 GPU 更新。
+- 扫描环来自 7007。调用 7543–7560 与 `Shader/duluv` 对应。第一套 UV 在 116.67 秒内沿 V 滚动 30 圈，`saomiaoguang` 的 Alpha 调制第二套 UV 的静态 `xingxiangtu`，双面加色。两种标题材质由 `Script/Tools/make_pal5_materials.py` 生成。
+- 加载底图和进度条共用一个画布。Steam 的 `load_*` 贴图使用左上 1440×900，去掉 2048×1024 外围透明区后等比铺满。默认开启，`PAL5_LOADING_ART=0` 只关闭底图。标题按模型和贴图批次分帧，单个模型解析和网格上传仍在游戏线程。
+- 本地证据在 `Saved/Review/Pal5Title/UiFx/{Win1080,ES31}/`。Win64 1920×1080 下 RC 读回 Logo 为 (335.94, 81.60, 1228.80, 614.40)，七个点击区为 86.4×86.4，互不重叠。PC ES3.1 1280×720 的 `loading2.png` 可见完整蜀山底图和 12% 进度。`title.png` 与 `motion.png` 可对照动态效果。两轮均通过 RC `title-skip` 进入狂风寨，地图 24、24 个 NPC、loading=0。未逐个点击，未验 Android 真机。
+
+### 凤凰入场与苍木山控制 · 2026-12-13
+
+- 原版标题调用 2500627–2500634 用 LOGO1 的 Alpha 作显现顺序，与 LOGO2 的轮廓相乘。调用 2910696 的阈值为 0.5146351，3325347 降至 0，3327180 改画 LOGO3。UE 的 `M_Pal5TitleReveal` 使用同一阈值公式。先播放约 1.6 秒显现，再按 30 fps 采样白光与白色字标时间轴。时长为估算，未还原所有光芒层。点击、回车、空格或 Esc 可跳过，`PAL5_TITLE_INTRO=0` 用于直接验证菜单。
+- `npc.TurnTo*` 按最短弧转向时借用 201 走步，转完回到待机。后续脚本动作接管时取消恢复。动作和角速度仍是近似值。刚性附件按当前帧的完整父子变换更新。
+- 抓鸟后 `map.Change(1,14)` 运行地图脚本 1112。原版 `script/kuangfengshanlu/kuangfengshanlu.lua` 使用 `map.AddEvent(2619,1993,110,7002,0)` 注册救美事件。控制权由 `player.Control(1)` 和剧情进度 2 共同决定。PC 使用 WASD，触屏使用左下摇杆。W 沿山路前进，S 后退，A/D 横移。开自动对白沿用原有剧情续接。
+- 任务指引从原版 `Config/Data/journal.xml`（GBK）的“编号”和“说明”读取。主线使用 500–699 号段，与最近接取的支线分开跟踪。抓鸟结束 `ui.AddQuest(501)` 后，菜单下方显示“到山路找马成换岗。”。对话、过场和失去控制权时隐藏，`ui.FinishQuest` 清除对应任务。缺表或缺行时留空。
+- 复用 `Pal4TouchStick.cs` 和 `Pal4TouchStick.json`。手机按住左下区域才显示摇杆，当前山路使用自动跟随镜头。无需显示顶部操作说明。PC 可设置 `PAL4_TOUCH_STICK=1` 预览触屏布局。回归截图见本地 `Saved/Review/Pal5TaskHud/Final/guide.png` 和 `rescue.png`。
+- 当前只开放苍木山首段。使用 `PathFile.pth` 的 `path1` 控制点生成平滑曲线，按地形采高，左右各限 55 单位。视角跟随路线，未解析完整碰撞和镜头避障，近处树叶可能遮挡角色。战斗和怪物行为仍未接入。
+- RC 回归在默认标题运行 `title-skip`，等地图 24 加载完成后 `skip 900`。等 `status` 出现 `control=1`，原地等待超过 2 秒，再发 `move 0 1 20`（右轴、前轴、秒）。走到事件半径后控制权归还脚本，`flag5001=3`，马成说出对白 51443。全程未用瞬移。证据见 `Saved/Review/Pal5Control/Final.out` 和 `Final/`（PC ES3.1，触屏提示预览，移动由 RC 驱动）。
+- `check-actors` 增加转身被打断、原地等待、横移、停步、弯道高度和触发救美检查。独立 CLI 快进 189 段、5351 次对白，仍跳过缺失的 7097。与上一轮相比，脚本、地图、主线标记、累计对白、任务 ID 一致。地图 14 改为清理旧 NPC 并创建本地图 NPC，163 段的 NPC 数量不同，尚未验证后续各地图上的实际出场名单。
+
+### 标题时间轴与苍木山偏暗排查 · 2026-12-13
+
+凤凰显现改由 [JSON UMG 动画](../JSON_UMG_ANIMATION.md) 驱动。C# 将原版关键帧转换成 Enter 轨道并绑定纹理，原生播放器更新 `Material.Threshold`、缩放、可见性和两层透明度。PC ES3.1 通过 RC 暂停并分别采样 0.25、0.79、1.35、1.65、2.38、3.56 秒，回到 2.6 秒继续播放并进入菜单。
+
+**苍木山地图 14**　原版 `MapInfo.ini` 的 `HDRExp=0.03`、`Ambient=0.6`、`DLit=0.8`、`PreLit=0.3`、`UseFog=0`。出生点约 (3377,2955,567)，镜头 (3261,3115,363) 看向 (3399,3000,606)。下表对比 PC ES3.1 预览的 1280×720 截图，使用 8 位显示 RGB 加权值 0.2126R+0.7152G+0.0722B，不能代替线性光照或 GPU 计时。画面样区为 [80,1200)×[90,680)，近路样区为 [420,880)×[370,650)，包含主角。树叶和角色仍有动画。数据在本地 `Saved/Review/JsonAnim/Mobile`，另一次启动的顶点色对照在 `NoBake`。
+
+| 条件 | 画面均值 | 近路均值 |
+|---|---:|---:|
+| 默认 | 16.0 | 10.9 |
+| 仅关闭树冠投影 | 35.9 | 38.8 |
+| 仅关闭物件投影，随后单独恢复树冠投影 | 16.1 | 11.0 |
+| 仅关闭地形投影 | 16.0 | 10.9 |
+| 关闭树冠、物件、地形、草投影 | 36.2 | 39.1 |
+| 关闭地形顶点色 | 18.0 | 13.3 |
+| 关闭 UE Fog 或关闭 scatter，各测一次 | 16.1 | 10.9 |
+| 保留树影，临时设 exposure 0.20 | 38.5 | 29.0 |
+| exposure 0.20 同时关闭树影 | 72.7 | 77.4 |
+| 恢复树影、原曝光 | 16.2 | 11.0 |
+
+`SetObjectShadows` 会同时切换树冠，隔离物件必须先 `objshadow 0` 再 `treeshadow 1`。Win64 默认近路 10.6，关闭树影 38.7，单改曝光 28.1。两条渲染路径趋势一致。关闭 Fog 不覆盖材质内部的距离雾。
+
+<a id="pal5-exposure"></a>
+### 原版合成路径与通用曝光 · 2026-12-13
+
+**截帧证据**　先看绘制时绑定的 shader，再判断磁盘上哪些文件生效。原版 `vegetation.trace` 尾部不完整，以下取自可读的完整帧。创建调用 349 对应 `Shader/HDR/finalPass.psh`（0x76a6b80），350 创建亮度适应 shader（0x76a7b20）。`Pal5VegTrace/frame_slice.txt` 有 56 次绑定前者，未绑定后者。狂风寨第 20900、21903 帧分别在 25745011、28549760 绑定前者，紧随的 c0.x 均为 0.08。28549658 的亮部提取阈值是 0.3。
+
+此变体采样原图和泛光，泛光乘 `1.996008 × HDRExp`、经过非线性压缩再以一半强度叠回原图。没有用 HDRExp 缩放整帧。旧 UE 逻辑将它换成整帧偏移 `log2(HDRExp / 0.08)`，在苍木山额外减了约 1.42 EV。
+
+**实现**　[ConfigureExposure](../../Script/Pal5.Frontend/APal5Driver.cs) 对所有剧情地图复用同一套相机设置，不按地图 ID 分支。标题镜头维持自己的曝光。树冠、草、地形、物件的阴影开关均不变。
+
+| RC 命令 | 行为 |
+|---|---|
+| `exposure retail` | 默认。底色统一 +0.2 EV，UE 泛光强度按 `0.6 × HDRExp / 0.08`，阈值按 `0.35 × HDRBright / 0.30`。以狂风寨为参考标定，沿用 UE 泛光与色调映射。 |
+| `exposure adaptive` | 可选。复用 UE Basic GPU 亮度测量，双向速度取自 `lumAdapt.psh` 的 0.874390364，测光范围 −3.0 到 −1.5 EV100，补偿 −1.95。UE 对数亮度平滑与原版亮度空间插值有差异。 |
+| `exposure legacy` | 恢复旧的整帧曝光和泛光，便于 A/B。 |
+| `exposure 0.2` / `exposure reset` | 数值锁定曝光，reset 重新读取启动设置。 |
+
+可设 `PAL5_EXPOSURE_MODE=retail|adaptive|legacy`。显式 `PAL5_EXPOSURE_EV` 优先固定曝光。`PAL5_HDR=0` 保留原有调试行为。没有改全局 CVar。另一变体的 `lumAdapt.psh` 使用 `1 - exp2(-0.874390364 × dt)`，约 1.14 秒消去一半亮度差。未证实苍木山原版使用了这一变体。
+
+**同机位回归**　1920×1080，无 UMG，整帧显示 RGB 按 0.2126、0.7152、0.0722 加权。每格顺序为旧版 / 新默认 / 动态适应约 6 秒后。前两行的原版参考为 D3D9 帧 20900、21903。苍木山无原版同机位，不能从均值判断哪种更接近原版。
+
+| 机位 | Win64 | PC ES3.1 | 原版 |
+|---|---|---|---|
+| 狂风寨远景 | 64.94 / 64.95 / 66.66 | 65.42 / 65.42 / 68.37 | 68.38 |
+| 狂风寨竹筐 | 60.86 / 60.92 / 65.75 | 61.33 / 61.37 / 68.00 | 63.52 |
+| 苍木山入口 | 15.31 / 37.08 / 55.93 | 15.53 / 37.45 / 56.56 | — |
+| 苍木山弯道 | 19.34 / 42.95 / 59.98 | 19.60 / 43.36 / 61.22 | — |
+
+苍木山入口 ES3.1 低于 20 的像素占比从 73.66% 降为 26.50%，动态模式为 6.85%。动态适应会改变狂风寨镜头间的亮度关系，保留为可选项。两轮都经 RC 走到剧情 7002，马成对白正常。原始图片、数据及滑动对照在本地 `Saved/Review/Pal5Exposure/{Win64,ES31,metrics.csv,compare.html}`。UE 预览不代表 Android 实机。

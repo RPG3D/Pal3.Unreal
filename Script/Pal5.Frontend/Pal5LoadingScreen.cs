@@ -11,10 +11,8 @@ using UnrealSharp.SharpDemo;
 using UnrealSharp.UMG;
 
 /// <summary>
-/// PAL5 loading screen: per-map <c>load_&lt;map&gt;@.dds</c> art (generic
-/// <c>load_putong@</c> fallback) plus a separate info layer with the Chinese
-/// map name and a segmented progress bar. Splitting art and info into two
-/// widgets keeps the full-screen image from covering the progress UI.
+/// Keep artwork and progress on the same canvas so viewport layer ordering
+/// cannot hide the progress panel behind a full-screen passive widget.
 /// </summary>
 internal sealed class Pal5LoadingScreen : IDisposable
 {
@@ -23,15 +21,13 @@ internal sealed class Pal5LoadingScreen : IDisposable
     private const float SegmentWidth = 34f;
     private const float SegmentGap = 4f;
 
-    private readonly URuntimeJsonWidget? _art;
     private readonly UTexture2D? _texture;
     private int _shownSegments = -1;
     private int _shownPercent = -1;
 
-    private Pal5LoadingScreen(URuntimeJsonWidget widget, URuntimeJsonWidget? art, UTexture2D? texture)
+    private Pal5LoadingScreen(URuntimeJsonWidget widget, UTexture2D? texture)
     {
         Widget = widget;
-        _art = art;
         _texture = texture;
     }
 
@@ -43,10 +39,7 @@ internal sealed class Pal5LoadingScreen : IDisposable
         double viewportScale = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
         float logicalWidth = (float)(viewport.X / viewportScale);
         float scale = Math.Clamp(logicalWidth / LogicalWidth, 0.5f, 2f);
-        // Passive widgets sit above the interactive stack in this runtime, so
-        // the full-screen art sheet would cover the progress layer. Keep the
-        // art opt-in until the runtime layer ordering is fixed.
-        bool useArt = Environment.GetEnvironmentVariable("PAL5_LOADING_ART") == "1";
+        bool useArt = Environment.GetEnvironmentVariable("PAL5_LOADING_ART") != "0";
         DdsImage? art = useArt ? LoadArt(data, scene.Name) : null;
         UTexture2D? texture = art == null
             ? null
@@ -55,33 +48,14 @@ internal sealed class Pal5LoadingScreen : IDisposable
             $"[pal5] loading screen map={scene.Name} art={(art == null ? "none" : art.Width + "x" + art.Height)} " +
             $"texture={texture != null} viewport={viewport.X:0}x{viewport.Y:0} dpi={viewportScale:0.00} scale={scale:0.00}");
 
-        var artRoot = new JsonArray
-        {
-            new JsonObject
-            {
-                ["type"] = "border",
-                ["id"] = "loading_bg",
-                ["anchor"] = "full",
-                ["color"] = new JsonArray(0.01, 0.02, 0.025, 1),
-            },
-            new JsonObject
-            {
-                ["type"] = "image",
-                ["id"] = "loading_art",
-                ["anchor"] = "full",
-                ["color"] = new JsonArray(1, 1, 1, 1),
-            },
-        };
         var infoChildren = new JsonArray();
         var infoRoot = new JsonArray
         {
-            new JsonObject
-            {
-                ["type"] = "border",
-                ["id"] = "loading_info_bg",
-                ["anchor"] = "full",
-                ["color"] = new JsonArray(0.01, 0.02, 0.025, 1),
-            },
+            texture == null
+                ? new JsonObject { ["type"] = "border", ["anchor"] = "full",
+                    ["color"] = new JsonArray(0.01, 0.02, 0.025, 1) }
+                : new JsonObject { ["type"] = "image", ["id"] = "loading_art", ["anchor"] = "full",
+                    ["color"] = new JsonArray(1, 1, 1, 1) },
             new JsonObject
             {
                 ["type"] = "border",
@@ -98,7 +72,7 @@ internal sealed class Pal5LoadingScreen : IDisposable
             },
         };
 
-        string title = data.Config.MapName(scene.MapId) ?? scene.Name;
+        string title = data.Config.MapName(scene.MapId) ?? scene.Info?.DisplayName ?? scene.Name;
         infoChildren.Add(new JsonObject
         {
             ["type"] = "text",
@@ -143,13 +117,6 @@ internal sealed class Pal5LoadingScreen : IDisposable
             });
         }
 
-        URuntimeJsonWidget? artWidget = texture == null
-            ? null
-            : URuntimeJsonWidgetLibrary.CreatePassiveJsonWidget(
-                new JsonObject
-                {
-                    ["root"] = new JsonObject { ["type"] = "canvas", ["children"] = artRoot },
-                }.ToJsonString(), 199);
         URuntimeJsonWidget? infoWidget = URuntimeJsonWidgetLibrary.CreateJsonWidget(
             new JsonObject
             {
@@ -158,16 +125,15 @@ internal sealed class Pal5LoadingScreen : IDisposable
         if (infoWidget == null)
         {
             UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", "[pal5] loading widget creation failed");
-            if (artWidget != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(artWidget);
             if (texture != null) UPal3AssetHelper.ReleaseTransientAsset(texture);
             return null;
         }
 
-        var screen = new Pal5LoadingScreen(infoWidget, artWidget, texture);
-        if (texture != null && artWidget != null)
+        var screen = new Pal5LoadingScreen(infoWidget, texture);
+        if (texture != null)
         {
-            (float u0, float v0, float u1, float v1) = CoverUv(art!.Width, art.Height, viewport);
-            artWidget.SetElementImage("loading_art", texture, u0, v0, u1, v1);
+            (float u0, float v0, float u1, float v1) = CoverUv(art!, viewport);
+            infoWidget.SetElementImage("loading_art", texture, u0, v0, u1, v1);
         }
 
         screen.SetProgress(0f, "正在准备场景");
@@ -194,7 +160,6 @@ internal sealed class Pal5LoadingScreen : IDisposable
     public void Dispose()
     {
         URuntimeJsonWidgetLibrary.RemoveJsonWidget(Widget);
-        if (_art != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_art);
         if (_texture != null) UPal3AssetHelper.ReleaseTransientAsset(_texture);
     }
 
@@ -218,20 +183,19 @@ internal sealed class Pal5LoadingScreen : IDisposable
         return null;
     }
 
-    private static (float U0, float V0, float U1, float V1) CoverUv(int width, int height,
-        FVector2D viewport)
+    private static (float U0, float V0, float U1, float V1) CoverUv(DdsImage art, FVector2D viewport)
     {
-        float sourceAspect = width / (float)height;
-        float targetAspect = viewport.X > 0 && viewport.Y > 0
-            ? (float)viewport.X / (float)viewport.Y
-            : sourceAspect;
-        if (sourceAspect > targetAspect)
+        // Retail load_* sheets use the upper-left 1440x900 of a 2048x1024
+        // texture. Exclude transparent padding before fitting the viewport.
+        int w = art.Width, h = art.Height;
+        if (w == 2048 && h == 1024 && art.Pixels[^1] == 0)
         {
-            float crop = (1f - targetAspect / sourceAspect) / 2f;
-            return (crop, 0f, 1f - crop, 1f);
+            w = 1440;
+            h = 900;
         }
-
-        float vertical = (1f - sourceAspect / targetAspect) / 2f;
-        return (0f, vertical, 1f, 1f - vertical);
+        double aspect = viewport.X > 0 && viewport.Y > 0 ? viewport.X / viewport.Y : (double)w / h;
+        float dx = (float)Math.Max(0, (w - h * aspect) / 2);
+        float dy = (float)Math.Max(0, (h - w / aspect) / 2);
+        return (dx / art.Width, dy / art.Height, (w - dx) / art.Width, (h - dy) / art.Height);
     }
 }

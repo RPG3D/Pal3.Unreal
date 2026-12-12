@@ -236,9 +236,14 @@ namespace Pal5.Cli
             Check(jiang.AnimationDone && jiang.AnimationTime != before, "loop after first cycle");
             context.NpcTurnTo(51, 1, 0);
             context.Update(0.01f);
-            Check(!context.NpcTurnDone(51), "turn started");
+            Check(!context.NpcTurnDone(51) && jiang.Animation == 201, "turn walk cycle");
             context.Update(1f);
             Check(context.NpcTurnDone(51) && jiang.Facing.X == 1, "turn completed");
+            Check(jiang.Animation == jiang.IdleAnimation, "turn restored idle");
+            context.NpcTurnTo(51, -1, 0);
+            context.NpcSetAnim(51, 230);
+            context.Update(1);
+            Check(jiang.Animation == 230, "turn did not overwrite subsequent pose");
             context.NpcSetAnim(1, 222);
             context.NpcAddAnimChain(1, 222, 200);
             context.Update(2f);
@@ -247,6 +252,52 @@ namespace Pal5.Cli
             context.Update(0.5f);
             Check(context.Players[1].Animation == 230 &&
                 Math.Abs(context.Players[1].AnimationTime - 0.35f) < 0.001f, "player clip speed");
+            var road = new Pal5ScriptContext(data);
+            using var run = new Pal5LuaDirector(road, fastForward: true);
+            run.RunToCompletion();
+            Check(road.Scene?.Info?.DisplayName == "苍木山", "localized trail name");
+            Check(road.Trail != null && road.Npcs[61].ModelId == 603 && road.PlayerControlled, "opening handoff");
+            Check(road.QuestId == 501 && road.MainQuestHint == data.Config.QuestHint(501) &&
+                road.MainQuestHint?.Contains("马成") == true, "retail quest hint after opening");
+            context.UiAddQuest(501);
+            context.UiAddQuest(16);
+            context.UiFinishQuest(16);
+            Check(context.MainQuestHint == road.MainQuestHint, "side quest preserves main hint");
+            context.UiAddQuest(506);
+            context.UiFinishQuest(501);
+            Check(context.MainQuestHint != null && context.MainQuestHint == data.Config.QuestHint(506),
+                "replacement hint survives finishing previous quest");
+            context.UiFinishQuest(506);
+            Check(context.MainQuestHint == null, "cleared quest hint");
+            var hero = road.Players[1];
+            var spawn = hero.Position;
+            var facing = hero.Facing;
+            for (int i = 0; i < 120; i++)
+            {
+                run.Update(1f / 30);
+                Check(road.MovePlayer(System.Numerics.Vector2.Zero, 1f / 30) == null, "idle gate");
+            }
+            Check(hero.Position == spawn && hero.Facing == facing && hero.Animation == 200, "idle held pose");
+            road.MovePlayer(System.Numerics.Vector2.UnitX, 0.1f);
+            Check(hero.Animation == 202, "manual movement");
+            road.MovePlayer(-System.Numerics.Vector2.UnitX, 0.1f);
+            road.MovePlayer(System.Numerics.Vector2.Zero, 0.1f);
+            Check(hero.Animation == hero.IdleAnimation, "manual stop");
+            uint? trigger = null;
+            for (int i = 0; i < 600 && !trigger.HasValue; i++)
+            {
+                var previous = hero.Position;
+                run.Update(1f / 30);
+                trigger = road.MovePlayer(System.Numerics.Vector2.UnitY, 1f / 30);
+                Check(Math.Abs(hero.Position.Y - previous.Y) < 20, $"road height {hero.Position}");
+                if (hero.Position.X < 3320 && hero.Position.Z > 1600)
+                    Check(hero.Position.Y < 2890, "trail stayed below the cliff");
+            }
+            Check(trigger == 7002 && run.StartScript(trigger.Value), "rescue gate");
+            run.Update(1f / 30);
+            Check(road.FlagGet(5001) == 3 && !road.PlayerControlled && !hero.Visible, "rescue control");
+            run.RunToCompletion();
+            Check(road.DialogsShown > 27 && run.Error == null, "rescue finished");
             Console.WriteLine("PAL5 actor checks passed.");
             return 0;
         }
@@ -296,8 +347,9 @@ namespace Pal5.Cli
             foreach (Pal4.Core.Formats.DffClump clump in clumps)
             {
                 Console.WriteLine($"  frames={clump.Frames.Count} geometries={clump.Geometries.Count} atomics={clump.Atomics.Count} hanim={clump.BoneFrames?.Count ?? 0}");
-                foreach (var frame in clump.Frames.Take(3).Concat(clump.Frames.Skip(7).Take(1)))
+                foreach (var frame in clump.Frames)
                     Console.WriteLine($"    frame right={frame.Right} up={frame.Up} at={frame.At} pos={frame.Position} parent={frame.Parent}");
+                if (clump.BoneFrames != null) Console.WriteLine($"    boneframes=[{string.Join(",", clump.BoneFrames)}]");
                 foreach (var atomic in clump.Atomics.Take(4))
                     Console.WriteLine($"    atomic frame={atomic.Frame} geom={atomic.Geometry} flags=0x{atomic.Flags:x8} ext=[{string.Join(",", atomic.Extensions.Select(e => $"0x{e.Type:x}"))}]");
                 foreach (Pal4.Core.Formats.DffGeometry geometry in clump.Geometries.Take(3))

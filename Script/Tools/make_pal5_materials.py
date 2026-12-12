@@ -539,7 +539,10 @@ float3 color = Source.rgb + sum * Power;
 // Flare positions use the unclamped projection. The scatter can still
 // illuminate the sky when the sun is outside the frame.
 [branch] if (Flare <= 0 || any(abs(sunUV - 0.5) >= 0.5)) return color;
-float2 screen = PostProcessOutput_ViewportSize * (1080.0 / PostProcessOutput_ViewportSize.y);
+// Mobile base-pass permutations do not declare PostProcessOutput_ViewportSize.
+// Use the input view aspect for the same 1080-high reference coordinates.
+float2 viewSize = GetSceneTextureViewSize(PPI_PostProcessInput0).xy;
+float2 screen = viewSize * (1080.0 / max(viewSize.y, 1.0));
 float2 pixel = uv * screen;
 float2 halfScreen = screen * 0.5;
 float2 sunPixel = floor(sunUV * screen);
@@ -596,18 +599,18 @@ def beam_material(name):
         raise RuntimeError(f"Cannot save material {DIRECTORY}/{name}")
 
 
-def falls_material(name, spray=False):
+def falls_material(name, spray=False, title=False, scan=False):
     material = get_or_create(name)
     mel = unreal.MaterialEditingLibrary
     material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
-    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE if spray
+    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_ADDITIVE if spray or scan
                                  else unreal.BlendMode.BLEND_TRANSLUCENT)
-    material.set_editor_property("two_sided", True)
+    material.set_editor_property("two_sided", not title or scan)
     texture = node(material, unreal.MaterialExpressionTextureSampleParameter2D, -420, -200,
                    parameter_name="Diffuse", texture=unreal.load_asset(WHITE_TEXTURE))
     time = node(material, unreal.MaterialExpressionTime, -1160, -220)
     uv = [node(material, unreal.MaterialExpressionTextureCoordinate, -1160, 160 * i,
-               coordinate_index=i) for i in range(4 if spray else 2)]
+               coordinate_index=i) for i in range(4 if spray else 3 if scan else 2)]
     vertex = node(material, unreal.MaterialExpressionVertexColor, -800, 600)
     if spray:
         # One immutable quad per particle. Grow, advect and face the camera
@@ -633,15 +636,25 @@ return billboard * size - float3(0, corner.x, -corner.y)
         mel.connect_material_expressions(uv[0], "", scroll, "A")
         mel.connect_material_expressions(speed, "", scroll, "B")
         mel.connect_material_expressions(scroll, "", texture, "UVs")
+    if scan:
+        # duluv: the moving radial sheet masks a stationary second UV set.
+        stars = node(material, unreal.MaterialExpressionTextureSampleParameter2D, -410, 240,
+                     parameter_name="Stars", texture=unreal.load_asset(WHITE_TEXTURE))
+        mel.connect_material_expressions(uv[2], "", stars, "UVs")
     opacity = node(material, unreal.MaterialExpressionMultiply, -100, 20)
     mel.connect_material_expressions(texture, "A", opacity, "A")
-    mel.connect_material_expressions(vertex, "A", opacity, "B")
+    mel.connect_material_expressions(stars if scan else vertex, "A", opacity, "B")
     mel.connect_material_property(opacity, "", unreal.MaterialProperty.MP_OPACITY)
-    # The original accumulates smoke in display space. Compensate for
-    # additive blending in linear space before the UE filmic shoulder.
-    energy = custom_expression(material, -90, -260, "Water light", {"Texel": (texture, "RGB")},
-                               "return Texel * float3(2.7, 3.8, 4.2);" if spray
-                               else "return Texel * float3(1.1, 1.32, 1.4);")
+    if title:
+        energy = node(material, unreal.MaterialExpressionMultiply, -90, -260)
+        mel.connect_material_expressions(stars if scan else texture, "RGB", energy, "A")
+        mel.connect_material_expressions(vertex, "", energy, "B")
+    else:
+        # The original accumulates smoke in display space. Compensate for
+        # additive blending in linear space before the UE filmic shoulder.
+        energy = custom_expression(material, -90, -260, "Water light", {"Texel": (texture, "RGB")},
+                                   "return Texel * float3(2.7, 3.8, 4.2);" if spray
+                                   else "return Texel * float3(1.1, 1.32, 1.4);")
     mel.connect_material_property(energy, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     if not unreal.EditorAssetLibrary.save_loaded_asset(material):
         raise RuntimeError(f"Cannot save material {DIRECTORY}/{name}")
@@ -699,7 +712,30 @@ return rgb * rgb;
         raise RuntimeError(f"Cannot save material {DIRECTORY}/{name}")
 
 
+def title_reveal(name):
+    # Draw 2500634: the first sheet encodes reveal order in alpha. The
+    # second supplies the silhouette. Only the threshold changes per frame.
+    material = get_or_create(name)
+    mel = unreal.MaterialEditingLibrary
+    material.set_editor_property("material_domain", unreal.MaterialDomain.MD_UI)
+    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    sheet, mask = [node(material, unreal.MaterialExpressionTextureSampleParameter2D,
+                        -850, y, parameter_name=key, texture=unreal.load_asset(WHITE_TEXTURE))
+                   for key, y in (("Sheet", -240), ("Silhouette", 80))]
+    threshold = node(material, unreal.MaterialExpressionScalarParameter, -850, 420,
+                     parameter_name="Threshold", default_value=1.0)
+    reveal = custom_expression(material, -400, 200, "Reveal", {
+        "OrderAlpha": (sheet, "A"), "MaskAlpha": (mask, "A"), "Threshold": (threshold, "")
+    }, "return saturate((OrderAlpha - Threshold) * 3.0) * MaskAlpha;")
+    reveal.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+    mel.connect_material_property(sheet, "RGB", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    mel.connect_material_property(reveal, "", unreal.MaterialProperty.MP_OPACITY)
+    if not unreal.EditorAssetLibrary.save_loaded_asset(material):
+        raise RuntimeError(f"Cannot save material {DIRECTORY}/{name}")
+
+
 GENERATORS = {
+    "M_Pal5TitleReveal": (title_reveal, {}),
     "M_Pal5Surface": (surface, {}),
     "M_Pal5Masked": (surface, {"masked": True}),
     "M_Pal5Trans": (surface, {"translucent": True}),
@@ -709,6 +745,8 @@ GENERATORS = {
     "M_Pal5SurfaceLitNormal": (surface_normal, {}),
     "M_Pal5Scatter": (scatter_material, {}),
     "M_Pal5Beam": (beam_material, {}),
+    "M_Pal5TitleFlow": (falls_material, {"title": True}),
+    "M_Pal5TitleScan": (falls_material, {"title": True, "scan": True}),
     "M_Pal5Falls": (falls_material, {}),
     "M_Pal5Spray": (falls_material, {"spray": True}),
     "M_Pal5Water": (water_material, {}),

@@ -15,7 +15,7 @@ using UnrealSharp.SharpDemo;
 internal sealed class Pal5SceneView : IDisposable
 {
     private readonly AActor _owner;
-    private readonly Dictionary<long, StaticModel> _models = new();
+    private readonly Dictionary<uint, StaticModel> _models = new();
     private readonly Dictionary<(string ModelPath, string Texture), TextureInfo> _textures = new();
     private readonly Dictionary<(string ModelPath, string Texture), UTexture2D?> _normalTextures = new();
     private readonly Dictionary<(string ModelPath, string Texture, string Variant), (UMaterialInterface Material, bool Scroll)> _materials = new();
@@ -85,6 +85,9 @@ internal sealed class Pal5SceneView : IDisposable
     private enum BuildPhase { Idle, Terrain, Objects, Trees, Grass, Finish }
 
     private BuildPhase _buildPhase;
+    // Retail title draw calls are all alpha-blended; keep that policy for the
+    // load/jiemian* models so their cloud/scan sheets stay translucent.
+    private bool _titleBuild;
     private Pal5GameData? _buildData;
     private Pal5Scene? _buildScene;
     private Dictionary<int, DdsImage?>? _buildDdsCache;
@@ -106,6 +109,112 @@ internal sealed class Pal5SceneView : IDisposable
     }
 
     /// <summary>
+    /// Retail title backdrop, decoded from the original apitrace capture:
+    /// it is not map 29 but the dedicated <c>Model/load</c> interface scene
+    /// (jiemian.dff + cranes + flying wisps + scan effect + its own skybox).
+    /// </summary>
+    public IEnumerator<(float Progress, string Detail)> BuildTitle(Pal5GameData data, Pal5Scene envScene)
+    {
+        Clear();
+        // Let Slate paint the loading screen before decoding the first DFF.
+        yield return (0f, "正在准备场景");
+        _titleBuild = true;
+        SceneName = "title";
+        _directRay = envScene.Env?.SunRay ?? -Vector3.UnitY;
+        _shadowRay = envScene.Env?.ShadowRay ?? _directRay;
+        float yaw = (envScene.Env?.SunAzimuth ?? 0f) * MathF.PI / 180f;
+        _shadowRight = new Vector3(MathF.Cos(yaw), 0f, -MathF.Sin(yaw));
+        _shadowUp = Vector3.Cross(_shadowRay, _shadowRight);
+        _directStrength = Math.Clamp(envScene.Info?.DLit ?? 0.6f, 0f, 2f);
+        Vector3 ambient = envScene.Env?.Ambient ?? Vector3.One;
+        float factor = Math.Clamp(envScene.Info?.Ambient ?? 0.65f, 0f, 1f);
+        _sceneAmbient = ambient * factor;
+        _rigidAmbient = ambient * 0.8f;
+        _sceneFill = ambient * (1f - factor);
+        _buildDdsCache = new Dictionary<int, DdsImage?>();
+
+        _terrain = _owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
+        _terrain.CastShadow = false;
+        _components.Add(_terrain);
+        _objects = _owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
+        _objects.CastShadow = true;
+        _components.Add(_objects);
+
+        // Static retail instance table (PAL5_RETAIL_REFERENCE #title-matrices):
+        // one 7001 main scene at +100/+200/+300, two 8000 cloud layers
+        // (second at half scale, offset from its own root) and the 7007 scan
+        // ring at (410,2090,-250). Absolute targets subtract the model root so
+        // NodeMatrix's scale-around-root keeps the baked frame hierarchy.
+        // Draw every atomic; the reference table's Frame column identifies the
+        // instance root used for the world matrix, not a per-atomic filter.
+        var instances = new (uint AssetId, float Scale, Func<StaticModel, Vector3> Position)[]
+        {
+            (7001, 1f, m => new Vector3(100f, 200f, 300f) - m.Root),
+            (8000, 1f, m => new Vector3(100f, 210f, 320f) - m.Root),
+            (8000, 0.5f, _ => new Vector3(2500f, 1000f, 2500f)),
+            (7007, 1f, m => new Vector3(410f, 2090f, -250f) - m.Root),
+            (7002, 1f, _ => Vector3.Zero),
+            (7003, 1f, _ => Vector3.Zero),
+        };
+        int section = 0;
+        string skip = Environment.GetEnvironmentVariable("PAL5_TITLE_SKIP") ?? string.Empty;
+        for (int index = 0; index < instances.Length; index++)
+        {
+            var (assetId, scale, position) = instances[index];
+            yield return ((index + 1f) / (instances.Length + 2), "正在加载场景模型");
+            if (skip.Split(',', StringSplitOptions.RemoveEmptyEntries).Contains(assetId.ToString()))
+                continue;
+            if (data.FindAsset(assetId) is not { } item) continue;
+            StaticModel? model = LoadModel(data, assetId, item.NormalizedPath);
+            if (model == null) continue;
+            // Spread the large main model's DDS decoding across ticks. The
+            // normal section upload reuses these cached materials.
+            if (assetId == 7001)
+            {
+                for (int i = 0; i < model.Sections.Count; i++)
+                {
+                    var part = model.Sections[i];
+                    Material(data, item.NormalizedPath, part, part.BeamFrame.HasValue ? "beam" : null);
+                    if ((i + 1) % 4 == 0)
+                        yield return ((1f + (i + 1f) / model.Sections.Count) / (instances.Length + 2), "正在加载场景贴图");
+                }
+            }
+            var node = new Pal5Node
+            {
+                Name = item.NormalizedPath,
+                Position = position(model),
+                Scale = new Vector3(scale),
+                RotationDegrees = Vector3.Zero,
+                AssetId = assetId,
+            };
+            BuildObjectNode(data, node, ref section);
+        }
+
+        yield return (0.88f, "正在加载天空");
+
+        // The title model carries tree cards (island pines); the staged build
+        // normally uploads them in the Trees phase, which BuildTitle skips.
+        while (_treeBatches.Count > 0)
+        {
+            var pair = _treeBatches.First();
+            _treeBatches.Remove(pair.Key);
+            UploadTreeBatch(data, pair.Key, pair.Value);
+        }
+
+        // The title has its own sky sheet: _skybox_jiemian.dff (asset 2023).
+        BuildSkybox(data, 2023, null);
+        yield return (0.95f, "正在准备菜单");
+
+        _terrainSections = 0;
+        _objectSections = section;
+        BuildProgress = 1f;
+        BuildDetail = "完成";
+        _buildPhase = BuildPhase.Idle;
+        UnrealSharp.Log.UnrealLogger.Log("Pal5",
+            $"[pal5] title models: object sections {_objectSections}, {_models.Count} model kinds, {_ownedTextures.Count} textures");
+    }
+
+    /// <summary>
     /// Starts a frame-staged scene build. Terrain patches and NOD objects are
     /// queued; <see cref="StepBuild"/> consumes a small budget per frame so a
     /// loading widget can keep rendering and reporting progress.
@@ -113,6 +222,7 @@ internal sealed class Pal5SceneView : IDisposable
     public void BeginBuild(Pal5GameData data, Pal5Scene scene, float ambientScale = 1f)
     {
         Clear();
+        _titleBuild = false;
         SceneName = scene.Name;
         _buildData = data;
         _buildScene = scene;
@@ -139,23 +249,34 @@ internal sealed class Pal5SceneView : IDisposable
         _grassBuildFrames = 0;
         _grassMaxStepMs = 0;
         bool grassEnabled = Environment.GetEnvironmentVariable("PAL5_GRASS_BLADES") != "0";
+        bool terrainEnabled = Environment.GetEnvironmentVariable("PAL5_TERRAIN") != "0";
+        bool objectsEnabled = Environment.GetEnvironmentVariable("PAL5_OBJECTS") != "0";
         _buildPatches.Clear();
         foreach (Pal5MapBlock block in scene.Blocks)
         {
             foreach (Pal5TerrainPatch patch in block.Terrain.Patches)
             {
-                if (grassEnabled && patch.Grass.Length > 0) _grassPatchCount++;
+                if (grassEnabled && patch.Grass.Length > 0 &&
+                    !patch.Heights.All(h => h <= -4000f)) _grassPatchCount++;
+                if (!terrainEnabled) continue;
                 if (patch.Heights.All(h => h == 0f) && patch.MinX == 0f && patch.MinZ == 0f) continue;
+                // The title shushan block stores the -5000 "empty" sentinel in
+                // every vertex. Building those patches drew green slabs far
+                // below the floating peaks (visible with PAL5_OBJECTS=0).
+                if (patch.Heights.All(h => h <= -4000f)) continue;
                 _buildPatches.Add((block, patch));
             }
         }
 
         _buildNodes.Clear();
-        foreach (Pal5Node node in scene.Nod.Nodes)
+        if (objectsEnabled)
         {
-            if (Vector3.Distance(new Vector3(node.Position.X, 0, node.Position.Z),
-                    new Vector3(3000, 0, 4000)) > cull) continue;
-            _buildNodes.Add(node);
+            foreach (Pal5Node node in scene.Nod.Nodes)
+            {
+                if (Vector3.Distance(new Vector3(node.Position.X, 0, node.Position.Z),
+                        new Vector3(3000, 0, 4000)) > cull) continue;
+                _buildNodes.Add(node);
+            }
         }
 
         _terrain = _owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
@@ -275,9 +396,12 @@ internal sealed class Pal5SceneView : IDisposable
     {
         if (_buildData != null && _buildScene != null)
         {
-            int waterPlanes = BuildWaterPlanes(_buildData, _buildScene);
-            if (Environment.GetEnvironmentVariable("PAL5_DISABLE_SKY") != "1")
-                BuildSkybox(_buildData, _buildScene);
+            int waterPlanes = Environment.GetEnvironmentVariable("PAL5_WATER") == "0"
+                ? 0
+                : BuildWaterPlanes(_buildData, _buildScene);
+            if (Environment.GetEnvironmentVariable("PAL5_DISABLE_SKY") != "1" &&
+                _buildScene.Env?.SkyboxAssetId is uint skyboxId)
+                BuildSkybox(_buildData, skyboxId, _buildScene.Env?.SkyHeight);
             UnrealSharp.Log.UnrealLogger.Log("Pal5",
                 $"[pal5] scene '{_buildScene.Name}': terrain sections {_terrainSections}, " +
                 $"object sections {_objectSections}, water planes {waterPlanes}, water cards {_waterCards}, spray {_sprayCount}, rotors {_rotors.Count}, " +
@@ -535,7 +659,8 @@ internal sealed class Pal5SceneView : IDisposable
                 if (n.LengthSquared() > 1e-8f) n = Vector3.Normalize(n);
                 vertices.Add(Pal5ToUnreal(p.X, p.Y, p.Z));
                 normals.Add(Pal5ToUnreal(n.X, n.Y, n.Z));
-                lighting.Add(LightTerms(n));
+                lighting.Add(source.ScanUv.Length == 0 ? LightTerms(n)
+                    : new FVector2D(source.ScanUv[i].X, source.ScanUv[i].Y));
                 uv.Add(new FVector2D(source.Uv[i].X, source.Uv[i].Y));
             }
 
@@ -567,7 +692,11 @@ internal sealed class Pal5SceneView : IDisposable
             {
                 colors = new FLinearColor[vertices.Count];
                 for (int i = 0; i < colors.Length; i++)
-                    colors[i] = new FLinearColor(1, 1, 1, source.Alpha.Length == 0 ? 1f : source.Alpha[i] / 255f);
+                {
+                    Vector3 tint = source.Tint.Length == 0 ? Vector3.One : source.Tint[i];
+                    colors[i] = new FLinearColor(tint.X, tint.Y, tint.Z,
+                        source.Alpha.Length == 0 ? 1f : source.Alpha[i] / 255f);
+                }
             }
             target.CreateMeshSection(meshSection, vertices, indices, normals, uv, flow, lighting,
                 Array.Empty<FVector2D>(), colors, tangents, false, false);
@@ -613,9 +742,9 @@ internal sealed class Pal5SceneView : IDisposable
         return true;
     }
 
-    private void BuildSkybox(Pal5GameData data, Pal5Scene scene)
+    private void BuildSkybox(Pal5GameData data, uint assetId, int? skyHeight)
     {
-        if (scene.Env?.SkyboxAssetId is not uint assetId) return;
+        if (Environment.GetEnvironmentVariable("PAL5_SKYBOX") == "0") return;
         Pal5AssetItem? item = data.FindAsset(assetId);
         if (item == null || !item.FilePath.EndsWith(".dff", StringComparison.OrdinalIgnoreCase)) return;
         StaticModel? model = LoadModel(data, assetId, item.NormalizedPath);
@@ -629,19 +758,18 @@ internal sealed class Pal5SceneView : IDisposable
         _sky = _skyActor.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
         _sky.CastShadow = false;
         // The sky dome follows the eye by its bounds center. The signed
-        // environment offset also aligns the background of the scatter pass.
-        Vector3 offset = Vector3.Zero;
-        if (scene.Env.SkyHeight is int height)
+        // environment offset also aligns the background of the scatter pass;
+        // the title dome has no env entry, so centre it on the eye.
+        Vector3 skyMin = new(float.PositiveInfinity), skyMax = new(float.NegativeInfinity);
+        foreach (var part in model.Sections)
+        foreach (var vertex in part.Positions)
         {
-            Vector3 min = new(float.PositiveInfinity), max = new(float.NegativeInfinity);
-            foreach (var part in model.Sections)
-            foreach (var vertex in part.Positions)
-            {
-                min = Vector3.Min(min, vertex);
-                max = Vector3.Max(max, vertex);
-            }
-            offset = Vector3.UnitY * height - (min + max) * 0.5f;
+            skyMin = Vector3.Min(skyMin, vertex);
+            skyMax = Vector3.Max(skyMax, vertex);
         }
+        Vector3 offset = float.IsFinite(skyMin.X)
+            ? Vector3.UnitY * (skyHeight ?? 0) - (skyMin + skyMax) * 0.5f
+            : Vector3.Zero;
         int section = 0;
         foreach (StaticSection source in model.Sections)
         {
@@ -870,6 +998,7 @@ internal sealed class Pal5SceneView : IDisposable
             foreach (Pal5TerrainPatch patch in block.Terrain.Patches)
             {
                 if (patch.Grass.Length == 0) continue;
+                if (patch.Heights.All(h => h <= -4000f)) continue;
                 int textureId = patch.GrassTextureId;
                 if (data.Config.GrassTextures.TryGetValue(textureId, out Pal5GrassTexture? art) &&
                     !textures.ContainsKey(textureId))
@@ -1203,7 +1332,8 @@ internal sealed class Pal5SceneView : IDisposable
                         if (builder.Material.TextureName.Equals("zs_guang_01", StringComparison.OrdinalIgnoreCase))
                             beams.Add(builder.Build(geometry, Matrix4x4.Identity, null, frame));
                         else
-                            sections.Add(builder.Build(geometry, frame, Pal5UvAnimation.Speed(bytes, builder.Material, tracks)));
+                            sections.Add(builder.Build(geometry, frame, Pal5UvAnimation.Speed(bytes, builder.Material, tracks),
+                                titleFx: _titleBuild && assetId is 8000 or 7007));
                     }
 
                 }
@@ -1381,21 +1511,18 @@ internal sealed class Pal5SceneView : IDisposable
         return (byte)Math.Clamp(encoded * 255f + 0.5f, 0f, 255f);
     }
 
-    private (UMaterialInterface Material, bool Scroll) Material(Pal5GameData data, string modelPath,
-        StaticSection section, string? forceVariant = null, bool wood = false, bool rigid = false)
+    private TextureInfo LoadSurfaceTexture(Pal5GameData data, string modelPath, string textureName)
     {
-        string textureName = section.Material.TextureName;
-        string cacheKey = textureName + "|" + section.Material.AlphaTextureName;
-        var key = (modelPath, cacheKey, forceVariant ?? (wood ? "wood" : rigid ? "rigid" : string.Empty));
-        if (_materials.TryGetValue(key, out var cached)) return cached;
-
         TextureInfo info = default;
         if (textureName.Length > 0)
         {
             var textureKey = (modelPath, textureName);
             if (!_textures.TryGetValue(textureKey, out info))
             {
-                byte[]? image = data.LoadTexture(modelPath, textureName);
+                // Title assets share names with unrelated Effect sheets.
+                string path = $"/Texture/load/xianjianwu/{textureName}.dds";
+                byte[]? image = _titleBuild && data.Vfs.Exists(path)
+                    ? data.Vfs.ReadAllBytes(path) : data.LoadTexture(modelPath, textureName);
                 if (image != null)
                 {
                     try
@@ -1415,17 +1542,43 @@ internal sealed class Pal5SceneView : IDisposable
             }
         }
 
+        return info;
+    }
+
+    private (UMaterialInterface Material, bool Scroll) Material(Pal5GameData data, string modelPath,
+        StaticSection section, string? forceVariant = null, bool wood = false, bool rigid = false)
+    {
+        string textureName = section.Material.TextureName;
+        string cacheKey = textureName + "|" + section.Material.AlphaTextureName + (section.Tint.Length > 0 ? "|uv" : "");
+        var key = (modelPath, cacheKey, forceVariant ?? (wood ? "wood" : rigid ? "rigid" : string.Empty));
+        if (_materials.TryGetValue(key, out var cached)) return cached;
+
+        TextureInfo info = LoadSurfaceTexture(data, modelPath, textureName);
         string variant = forceVariant ?? "surface";
-        bool scroll = variant == "surface" && IsWaterCard(textureName, info);
+        bool titleFlow = section.Tint.Length != 0;
+        bool scroll = variant == "surface" && (titleFlow || IsWaterCard(textureName, info));
+        // Effect meshes (Effect/... .dff) use continuous alpha for glows,
+        // scans and rune rings. DdsReader flags any texel below 128 as a
+        // cutout, which turned e.g. shushan's saomiaoguang disc into a hard
+        // white ring instead of a translucent halo. Prefer alpha blending
+        // for effect textures that carry real alpha.
+        bool isEffect = modelPath.Contains("Effect/", StringComparison.OrdinalIgnoreCase) ||
+                        modelPath.Contains("Effect\\", StringComparison.OrdinalIgnoreCase) ||
+                        modelPath.Contains("jiemiantexiao", StringComparison.OrdinalIgnoreCase);
         if (variant == "surface")
         {
-            if (scroll) variant = "falls";
+            if (titleFlow) variant = section.ScanUv.Length > 0 ? "titleScan" : "titleFlow";
+            else if (scroll) variant = "falls";
+            else if (isEffect && info.Texture != null && info.Cutout) variant = "translucent";
+            else if (_titleBuild && info.Texture != null && info.Cutout) variant = "translucent";
             else if (section.Material.AlphaTextureName.Length > 0 || info.Cutout) variant = "masked";
             else if (info.Translucent) variant = "translucent";
         }
 
         UTexture2D? normal = variant == "surface" ? LoadNormalTexture(data, modelPath, textureName) : null;
         var material = Pal5SurfaceMaterial.Create(variant, info.Texture, normal);
+        if (variant == "titleScan" && LoadSurfaceTexture(data, modelPath, "xingxiangtu").Texture is { } stars)
+            material.SetTextureParameterValue(new UnrealSharp.Core.FName("Stars"), stars);
         if (variant is "surface" or "masked")
         {
             // The canopy darkens the trunk almost everywhere. Use a softer
@@ -1516,6 +1669,8 @@ internal sealed class Pal5SceneView : IDisposable
             Material = a.Material,
             Flow = a.Flow,
             Alpha = [.. a.Alpha, .. b.Alpha],
+            ScanUv = [.. a.ScanUv, .. b.ScanUv],
+            Tint = [.. a.Tint, .. b.Tint],
             Positions = positions,
             Normals = normals,
             Uv = uv,
@@ -1557,6 +1712,8 @@ internal sealed class Pal5SceneView : IDisposable
         public int[] Triangles { get; init; } = [];
         public byte[] Alpha { get; init; } = [];
         public Vector2? Flow { get; init; }
+        public Vector2[] ScanUv { get; init; } = [];
+        public Vector3[] Tint { get; init; } = [];
         public Matrix4x4? BeamFrame { get; init; }
     }
 
@@ -1580,9 +1737,13 @@ internal sealed class Pal5SceneView : IDisposable
         }
 
         public StaticSection Build(DffGeometry geometry, Matrix4x4 frame, Vector2? flow,
-            Matrix4x4? beamFrame = null)
+            Matrix4x4? beamFrame = null, bool titleFx = false)
         {
             int count = Ordered.Count;
+            bool scan = titleFx && geometry.TexCoords.Count > 1 &&
+                Material.TextureName.Equals("saomiaoguang", StringComparison.OrdinalIgnoreCase);
+            Vector2[] scanUv = scan ? new Vector2[count] : [];
+            Vector3[] tint = titleFx && flow.HasValue ? new Vector3[count] : [];
             byte[] alpha = flow.HasValue || beamFrame.HasValue ? new byte[count] : [];
             var positions = new Vector3[count];
             var normals = new Vector3[count];
@@ -1600,6 +1761,21 @@ internal sealed class Pal5SceneView : IDisposable
                 p = Vector3.Transform(p, frame);
                 n = Vector3.TransformNormal(n, frame);
                 if (n.LengthSquared() > 1e-8f) n = Vector3.Normalize(n);
+                if (scan) scanUv[offset] = geometry.TexCoords[1][vertexIndex];
+                if (tint.Length > 0)
+                {
+                    // D3D9 fixed-function cards modulate by prelight. The dual-UV
+                    // disc uses the retail light constants from call 7543 instead.
+                    uint rgba = vertexIndex < geometry.VertexColors.Count ? geometry.VertexColors[vertexIndex] : uint.MaxValue;
+                    Vector3 rgb = new(rgba & 255, (rgba >> 8) & 255, (rgba >> 16) & 255);
+                    rgb /= 255f;
+                    if (scan)
+                    {
+                        float sun = Math.Max(0, Vector3.Dot(n, new Vector3(0.1660457f, 0.601815f, 0.7811835f)));
+                        rgb = Vector3.Min(Vector3.One, new Vector3(0.4705882f) + sun * new Vector3(0.729412f, 0.694118f, 0.717647f));
+                    }
+                    tint[offset] = rgb * rgb;
+                }
                 positions[offset] = p;
                 normals[offset] = n;
                 uv[offset] = geometry.TexCoords[0][vertexIndex];
@@ -1611,6 +1787,8 @@ internal sealed class Pal5SceneView : IDisposable
                 Alpha = alpha,
                 Flow = flow,
                 BeamFrame = beamFrame,
+                ScanUv = scanUv,
+                Tint = tint,
                 Positions = positions,
                 Normals = normals,
                 Uv = uv,

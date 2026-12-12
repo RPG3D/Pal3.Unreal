@@ -18,7 +18,7 @@ namespace Pal5.Core.Game
         public Vector3[] Normals { get; init; } = [];
         public bool IsSkinned => InverseBind.Length != 0;
         internal Matrix4x4[] InverseBind { get; init; } = [];
-        internal Matrix4x4 FrameTransform { get; init; } = Matrix4x4.Identity;
+        internal int AttachmentFrame { get; init; } = -1;
         internal Pal5ActorVertex[] Vertices { get; init; } = [];
     }
 
@@ -98,9 +98,10 @@ namespace Pal5.Core.Game
                 // matrices already carry the bind pose); the atomic's frame is
                 // a bone attachment, not an extra model transform. Applying it
                 // rotated/translated PAL5 characters away from their bind pose.
-                Matrix4x4 frameTransform = skinChunk == null && atomic.Frame >= 0 && atomic.Frame < clump.Frames.Count
-                    ? DffTransforms.Local(clump.Frames[atomic.Frame])
-                    : Matrix4x4.Identity;
+                // Rigid attachments follow the animated parent chain. Using
+                // just their local offset leaves e.g. JYF's props at his feet.
+                int attachment = skinChunk == null && atomic.Frame >= 0 && atomic.Frame < clump.Frames.Count
+                    ? atomic.Frame : -1;
 
                 var builders = new Dictionary<(string Texture, string Mask, uint Color), SectionBuilder>();
                 foreach ((ushort a, ushort b, ushort c, ushort materialIndex) in geometry.Triangles)
@@ -121,7 +122,7 @@ namespace Pal5.Core.Game
 
                 foreach (SectionBuilder builder in builders.Values)
                 {
-                    sections.Add(builder.Build(vertices, geometry.TexCoords[0], inverseBind, frameTransform));
+                    sections.Add(builder.Build(inverseBind, attachment));
                 }
 
                 void AddVertex(ushort index, SectionBuilder builder)
@@ -185,10 +186,10 @@ namespace Pal5.Core.Game
                         else normal = vertex.Normal;
                     }
 
-                    if (!section.FrameTransform.IsIdentity)
+                    if (section.AttachmentFrame >= 0)
                     {
-                        position = Vector3.Transform(position, section.FrameTransform);
-                        normal = Vector3.TransformNormal(normal, section.FrameTransform);
+                        position = Vector3.Transform(position, _world[section.AttachmentFrame]);
+                        normal = Vector3.TransformNormal(normal, _world[section.AttachmentFrame]);
                     }
 
                     section.Positions[v] = position;
@@ -382,8 +383,7 @@ namespace Pal5.Core.Game
             public List<Vector2> Uv { get; } = new();
             public List<int> Indices { get; } = new();
 
-            public Pal5ActorSection Build(Pal5ActorVertex[] source, Vector2[] sourceUv,
-                Matrix4x4[] inverseBind, Matrix4x4 frameTransform) =>
+            public Pal5ActorSection Build(Matrix4x4[] inverseBind, int attachment) =>
                 new()
                 {
                     Material = Material,
@@ -393,7 +393,7 @@ namespace Pal5.Core.Game
                     Positions = new Vector3[Vertices.Count],
                     Normals = new Vector3[Vertices.Count],
                     InverseBind = inverseBind,
-                    FrameTransform = frameTransform,
+                    AttachmentFrame = attachment,
                 };
         }
     }

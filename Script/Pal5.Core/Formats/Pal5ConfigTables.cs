@@ -16,7 +16,7 @@ namespace Pal5.Core.Formats
     {
         private static readonly Regex RowRegex = new(@"<row\b(?<attrs>[^>]*)/?>", RegexOptions.Compiled);
         private static readonly Regex IdRegex = new(@"\bid=""(?<value>[^""]*)""", RegexOptions.Compiled);
-        private static readonly Regex NpcIdRegex = new(@"编号=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private static readonly Regex NumberRegex = new(@"编号=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex NpcModelRegex = new(@"模型id=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex NpcIdleRegex = new(@"默认动作=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex ScaleX = new(@"x缩放=""(?<value>[^""]*)""", RegexOptions.Compiled);
@@ -24,6 +24,8 @@ namespace Pal5.Core.Formats
         private static readonly Regex ScaleZ = new(@"z缩放=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex NpcNameRegex = new(@"名称=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex StrRegex = new(@"\bstr=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private static readonly Regex DescriptionRegex = new(@"说明=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private readonly Dictionary<int, string> _questHints = new();
         private static readonly Regex MapIdRegex = new(@"地图id=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex MapNameRegex = new(@"名称=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex MapLinkRegex = new(@"地图(?<index>[1-5])=""(?<value>[^""]*)""", RegexOptions.Compiled);
@@ -47,6 +49,7 @@ namespace Pal5.Core.Formats
             tables.LoadNpcData(vfs);
             tables.LoadStrings(vfs);
             tables.LoadMapNames(vfs);
+            tables.LoadQuestHints(vfs);
             tables.LoadPathList(vfs, "/Config/Data/music.lst", tables.MusicPaths);
             tables.LoadPathList(vfs, "/Config/Data/sound.lst", tables.SoundPaths);
             tables.LoadTerrainTextures(vfs);
@@ -72,7 +75,7 @@ namespace Pal5.Core.Formats
             foreach (Match row in RowRegex.Matches(text))
             {
                 string attrs = row.Groups["attrs"].Value;
-                if (!TryAttribute(NpcIdRegex, attrs, out int id)) continue;
+                if (!TryAttribute(NumberRegex, attrs, out int id)) continue;
                 float Scale(Regex key) => TryAttribute(key, attrs, out int value) && value > 0 ? value / 100f : 1f;
                 NpcScales[id] = new Vector3(Scale(ScaleX), Scale(ScaleY), Scale(ScaleZ));
                 if (TryAttribute(NpcIdleRegex, attrs, out int idle)) NpcIdleAnimations[id] = idle;
@@ -90,6 +93,22 @@ namespace Pal5.Core.Formats
                 string attrs = row.Groups["attrs"].Value;
                 if (!TryAttribute(IdRegex, attrs, out int id)) continue;
                 if (TryAttribute(StrRegex, attrs, out string value)) Strings[id] = WebUtility.HtmlDecode(value);
+            }
+        }
+
+        public string? QuestHint(int id) => _questHints.TryGetValue(id, out var hint) ? hint : null;
+
+        private void LoadQuestHints(Pal5Vfs vfs)
+        {
+            const string path = "/Config/Data/journal.xml";
+            if (!vfs.Exists(path)) return;
+            string text = Pal5Gbk.Decode(vfs.ReadAllBytes(path));
+            foreach (Match row in RowRegex.Matches(text))
+            {
+                string attrs = row.Groups["attrs"].Value;
+                if (TryAttribute(NumberRegex, attrs, out int id) &&
+                    TryAttribute(DescriptionRegex, attrs, out string hint) && !string.IsNullOrWhiteSpace(hint))
+                    _questHints[id] = WebUtility.HtmlDecode(hint).Trim();
             }
         }
 
