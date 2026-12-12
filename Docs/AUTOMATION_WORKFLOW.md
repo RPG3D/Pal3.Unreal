@@ -1,5 +1,7 @@
 # 自动化入口、脚本清单与完善方向
 
+[Android DLL / JSON 快速更新、验证和回滚](ANDROID_UFS_PATCH.md)
+
 梳理日期：2026-12-05，基于 `pal4` 工作树。本页作为跨游戏的流程入口；PAL3 命令细节仍见 [DIAGNOSTICS](DIAGNOSTICS.md#7-pal3-剧情与场景自动化)，PAL4 场景与命令见 [PAL4 开发入口](PAL4/README.md)，画面对照见[地图精修方法](MAP_REFINEMENT_WORKFLOW.md)。历史研究文档和 `Saved/Review/` 中的临时脚本用于查证，不自动视为当前推荐入口。
 
 本文区分现有入口与待实施方向；后续 review 已补上 Windows 编辑器及 commandlet 的启动冲突保护，其他未实施能力仍不能当作现有能力使用。
