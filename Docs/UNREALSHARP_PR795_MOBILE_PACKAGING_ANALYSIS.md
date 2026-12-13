@@ -6,7 +6,7 @@
 
 严格说，PR 的主体不是“UBT 插件”：`CustomStagingHandler` 属于 AutomationTool，UBT 提供目标回执。我们可把原生构建、托管发布、Stage 的职责收敛到这条官方扩展链，减少当前几份脚本对构建顺序的重复维护。移动 Mono/CoreCLR、真实 SDK/BCL、多游戏清单和整套事务必须保留自己的实现。
 
-本篇只研究，没有安装 handler、复制 PR 实现或更改现有打包入口。九项审查修复见 `PAL3A_FIX_AND_REVIEW_2026-11-22.md`。
+本篇只研究，没有安装 handler、复制 PR 实现或更改现有打包入口。九项审查修复的详细记录（`PAL3A_FIX_AND_REVIEW_2026-11-22.md`）已在 2026-12-14 文档精简中移除，需要时从 git 历史取回。
 
 ## 上游快照与实际能力
 
