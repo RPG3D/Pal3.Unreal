@@ -1,7 +1,7 @@
 namespace ManagedSharpDemo;
 
 using System.Text.Json.Nodes;
-using Pal4.Core.Formats;
+using UnrealSharp.RuntimeTexture;
 using Pal5.Core.Game;
 using UnrealSharp;
 using UnrealSharp.CoreUObject;
@@ -34,12 +34,10 @@ internal sealed class Pal5LoadingScreen : IDisposable
         float logicalWidth = (float)(viewport.X / viewportScale);
         float scale = Math.Clamp(logicalWidth / 1280f, 0.5f, 2f);
         bool useArt = Environment.GetEnvironmentVariable("PAL5_LOADING_ART") != "0";
-        DdsImage? art = useArt ? LoadArt(data, scene.Name) : null;
-        UTexture2D? texture = art == null
-            ? null
-            : UPal3AssetHelper.CreateMippedTextureFromRgba(art.Width, art.Height, art.Pixels);
+        FRuntimeTextureInfo art = default;
+        UTexture2D? texture = useArt ? LoadArt(data, scene.Name, out art) : null;
         UnrealSharp.Log.UnrealLogger.Log("Pal5",
-            $"[pal5] loading screen map={scene.Name} art={(art == null ? "none" : art.Width + "x" + art.Height)} " +
+            $"[pal5] loading screen map={scene.Name} art={(texture == null ? "none" : art.Width + "x" + art.Height)} " +
             $"texture={texture != null} viewport={viewport.X:0}x{viewport.Y:0} dpi={viewportScale:0.00} scale={scale:0.00}");
 
         var infoRoot = new JsonArray
@@ -80,7 +78,7 @@ internal sealed class Pal5LoadingScreen : IDisposable
         var screen = new Pal5LoadingScreen(infoWidget, texture, title);
         if (texture != null)
         {
-            (float u0, float v0, float u1, float v1) = CoverUv(art!, viewport);
+            (float u0, float v0, float u1, float v1) = CoverUv(art, viewport);
             infoWidget.SetElementImage("loading_art", texture, u0, v0, u1, v1);
         }
 
@@ -103,7 +101,7 @@ internal sealed class Pal5LoadingScreen : IDisposable
         if (_texture != null) UPal3AssetHelper.ReleaseTransientAsset(_texture);
     }
 
-    private static DdsImage? LoadArt(Pal5GameData data, string sceneName)
+    private static UTexture2D? LoadArt(Pal5GameData data, string sceneName, out FRuntimeTextureInfo info)
     {
         string[] candidates =
         [
@@ -116,19 +114,20 @@ internal sealed class Pal5LoadingScreen : IDisposable
         ];
         foreach (string name in candidates)
         {
-            DdsImage? image = data.LoadUiOverlay(name);
+            var image = Pal5NativeTexture.Load(data, data.OverlayPath(name), out info);
             if (image != null) return image;
         }
 
+        info = default;
         return null;
     }
 
-    private static (float U0, float V0, float U1, float V1) CoverUv(DdsImage art, FVector2D viewport)
+    private static (float U0, float V0, float U1, float V1) CoverUv(FRuntimeTextureInfo art, FVector2D viewport)
     {
         // Retail load_* sheets use the upper-left 1440x900 of a 2048x1024
         // texture. Exclude transparent padding before fitting the viewport.
         int w = art.Width, h = art.Height;
-        if (w == 2048 && h == 1024 && art.Pixels[^1] == 0)
+        if (w == 2048 && h == 1024 && art.TransparentCorner)
         {
             w = 1440;
             h = 900;

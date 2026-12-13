@@ -181,6 +181,13 @@ public partial class APal5Driver : AActor
             if (!_dismissSceneCover && _context.SceneVersion == _shownSceneVersion && !TickPlayerControl(dt)) AdvanceStory(dt);
             _audio?.Tick(dt);
             if (_context.MoviePlaying && _movies != null && !_movies.Tick()) _context.EndMovie();
+            // NewGame can wait on a fade/movie before selecting its first
+            // map. The old title view is not a completed gameplay scene.
+            if (_context.Scene == null)
+            {
+                SyncOverlays(dt);
+                return;
+            }
             if (_context.SceneVersion != _shownSceneVersion)
             {
                 BeginSceneLoad();
@@ -416,7 +423,8 @@ public partial class APal5Driver : AActor
         _playerViews.Clear();
         _failedModels.Clear();
         _textures?.Dispose();
-        _textures = new Pal5TextureCache();
+        _sceneView ??= new Pal5SceneView(this);
+        _textures = _sceneView.CreateActorCache();
 
         Pal5MapInfo? info = scene.Info;
         // .env Ambient is authored as an RGB ambience; MapInfo Ambient/PreLit
@@ -426,7 +434,6 @@ public partial class APal5Driver : AActor
 
         _loading?.Dispose();
         _loading = Pal5LoadingScreen.Create(_data, scene);
-        _sceneView ??= new Pal5SceneView(this);
         _sceneView.BeginBuild(_data, scene, ambientScale);
         _hudMapName = _data.Config.MapName(scene.MapId) ?? scene.Info?.DisplayName ?? scene.Name;
         _hudMapTimer = 6f;
@@ -700,11 +707,12 @@ public partial class APal5Driver : AActor
         try
         {
             _beforeTitle = _cameraLens?.PostProcessSettings;
+            _sceneView ??= new Pal5SceneView(this);
             if (_data.Profile.ScriptedTitle)
             {
                 _titleDirector = Pal5LuaDirector.CreateTitle(_data);
                 _titleDirector.Context.SoundRequested += _audio!.PlayTitleSound;
-                _textures = new Pal5TextureCache();
+                _textures = _sceneView.CreateActorCache();
             }
             Pal5Scene scene = _titleDirector?.Context.Scene ?? Pal5Scene.Load(_data, _data.Profile.TitleMap);
             SuppressLevelLighting();
@@ -746,7 +754,6 @@ public partial class APal5Driver : AActor
 
             _loading?.Dispose();
             _loading = Pal5LoadingScreen.Create(_data, scene);
-            _sceneView ??= new Pal5SceneView(this);
             _titleBuild = _titleDirector == null
                 ? _sceneView.BuildTitle(_data, scene)
                 : BuildTitleMap(_data, scene, _sceneView);
@@ -1105,34 +1112,8 @@ public partial class APal5Driver : AActor
             return;
         }
 
-        DdsImage? image;
-        try
-        {
-            image = _data.LoadOverlayImage(id);
-        }
-        catch (InvalidDataException error)
-        {
-            UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] filter {id} unreadable: {error.Message}");
-            _filterWidget.SetElementVisible("filter", false);
-            return;
-        }
-
-        if (image == null)
-        {
-            UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] filter {id} is missing");
-            _filterWidget.SetElementVisible("filter", false);
-            return;
-        }
-
-        // The UI masks are white/transparent alpha letterboxes; draw black
-        // where the mask is opaque so the result matches PAL5's cinematic bars.
-        byte[] black = new byte[image.Pixels.Length];
-        for (int i = 3; i < image.Pixels.Length; i += 4)
-        {
-            black[i] = image.Pixels[i];
-        }
-
-        _filterTexture = UPal3AssetHelper.CreateMippedTextureFromRgba(image.Width, image.Height, black);
+        _filterTexture = Pal5NativeTexture.Load(_data, _data.OverlayPath(id), out var image,
+            new() { BlackMask = true });
         if (_filterTexture == null)
         {
             _filterWidget.SetElementVisible("filter", false);
@@ -1186,19 +1167,8 @@ public partial class APal5Driver : AActor
     {
         if (_portraits.TryGetValue(sheet, out texture)) return texture != null;
         texture = null;
-        byte[]? bytes = _data?.LoadUiImage(sheet);
-        if (bytes != null)
-        {
-            try
-            {
-                DdsImage image = DdsReader.Read(bytes);
-                texture = UPal3AssetHelper.CreateMippedTextureFromRgba(image.Width, image.Height, image.Pixels);
-            }
-            catch (InvalidDataException)
-            {
-                texture = null;
-            }
-        }
+        if (_data != null)
+            texture = Pal5NativeTexture.Load(_data, _data.UiImagePath(sheet), out _);
 
         if (texture != null) _portraits[sheet] = texture;
         return texture != null;
@@ -1734,8 +1704,8 @@ public partial class APal5Driver : AActor
                 case "memory":
                     return $"map={(_titleDirector?.Context ?? _context)?.Scene?.MapId} " +
                            $"phase={_sceneView?.BuildDetail} surface={_sceneView?.SurfaceTextureCount} " +
-                           $"normal={_sceneView?.NormalTextureCount} managedMiB={GC.GetTotalMemory(false) / 1048576} " +
-                           $"actors={_npcViews.Count + _playerViews.Count} actorTextures={_textures?.Count} " +
+                           $"normal={_sceneView?.NormalTextureCount} weightsReused={_sceneView?.WeightsReused} managedMiB={GC.GetTotalMemory(false) / 1048576} " +
+                           $"actors={_npcViews.Count + _playerViews.Count} actorTextures={_textures?.Count} bc={(_sceneView?.CompressedCount ?? 0) + (_textures?.Compressed ?? 0)} " +
                            UPal3AssetHelper.AssetStats;
                 case "status":
                     return Status();

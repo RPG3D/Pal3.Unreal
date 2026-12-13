@@ -4,7 +4,6 @@ namespace Pal5.Core.Game
     using System.Collections.Generic;
     using System.IO;
     using System.Linq;
-    using Pal4.Core.Formats;
     using Pal5.Core.Archive;
     using Pal5.Core.Formats;
 
@@ -335,42 +334,20 @@ namespace Pal5.Core.Game
             return "/Texture/UI/UIP5/" + filename;
         }
 
-        public DdsImage? LoadOverlayImage(int overlayId)
+        public string? OverlayPath(int id) =>
+            id > 0 ? FindOverlay([id + "@", id.ToString()]) : null;
+
+        public string? OverlayPath(string name) => FindOverlay([name, name + "@"]);
+
+        private string? FindOverlay(string[] candidates)
         {
-            if (overlayId <= 0) return null;
-            foreach (string name in new[] { overlayId + "@", overlayId.ToString() })
+            foreach (string candidate in candidates)
             {
-                string dds = UiPath(name + ".dds");
-                if (Vfs.Exists(dds)) return DdsReader.Read(Vfs.ReadAllBytes(dds));
-                string tga = UiPath(name + ".tga");
-                if (Vfs.Exists(tga)) return Pal5Tga.Read(Vfs.ReadAllBytes(tga));
+                string dds = UiPath(candidate + ".dds");
+                if (Vfs.Exists(dds)) return dds;
+                string tga = UiPath(candidate + ".tga");
+                if (Vfs.Exists(tga)) return tga;
             }
-
-            return null;
-        }
-
-        /// <summary>Loose UI image by base name (DDS or TGA), e.g. "load_putong@".</summary>
-        public DdsImage? LoadUiOverlay(string name)
-        {
-            if (string.IsNullOrWhiteSpace(name)) return null;
-            foreach (string candidate in new[] { name, name + "@" })
-            {
-                foreach (string extension in new[] { ".dds", ".tga" })
-                {
-                    string path = UiPath(candidate + extension);
-                    if (!Vfs.Exists(path)) continue;
-                    byte[] raw = Vfs.ReadAllBytes(path);
-                    try
-                    {
-                        return extension == ".dds" ? DdsReader.Read(raw) : Pal5Tga.Read(raw);
-                    }
-                    catch (InvalidDataException)
-                    {
-                        return null;
-                    }
-                }
-            }
-
             return null;
         }
 
@@ -380,27 +357,27 @@ namespace Pal5.Core.Game
             return Vfs.Exists(path) ? Vfs.ReadAllBytes(path) : null;
         }
 
-        public byte[]? LoadUiImage(string name)
+        public string? UiImagePath(string name)
         {
             string path = UiPath(name + ".dds");
-            if (Vfs.Exists(path)) return Vfs.ReadAllBytes(path);
+            if (Vfs.Exists(path)) return path;
             // Title logo/button effect sheets (EXJ_BTJM_*) live outside UIP5.
             path = $"/Texture/Effect/Screen/{name}.dds";
-            return Vfs.Exists(path) ? Vfs.ReadAllBytes(path) : null;
+            return Vfs.Exists(path) ? path : null;
         }
 
-        public byte[]? LoadGrassTexture(Pal5GrassTexture texture)
+        public string? GrassTexturePath(Pal5GrassTexture texture)
         {
             string path = $"/Texture/grass/{texture.Name}.dds";
-            return Vfs.Exists(path) ? Vfs.ReadAllBytes(path) : null;
+            return Vfs.Exists(path) ? path : null;
         }
 
-        public byte[]? LoadTerrainTexture(int textureId)
+        public string? TerrainTexturePath(int textureId)
         {
             string? name = Config.TerrainTexture(textureId);
             if (name == null) return null;
             string path = $"/Texture/TerrainTexture/{name}.dds";
-            return Vfs.Exists(path) ? Vfs.ReadAllBytes(path) : null;
+            return Vfs.Exists(path) ? path : null;
         }
 
         public Pal5AssetItem? SkyboxAsset(Pal5EnvFile? env)

@@ -27,6 +27,19 @@ dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- check-act
 
 当前验证范围止于回府后接到前往正厅的任务。移动只使用地形高度和坡度限制，建筑碰撞、对白头像和 iOS 入口尚未接入。
 
+## 运行时贴图
+
+本传和前传共用 [RuntimeTexture](../../Source/RuntimeTexture/Public/RuntimeTextureLibrary.h)。C# 负责解析 VFS 路径、选择材质和控制资源生命周期。UE 原生模块负责读文件、解码 DDS/TGA、裁切图集、分析透明度、生成 mip 和上传纹理。CLI 保留独立的托管读取器。
+
+- 在游戏线程调用 `URuntimeTextureLibrary.LoadDDS(path, options, out info)` 获取 `UTexture2D`。用 `UsesAlphaCutout` 和 `UsesAlphaBlend` 选材质，`VisibleWidth` 用于地名动效。法线和线性数据可设 `EncodeLinear`，遮罩可设 `BlackMask`。
+- [Pal5DdsBatch](../../Script/Pal5.Frontend/Pal5NativeTexture.cs) 为场景和角色分别保留至多两个待处理请求。工作线程读取并准备图像，游戏线程轮询 `FinishLoadDDS`。返回 `ready=true` 时句柄失效，包括读取失败。切图时取消未完成请求，解绑后释放每张成功加载的纹理一次。
+- 允许压缩直传时检查当前 RHI 的格式能力、尺寸和 mip 范围。带透明像素的 DXT1、需要改写颜色或裁切的贴图、缺少可用 mip 链的文件会走原生解码。驱动报告支持 BC 并不代表 UE 设备配置启用了 BC。使用 GameHost 的 `memory` 命令查看当前 `bc` 计数，设 `RuntimeTexture.AllowBC 0` 后重新加载场景可对照回退路径。
+- Android 在 [DefaultDeviceProfiles.ini](../../Config/DefaultDeviceProfiles.ini) 的 `Android_Adreno8xx_Vulkan` 档开启 `r.Vulkan.SupportsBCTextureFormats`，冷启动后生效。其他设备档沿用引擎设置。Adreno 830 实测前传标题地图 `jiemian` 的 `bc=95`、`actorTextures=14`、`weightsReused=841`，可用于回归对照。
+- 同一地图内，角色按 VFS 路径借用场景已加载的同参数表面贴图，纹理由场景统一释放。法线、遮罩和图集裁切独立处理。地形构建期间，逐字节相同的 64×64 权重图只上传一次，各地块仍独立绑定图层。地形构建结束即丢弃去重用的像素键。`memory` 的 `actorTextures` 只统计角色独占的纹理，`weightsReused` 统计省下的权重图上传次数。
+- 地形的 `.alp` 权重和天气等程序生成的数据仍由 C# 提供。关闭 `PAL5_TERRAIN_SPLAT` 时，CPU 混合器在原生侧采样源图。UnrealSharp 对内置字节写入器使用整块复制，自定义转换保留逐元素调用。
+
+原生测试名为 `SharpDemo.RuntimeTexture.Decode`。更新基包时请先备份并移出覆盖同名 DLL 的旧补丁，尤其是未引用新模块的 `Pal5.Frontend.dll`。
+
 ## Android 数据
 
 只改托管代码或外部布局时，参见 [Android 快速更新](../ANDROID_UFS_PATCH.md)。

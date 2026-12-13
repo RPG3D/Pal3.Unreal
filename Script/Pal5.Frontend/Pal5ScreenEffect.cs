@@ -1,7 +1,6 @@
 namespace ManagedSharpDemo;
 
 using System.Text.Json.Nodes;
-using Pal4.Core.Formats;
 using Pal5.Core.Formats;
 using Pal5.Core.Game;
 using UnrealSharp.Core;
@@ -38,7 +37,6 @@ internal sealed class Pal5ScreenEffect : IDisposable
             var children = new JsonArray();
             var tracks = new JsonArray();
             var images = new List<(string Id, UTexture2D Sheet, UTexture2D? Mask)>();
-            var atlases = new Dictionary<string, DdsImage>(StringComparer.OrdinalIgnoreCase);
             var regions = new Dictionary<uint, UTexture2D>();
             float nameWidth = 0;
             UTexture2D Region(uint tag)
@@ -48,28 +46,11 @@ internal sealed class Pal5ScreenEffect : IDisposable
                 // main location titles overflow changjingMC into changjingF.
                 var art = data.UvList.ResolveCard(tag) ?? throw new InvalidDataException($"Missing UV {tag}");
                 string name = Path.GetFileName(art.Atlas.Replace('\\', '/'));
-                if (!atlases.TryGetValue(name, out var image))
-                {
-                    byte[] bytes = data.LoadUiImage(name) ?? throw new InvalidDataException(name);
-                    atlases[name] = image = DdsReader.Read(bytes);
-                }
-                int x0 = (int)Math.Round(art.U0 * image.Width), y0 = (int)Math.Round(art.V0 * image.Height);
-                int width = (int)Math.Round((art.U1 - art.U0) * image.Width);
-                int height = (int)Math.Round((art.V1 - art.V0) * image.Height);
-                var region = Pal5TitleMenu.CreateRegion(image, x0, y0, width, height, result._textures)
+                var region = Pal5NativeTexture.Region(data, name,
+                    new FVector4(art.U0, art.V0, art.U1 - art.U0, art.V1 - art.V0), true, result._textures, out var info)
                     ?? throw new InvalidDataException($"Invalid region {tag}");
                 if (!title && name.StartsWith("changjing", StringComparison.OrdinalIgnoreCase))
-                {
-                    int first = width, last = -1;
-                    for (int row = y0; row < y0 + height; row++)
-                    for (int x = 0; x < width; x++)
-                    {
-                        if (image.Pixels[(row * image.Width + x0 + x) * 4 + 3] <= 32) continue;
-                        first = Math.Min(first, x);
-                        last = Math.Max(last, x);
-                    }
-                    nameWidth = Math.Max(nameWidth, last - first + 1);
-                }
+                    nameWidth = Math.Max(nameWidth, info.VisibleWidth);
                 return regions[tag] = region;
             }
 

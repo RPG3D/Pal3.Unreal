@@ -10,6 +10,7 @@ using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
 using UnrealSharp.ProceduralMeshComponent;
 using UnrealSharp.SharpDemo;
+using UnrealSharp.RuntimeTexture;
 
 /// <summary>Terrain, placed objects and skybox for one PAL5 map.</summary>
 internal sealed class Pal5SceneView : IDisposable
@@ -18,14 +19,19 @@ internal sealed class Pal5SceneView : IDisposable
     private readonly Dictionary<uint, StaticModel> _models = new();
     // Many buildings share the same DDS. Cache the resolved file, keeping
     // normal maps separate because their upload uses a different color space.
-    private readonly Dictionary<string, TextureInfo> _textures = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Pal5DdsBatch _textures = new();
+    public Pal5TextureCache CreateActorCache() => new(_textures);
     private readonly Dictionary<string, UTexture2D?> _normalTextures = new(StringComparer.OrdinalIgnoreCase);
     public int SurfaceTextureCount => _textures.Count;
+    public int CompressedCount => _textures.Compressed;
+    private int TotalTextures => _ownedTextures.Count + _textures.Count;
     public int NormalTextureCount => _normalTextures.Count;
     private readonly Dictionary<(string ModelPath, string Texture, string Variant), (UMaterialInterface Material, bool Scroll)> _materials = new();
     private readonly List<UTexture2D> _ownedTextures = new();
     private readonly List<UProceduralMeshComponent> _components = new();
     private readonly Dictionary<int, UTexture2D?> _terrainTextures = new();
+    private readonly Dictionary<byte[], UTexture2D> _weightMaps = new(new WeightComparer());
+    public int WeightsReused { get; private set; }
     private readonly Dictionary<string, TreeBatch> _treeBatches = new(StringComparer.OrdinalIgnoreCase);
     private UProceduralMeshComponent? _trees;
     private int _treeSection;
@@ -94,7 +100,7 @@ internal sealed class Pal5SceneView : IDisposable
     private bool _titleBuild;
     private Pal5GameData? _buildData;
     private Pal5Scene? _buildScene;
-    private Dictionary<int, DdsImage?>? _buildDdsCache;
+    private URuntimeTextureMixer? _tileMixer;
     private readonly List<(Pal5MapBlock Block, Pal5TerrainPatch Patch)> _buildPatches = new();
     private readonly List<Pal5Node> _buildNodes = new();
     private int _buildPatchCursor;
@@ -136,7 +142,6 @@ internal sealed class Pal5SceneView : IDisposable
         _sceneAmbient = ambient * factor;
         _rigidAmbient = ambient * 0.8f;
         _sceneFill = ambient * (1f - factor);
-        _buildDdsCache = new Dictionary<int, DdsImage?>();
 
         _terrain = _owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
         _terrain.CastShadow = false;
@@ -216,7 +221,7 @@ internal sealed class Pal5SceneView : IDisposable
         BuildDetail = "完成";
         _buildPhase = BuildPhase.Idle;
         UnrealSharp.Log.UnrealLogger.Log("Pal5",
-            $"[pal5] title models: object sections {_objectSections}, {_models.Count} model kinds, {_ownedTextures.Count} textures");
+            $"[pal5] title models: object sections {_objectSections}, {_models.Count} model kinds, {TotalTextures} textures ({CompressedCount} BC)");
         _models.Clear();
     }
 
@@ -245,7 +250,6 @@ internal sealed class Pal5SceneView : IDisposable
         // The rigid skin draw uses 0.8 * environment RGB (13445876 c4).
         _rigidAmbient = ambient * (0.8f * exposure);
         _sceneFill = ambient * (1f - factor);
-        _buildDdsCache = new Dictionary<int, DdsImage?>();
         float cull = float.TryParse(Environment.GetEnvironmentVariable("PAL5_CULL_DISTANCE"),
             System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture,
             out float configured) && configured > 0f ? configured : 20000f;
@@ -313,7 +317,7 @@ internal sealed class Pal5SceneView : IDisposable
             while (_buildPatchCursor < _buildPatches.Count && processed < Math.Max(1, patchBudget))
             {
                 (Pal5MapBlock block, Pal5TerrainPatch patch) = _buildPatches[_buildPatchCursor++];
-                BuildTerrainPatch(_buildData!, block, patch, _buildDdsCache!, ref _buildTerrainSection);
+                BuildTerrainPatch(_buildData!, block, patch, ref _buildTerrainSection);
                 processed++;
             }
 
@@ -324,6 +328,7 @@ internal sealed class Pal5SceneView : IDisposable
             BuildDetail = $"场景网格 {_buildPatchCursor}/{_buildPatches.Count}";
             if (_buildPatchCursor >= _buildPatches.Count)
             {
+                _weightMaps.Clear(); // Release CPU keys as soon as terrain uploads finish.
                 _buildPhase = BuildPhase.Objects;
                 BuildDetail = $"场景物件 0/{_buildNodes.Count}";
             }
@@ -334,7 +339,7 @@ internal sealed class Pal5SceneView : IDisposable
         if (_buildPhase == BuildPhase.Objects)
         {
             int processed = 0;
-            int uploadsBefore = _ownedTextures.Count;
+            int uploadsBefore = TotalTextures;
             while (_buildNodeCursor < _buildNodes.Count && processed < Math.Max(1, nodeBudget))
             {
                 var node = _buildNodes[_buildNodeCursor];
@@ -417,7 +422,7 @@ internal sealed class Pal5SceneView : IDisposable
             UnrealSharp.Log.UnrealLogger.Log("Pal5",
                 $"[pal5] scene '{_buildScene.Name}': terrain sections {_terrainSections}, " +
                 $"object sections {_objectSections}, water planes {waterPlanes}, water cards {_waterCards}, spray {_sprayCount}, rotors {_rotors.Count}, " +
-                $"{_models.Count} model kinds, {_ownedTextures.Count} textures");
+                $"{_models.Count} model kinds, {TotalTextures} textures ({CompressedCount} BC)");
         }
 
         BuildProgress = 1f;
@@ -428,13 +433,44 @@ internal sealed class Pal5SceneView : IDisposable
         _buildPhase = BuildPhase.Idle;
         _buildData = null;
         _buildScene = null;
-        _buildDdsCache = null;
+        _tileMixer?.ReleaseMixer();
+        _tileMixer = null;
         _buildPatches.Clear();
         _buildNodes.Clear();
     }
 
+    // All splat weights have the same dimensions, encoding and mip policy.
+    // Layer textures remain per patch. Hash collisions must never mix masks.
+    private sealed class WeightComparer : IEqualityComparer<byte[]>
+    {
+        public bool Equals(byte[]? x, byte[]? y) => x.AsSpan().SequenceEqual(y);
+        public int GetHashCode(byte[] bytes)
+        {
+            var hash = new HashCode();
+            hash.AddBytes(bytes);
+            return hash.ToHashCode();
+        }
+    }
+
+    private UTexture2D? GetWeightMap(byte[] pixels)
+    {
+        if (_weightMaps.TryGetValue(pixels, out var cached))
+        {
+            WeightsReused++;
+            return cached;
+        }
+        var texture = UPal3AssetHelper.CreateMippedTextureFromRgba(
+            Pal5TerrainTexture.WeightSize, Pal5TerrainTexture.WeightSize, pixels);
+        if (texture != null)
+        {
+            _weightMaps.Add(pixels, texture);
+            _ownedTextures.Add(texture);
+        }
+        return texture;
+    }
+
     private void BuildTerrainPatch(Pal5GameData data, Pal5MapBlock block,
-        Pal5TerrainPatch patch, Dictionary<int, DdsImage?> ddsCache, ref int section)
+        Pal5TerrainPatch patch, ref int section)
     {
         UMaterialInterface? material = null;
         bool usedSplat = false;
@@ -442,13 +478,11 @@ internal sealed class Pal5SceneView : IDisposable
         bool splat = Environment.GetEnvironmentVariable("PAL5_TERRAIN_SPLAT") != "0";
         if (splat && Pal5TerrainTexture.BuildSplat(block, patch) is { } splatData)
         {
-            UTexture2D? weights = UPal3AssetHelper.CreateMippedTextureFromRgba(
-                Pal5TerrainTexture.WeightSize, Pal5TerrainTexture.WeightSize, splatData.Weights);
+            UTexture2D? weights = GetWeightMap(splatData.Weights);
             if (weights != null)
             {
-                _ownedTextures.Add(weights);
                 var layers = new UTexture2D?[4];
-                for (int i = 0; i < 4; i++) layers[i] = LoadTerrainTexture(data, splatData.Layers[i], ddsCache);
+                for (int i = 0; i < 4; i++) layers[i] = LoadTerrainTexture(data, splatData.Layers[i]);
                 material = Pal5SurfaceMaterial.CreateTerrainSplat(layers, weights, _sceneAmbient, _sceneFill, _directStrength);
                 usedSplat = material != null;
                 splatLayers = splatData.Layers;
@@ -457,9 +491,7 @@ internal sealed class Pal5SceneView : IDisposable
 
         if (material == null)
         {
-            byte[] rgba = Pal5TerrainTexture.Bake(data, block, patch, ddsCache);
-            UTexture2D texture = UPal3AssetHelper.CreateMippedTextureFromRgba(128, 128, rgba)
-                ?? throw new InvalidDataException("Cannot upload PAL5 terrain texture");
+            var texture = Pal5TerrainTexture.Bake(data, block, patch, ref _tileMixer);
             _ownedTextures.Add(texture);
             material = Pal5SurfaceMaterial.Create("surface", texture);
             Pal5SurfaceMaterial.ApplySceneLight(material, _sceneAmbient, _sceneFill);
@@ -550,21 +582,11 @@ internal sealed class Pal5SceneView : IDisposable
         return n.LengthSquared() > 1e-8f ? Vector3.Normalize(n) : new Vector3(0f, 1f, 0f);
     }
 
-    private UTexture2D? LoadTerrainTexture(Pal5GameData data, int textureId, Dictionary<int, DdsImage?> cache)
+    private UTexture2D? LoadTerrainTexture(Pal5GameData data, int textureId)
     {
         if (textureId < 0) return null;
-        if (_terrainTextures.TryGetValue(textureId, out UTexture2D? cached)) return cached;
-        UTexture2D? texture = null;
-        if (Pal5TerrainTexture.LoadLayer(data, textureId, cache) is { } dds)
-        {
-            texture = UPal3AssetHelper.CreateMippedTextureFromRgba(dds.Width, dds.Height, dds.Pixels);
-            if (texture != null) _ownedTextures.Add(texture);
-            // Grass lighting reuses the decoded layer until this build finishes.
-            if (_grassPatchCount == 0) cache.Remove(textureId);
-        }
-
-        _terrainTextures[textureId] = texture;
-        return texture;
+        if (_terrainTextures.TryGetValue(textureId, out var cached)) return cached;
+        return _terrainTextures[textureId] = _textures.Get(data, data.TerrainTexturePath(textureId)).Texture;
     }
 
     private static List<FProcMeshTangent> BuildTangents(List<FVector> positions,
@@ -634,10 +656,20 @@ internal sealed class Pal5SceneView : IDisposable
         bool wood = model.Cards.Count > 0 && item.NormalizedPath.Contains("/zhiwu/", StringComparison.OrdinalIgnoreCase);
         while (_buildPartCursor < model.Sections.Count)
         {
-            var part = model.Sections[_buildPartCursor++];
-            if (part.Triangles.Length == 0) continue;
+            var part = model.Sections[_buildPartCursor];
+            if (part.Triangles.Length == 0) { _buildPartCursor++; continue; }
+            var path = SurfacePath(data, item.NormalizedPath, part.Material.TextureName);
+            _textures.Prefetch(data, path);
+            if (_textures.Pending < 2 && _buildPartCursor + 1 < model.Sections.Count)
+            {
+                var next = model.Sections[_buildPartCursor + 1];
+                if (next.Triangles.Length > 0)
+                    _textures.Prefetch(data, SurfacePath(data, item.NormalizedPath, next.Material.TextureName));
+            }
+            if (!_textures.Ready(path)) return false;
+            _buildPartCursor++;
             Material(data, item.NormalizedPath, part, part.BeamFrame.HasValue ? "beam" : null, wood: wood);
-            if (_ownedTextures.Count - uploadsBefore >= 2) return false;
+            if (TotalTextures - uploadsBefore >= 2) return false;
         }
         return true;
     }
@@ -758,8 +790,7 @@ internal sealed class Pal5SceneView : IDisposable
             if (!data.Vfs.Exists(path)) return false;
             try
             {
-                var image = DdsReader.Read(data.Vfs.ReadAllBytes(path));
-                var texture = UploadLinearTexture(image);
+                var texture = UploadLinearTexture(data, path);
                 if (texture == null) return false;
                 material.SetTextureParameterValue(new UnrealSharp.Core.FName(parameter), texture);
             }
@@ -836,7 +867,7 @@ internal sealed class Pal5SceneView : IDisposable
         const string texturePath = "/Texture/shader/wavesbump0.tga";
         if (data.Vfs.Exists(texturePath))
         {
-            try { waves = UploadLinearTexture(Pal5Tga.Read(data.Vfs.ReadAllBytes(texturePath))); }
+            try { waves = UploadLinearTexture(data, texturePath); }
             catch (InvalidDataException error)
             {
                 UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] invalid water wave texture: {error.Message}");
@@ -993,7 +1024,7 @@ internal sealed class Pal5SceneView : IDisposable
         _sprayCount += vertices.Count / 4;
     }
 
-    private static bool IsWaterCard(string name, TextureInfo info)
+    private static bool IsWaterCard(string name, Pal5TextureInfo info)
     {
         // "shuiche" (waterwheel) and "tiejiangpu" (smithy) are ordinary props.
         // Require transparent artwork and a water-specific token with an optional numeric suffix.
@@ -1129,22 +1160,8 @@ internal sealed class Pal5SceneView : IDisposable
             $"[pal5] authored grass: {tufts} tufts, {sectionIndex} sections");
     }
 
-    private UTexture2D? LoadGrassArt(Pal5GameData data, Pal5GrassTexture art)
-    {
-        byte[]? bytes = data.LoadGrassTexture(art);
-        if (bytes == null) return null;
-        try
-        {
-            DdsImage dds = DdsReader.Read(bytes);
-            UTexture2D? texture = UPal3AssetHelper.CreateMippedTextureFromRgba(dds.Width, dds.Height, dds.Pixels);
-            if (texture != null) _ownedTextures.Add(texture);
-            return texture;
-        }
-        catch (InvalidDataException)
-        {
-            return null;
-        }
-    }
+    private UTexture2D? LoadGrassArt(Pal5GameData data, Pal5GrassTexture art) =>
+        _textures.Get(data, data.GrassTexturePath(art)).Texture;
 
     private static void AddBladeQuad(GrassSection section, FVector root,
         Pal5GrassFrame frame, float height, float yaw, float windWeight)
@@ -1257,14 +1274,8 @@ internal sealed class Pal5SceneView : IDisposable
 
     private void UploadTreeBatch(Pal5GameData data, string atlas, TreeBatch batch)
     {
-        byte[]? bytes = data.LoadTexture(string.Empty, atlas);
-        if (bytes == null) return;
-        DdsImage image;
-        try { image = DdsReader.Read(bytes); }
-        catch (InvalidDataException) { return; }
-        UTexture2D? texture = UPal3AssetHelper.CreateMippedTextureFromRgba(image.Width, image.Height, image.Pixels);
+        var texture = _textures.Get(data, data.ResolveTexturePath(string.Empty, atlas)).Texture;
         if (texture == null) return;
-        _ownedTextures.Add(texture);
         var material = Pal5SurfaceMaterial.Create("tree", texture);
         if (_buildScene?.Info?.UseFog == 0 && _buildScene.Env is { } env &&
             Environment.GetEnvironmentVariable("PAL5_DISABLE_FOG") != "1")
@@ -1495,7 +1506,7 @@ internal sealed class Pal5SceneView : IDisposable
             if (path == null) continue;
             if (!_normalTextures.TryGetValue(path, out var texture))
             {
-                try { texture = UploadLinearTexture(DdsReader.Read(data.Vfs.ReadAllBytes(path))); }
+                try { texture = UploadLinearTexture(data, path); }
                 catch (Exception error) when (error is InvalidDataException or FileNotFoundException)
                 {
                     texture = null;
@@ -1507,49 +1518,26 @@ internal sealed class Pal5SceneView : IDisposable
         return null;
     }
 
-    private UTexture2D? UploadLinearTexture(DdsImage image)
+    private UTexture2D? UploadLinearTexture(Pal5GameData data, string path)
     {
-        // Transient RGBA textures use sRGB sampling. Pre-encode linear data so
-        // the sampler recovers the original normal channels.
-        var pixels = (byte[])image.Pixels.Clone();
-        for (int i = 0; i < pixels.Length; i += 4)
-        {
-            pixels[i] = LinearToSrgb(pixels[i]);
-            pixels[i + 1] = LinearToSrgb(pixels[i + 1]);
-            pixels[i + 2] = LinearToSrgb(pixels[i + 2]);
-        }
-
-        UTexture2D? texture = UPal3AssetHelper.CreateMippedTextureFromRgba(image.Width, image.Height, pixels);
+        var texture = Pal5NativeTexture.Load(data, path, out _, new() { EncodeLinear = true });
         if (texture != null) _ownedTextures.Add(texture);
         return texture;
     }
 
-    private static byte LinearToSrgb(byte value)
+    private string? SurfacePath(Pal5GameData data, string modelPath, string textureName)
     {
-        float v = value / 255f;
-        float encoded = v <= 0.0031308f ? v * 12.92f : 1.055f * MathF.Pow(v, 1f / 2.4f) - 0.055f;
-        return (byte)Math.Clamp(encoded * 255f + 0.5f, 0f, 255f);
+        if (textureName.Length == 0) return null;
+        if (_titleBuild)
+        {
+            string title = $"/Texture/load/xianjianwu/{textureName}.dds";
+            if (data.Vfs.Exists(title)) return title;
+        }
+        return data.ResolveTexturePath(modelPath, textureName);
     }
 
-    private TextureInfo LoadSurfaceTexture(Pal5GameData data, string modelPath, string textureName)
-    {
-        if (textureName.Length == 0) return default;
-        // Title assets share names with unrelated Effect sheets.
-        string? path = $"/Texture/load/xianjianwu/{textureName}.dds";
-        if (!_titleBuild || !data.Vfs.Exists(path))
-            path = data.ResolveTexturePath(modelPath, textureName);
-        if (path == null) return default;
-        if (_textures.TryGetValue(path, out var info)) return info;
-        try
-        {
-            DdsImage dds = DdsReader.Read(data.Vfs.ReadAllBytes(path));
-            UTexture2D? texture = UPal3AssetHelper.CreateMippedTextureFromRgba(dds.Width, dds.Height, dds.Pixels);
-            if (texture != null) _ownedTextures.Add(texture);
-            info = new TextureInfo(texture, dds.UsesAlphaCutout, dds.UsesAlphaBlend);
-        }
-        catch (InvalidDataException) { info = default; }
-        return _textures[path] = info;
-    }
+    private Pal5TextureInfo LoadSurfaceTexture(Pal5GameData data, string modelPath, string textureName) =>
+        _textures.Get(data, SurfacePath(data, modelPath, textureName));
 
     private (UMaterialInterface Material, bool Scroll) Material(Pal5GameData data, string modelPath,
         StaticSection section, string? forceVariant = null, bool wood = false, bool rigid = false)
@@ -1560,12 +1548,12 @@ internal sealed class Pal5SceneView : IDisposable
         // A prepared MID may not yet be bound to a component when UE GC runs.
         if (_materials.TryGetValue(key, out var cached) && cached.Material.IsValid()) return cached;
 
-        TextureInfo info = LoadSurfaceTexture(data, modelPath, textureName);
+        Pal5TextureInfo info = LoadSurfaceTexture(data, modelPath, textureName);
         string variant = forceVariant ?? "surface";
         bool titleFlow = section.Tint.Length != 0;
         bool scroll = variant == "surface" && (titleFlow || IsWaterCard(textureName, info));
         // Effect meshes (Effect/... .dff) use continuous alpha for glows,
-        // scans and rune rings. DdsReader flags any texel below 128 as a
+        // scans and rune rings. The native decoder flags any texel below 128 as a
         // cutout, which turned e.g. shushan's saomiaoguang disc into a hard
         // white ring instead of a translucent halo. Prefer alpha blending
         // for effect textures that carry real alpha.
@@ -1631,7 +1619,8 @@ internal sealed class Pal5SceneView : IDisposable
         _buildPhase = BuildPhase.Idle;
         _buildData = null;
         _buildScene = null;
-        _buildDdsCache = null;
+        _tileMixer?.ReleaseMixer();
+        _tileMixer = null;
         _buildPatches.Clear();
         _buildNodes.Clear();
         _buildPatchCursor = 0;
@@ -1648,11 +1637,14 @@ internal sealed class Pal5SceneView : IDisposable
 
         // Retire after the native render fence, before the next map has
         // accumulated another full set of uncompressed textures.
-        if (_ownedTextures.Count != 0) UPal3AssetHelper.RequestTransientAssetCollection();
+        bool collect = TotalTextures != 0;
+        _textures.Dispose();
+        if (collect) UPal3AssetHelper.RequestTransientAssetCollection();
         _ownedTextures.Clear();
+        _weightMaps.Clear();
+        WeightsReused = 0;
         _terrainTextures.Clear();
         _normalTextures.Clear();
-        _textures.Clear();
         _materials.Clear();
         _models.Clear();
         _terrainSections = 0;
@@ -1800,5 +1792,4 @@ internal sealed class Pal5SceneView : IDisposable
         }
     }
 
-    private readonly record struct TextureInfo(UTexture2D? Texture, bool Cutout, bool Translucent);
 }

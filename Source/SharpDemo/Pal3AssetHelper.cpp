@@ -1,6 +1,6 @@
 // Pal3AssetHelper.cpp
 #include "Pal3AssetHelper.h"
-#include "Containers/Ticker.h"
+#include "RuntimeAssetStore.h"
 #include "Engine/Engine.h"
 #include "Engine/Texture2D.h"
 #include "TextureResource.h"
@@ -17,61 +17,9 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/EngineVersionComparison.h"
-#include "RenderCommandFence.h"
 #include "UObject/Package.h"
-#include "UObject/StrongObjectPtr.h"
 
-static int32 GTexturesCreated = 0;
 static int32 GTextureBinds = 0;
-
-// Hold transient objects while managed code owns them. Retire released
-// references in batches after the render thread has processed prior commands.
-static TMap<UObject*, TStrongObjectPtr<UObject>> GPal3Assets;
-static TArray<TStrongObjectPtr<UObject>> GPendingRelease;
-static TArray<TStrongObjectPtr<UObject>> GFencedRelease;
-static FRenderCommandFence GReleaseFence;
-static bool GReleaseTicking = false;
-static bool GCollectionRequested = false;
-static bool GCollectAfterFence = false;
-
-static bool TickAssetRelease(float)
-{
-	if (!GFencedRelease.IsEmpty() && !GReleaseFence.IsFenceComplete())
-	{
-		return true;
-	}
-	GFencedRelease.Reset();
-	if (GCollectAfterFence && GEngine)
-	{
-		GEngine->ForceGarbageCollection(false);
-	}
-	GCollectAfterFence = false;
-
-	if (GPendingRelease.IsEmpty())
-	{
-		if (GCollectionRequested && GEngine)
-		{
-			GEngine->ForceGarbageCollection(false);
-		}
-		GCollectionRequested = false;
-		GReleaseTicking = false;
-		return false;
-	}
-	Swap(GFencedRelease, GPendingRelease);
-	GCollectAfterFence = GCollectionRequested;
-	GCollectionRequested = false;
-	GReleaseFence.BeginFence();
-	return true;
-}
-
-static void ScheduleAssetReleaseTick()
-{
-	if (!GReleaseTicking)
-	{
-		GReleaseTicking = true;
-		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&TickAssetRelease));
-	}
-}
 
 void UPal3AssetHelper::TakeScreenshot(int32 Width, int32 Height)
 {
@@ -94,25 +42,7 @@ void UPal3AssetHelper::TakeScreenshotUI(int32 Width, int32 Height)
 
 FString UPal3AssetHelper::GetAssetStats()
 {
-	return FString::Printf(TEXT("texCreated=%d binds=%d retained=%d pendingRelease=%d"),
-		GTexturesCreated, GTextureBinds, GPal3Assets.Num(), GPendingRelease.Num() + GFencedRelease.Num());
-}
-
-static UTexture2D* RegisterTransientTexture(UTexture2D* Texture, int32 Width, int32 Height)
-{
-	if (Texture)
-	{
-		Texture->SRGB = true;
-		Texture->NeverStream = true;
-		Texture->UpdateResource();
-		GPal3Assets.Emplace(Texture, TStrongObjectPtr<UObject>(Texture));
-	}
-	else
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[Pal3Tex] CreateTransient returned null for %dx%d"), Width, Height);
-	}
-	++GTexturesCreated;
-	return Texture;
+	return RuntimeAssetStore::Stats(GTextureBinds);
 }
 
 UTexture2D* UPal3AssetHelper::CreateTextureFromRgba(int32 Width, int32 Height, const TArray<uint8>& Rgba)
@@ -122,8 +52,8 @@ UTexture2D* UPal3AssetHelper::CreateTextureFromRgba(int32 Width, int32 Height, c
 		return nullptr;
 	}
 
-	return RegisterTransientTexture(UTexture2D::CreateTransient(Width, Height, PF_R8G8B8A8, NAME_None,
-		TConstArrayView64<uint8>(Rgba.GetData(), Rgba.Num())), Width, Height);
+	return RuntimeAssetStore::RegisterTexture(UTexture2D::CreateTransient(Width, Height, PF_R8G8B8A8, NAME_None,
+		TConstArrayView64<uint8>(Rgba.GetData(), Rgba.Num())));
 }
 
 UTexture2D* UPal3AssetHelper::CreateMippedTextureFromRgba(int32 Width, int32 Height, const TArray<uint8>& Rgba)
@@ -136,7 +66,7 @@ UTexture2D* UPal3AssetHelper::CreateMippedTextureFromRgba(int32 Width, int32 Hei
 	UTexture2D* Texture = UTexture2D::CreateTransient(Width, Height, PF_B8G8R8A8, NAME_None);
 	if (!Texture)
 	{
-		return RegisterTransientTexture(nullptr, Width, Height);
+		return nullptr;
 	}
 
 	FImage Image(Width, Height, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
@@ -169,7 +99,7 @@ UTexture2D* UPal3AssetHelper::CreateMippedTextureFromRgba(int32 Width, int32 Hei
 			FMath::Max(1, Image.SizeY / 2), ERawImageFormat::BGRA8, EGammaSpace::sRGB);
 		Image = MoveTemp(Next);
 	}
-	return RegisterTransientTexture(Texture, Width, Height);
+	return RuntimeAssetStore::RegisterTexture(Texture);
 }
 
 UMaterialInterface* UPal3AssetHelper::CreatePal3Material()
@@ -179,19 +109,12 @@ UMaterialInterface* UPal3AssetHelper::CreatePal3Material()
 
 void UPal3AssetHelper::ReleaseTransientAsset(UObject* Asset)
 {
-	TStrongObjectPtr<UObject> Reference;
-	if (!GPal3Assets.RemoveAndCopyValue(Asset, Reference))
-	{
-		return;
-	}
-	GPendingRelease.Add(MoveTemp(Reference));
-	ScheduleAssetReleaseTick();
+	RuntimeAssetStore::Release(Asset);
 }
 
 void UPal3AssetHelper::RequestTransientAssetCollection()
 {
-	GCollectionRequested = true;
-	ScheduleAssetReleaseTick();
+	RuntimeAssetStore::RequestCollection();
 }
 
 UMaterialInterface* UPal3AssetHelper::CreatePal3MaterialBlend(int32 BlendMode)
@@ -222,7 +145,7 @@ UMaterialInterface* UPal3AssetHelper::CreatePal3MaterialBlend(int32 BlendMode)
 	UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Parent, GetTransientPackage());
 	if (Mid)
 	{
-		GPal3Assets.Emplace(Mid, TStrongObjectPtr<UObject>(Mid));
+		RuntimeAssetStore::Retain(Mid);
 	}
 	return Mid;
 }

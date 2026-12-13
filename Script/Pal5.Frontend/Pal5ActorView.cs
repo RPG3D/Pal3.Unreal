@@ -45,6 +45,8 @@ internal sealed class Pal5ActorView : IDisposable
         {
             if (_textures.Count >= textureLimit) return false;
             Pal5ActorSection section = _model.Sections[index];
+            if (textureLimit != int.MaxValue && !_textures.Prepare(data, _modelPath, section.Material.TextureName))
+                return false;
             var positions = new FVector[section.Positions.Length];
             var normals = new FVector[section.Positions.Length];
             var uv = new List<FVector2D>(section.Uv.Length);

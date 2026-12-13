@@ -28,6 +28,11 @@
 			"LoadingPhase": "Default"
 		},
 		{
+			"Name": "RuntimeTexture",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
 			"Name": "RuntimeBinkVideo",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"

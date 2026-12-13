@@ -1,7 +1,6 @@
 namespace ManagedSharpDemo;
 
 using System.Text.Json.Nodes;
-using Pal4.Core.Formats;
 using Pal5.Core.Game;
 using UnrealSharp;
 using UnrealSharp.Core;
@@ -128,17 +127,16 @@ internal sealed class Pal5TitleMenu : IDisposable
             // The permanent edge lights sit behind the logo in group 944.
             try
             {
-                var bytes = data.LoadUiImage("EXW_BTJM_lvguang@");
-                if (bytes != null)
+                const string atlas = "EXW_BTJM_lvguang@";
+                if (data.UiImagePath(atlas) != null)
                 {
-                    var atlas = DdsReader.Read(bytes);
                     foreach (var cue in data.Flash.Group(944).Cues.Where(c => c.Id is >= 286 and <= 288))
                     foreach (var layer in data.Flash.Read(cue))
                     {
                         if (layer.Keys.Count == 0 || data.UvList.ResolveCard(layer.Sprite) is not { } uv) continue;
                         var k = layer.Keys[0];
-                        var image = CreateRegion(atlas, (int)(uv.U0 * atlas.Width), (int)(uv.V0 * atlas.Height),
-                            (int)((uv.U1 - uv.U0) * atlas.Width), (int)((uv.V1 - uv.V0) * atlas.Height), owned);
+                        var image = Pal5NativeTexture.Region(data, atlas,
+                            new FVector4(uv.U0, uv.V0, uv.U1 - uv.U0, uv.V1 - uv.V0), true, owned, out _);
                         // UMG uses source-over for these images. Attenuate the
                         // additive light artwork to avoid obscuring the pier.
                         if (image != null) AddImage("title_light_" + layer.Sprite, image,
@@ -249,29 +247,7 @@ internal sealed class Pal5TitleMenu : IDisposable
         int x0, int y0, int width, int height, List<UTexture2D> owned)
     {
         if (data == null) return null;
-        byte[]? bytes = data.LoadUiImage(atlas);
-        if (bytes == null) return null;
-        try
-        {
-            return CreateRegion(DdsReader.Read(bytes), x0, y0, width, height, owned);
-        }
-        catch (InvalidDataException)
-        {
-            return null;
-        }
-    }
-
-    internal static UTexture2D? CreateRegion(DdsImage image, int x0, int y0, int width, int height,
-        List<UTexture2D> owned)
-    {
-        if (x0 < 0 || y0 < 0 || width <= 0 || height <= 0 ||
-            x0 + width > image.Width || y0 + height > image.Height) return null;
-        var pixels = new byte[width * height * 4];
-        for (int y = 0; y < height; y++)
-            Buffer.BlockCopy(image.Pixels, ((y0 + y) * image.Width + x0) * 4, pixels, y * width * 4, width * 4);
-        UTexture2D? texture = UPal3AssetHelper.CreateMippedTextureFromRgba(width, height, pixels);
-        if (texture != null) owned.Add(texture);
-        return texture;
+        return Pal5NativeTexture.Region(data, atlas, new FVector4(x0, y0, width, height), false, owned, out _);
     }
 
     private static void AddHitButton(List<JsonObject> root, string id, float x, float y,
