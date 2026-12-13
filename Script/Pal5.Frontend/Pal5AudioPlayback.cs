@@ -78,6 +78,14 @@ internal sealed class Pal5AudioPlayback : IDisposable
             $"[pal5] music id={id} type={(type == WavAudioType ? "wav" : "mp3")} bytes={bytes.Length} handle={_music}");
     }
 
+    public void PlayTitleSound(int id, float volume)
+    {
+        // The title script retries every second, but a single wave recording
+        // lasts about eleven seconds. Don't overlap it or reload it per tick.
+        if (id >= 0 && _lastSound != 0 && UPal3AudioHelper.IsAudioPlaying(_lastSound)) return;
+        PlaySound(id, volume);
+    }
+
     public void PlaySound(int id, float volume = 0f)
     {
         if (id < 0)

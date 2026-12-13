@@ -16,8 +16,12 @@ internal sealed class Pal5SceneView : IDisposable
 {
     private readonly AActor _owner;
     private readonly Dictionary<uint, StaticModel> _models = new();
-    private readonly Dictionary<(string ModelPath, string Texture), TextureInfo> _textures = new();
-    private readonly Dictionary<(string ModelPath, string Texture), UTexture2D?> _normalTextures = new();
+    // Many buildings share the same DDS. Cache the resolved file, keeping
+    // normal maps separate because their upload uses a different color space.
+    private readonly Dictionary<string, TextureInfo> _textures = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, UTexture2D?> _normalTextures = new(StringComparer.OrdinalIgnoreCase);
+    public int SurfaceTextureCount => _textures.Count;
+    public int NormalTextureCount => _normalTextures.Count;
     private readonly Dictionary<(string ModelPath, string Texture, string Variant), (UMaterialInterface Material, bool Scroll)> _materials = new();
     private readonly List<UTexture2D> _ownedTextures = new();
     private readonly List<UProceduralMeshComponent> _components = new();
@@ -95,6 +99,7 @@ internal sealed class Pal5SceneView : IDisposable
     private readonly List<Pal5Node> _buildNodes = new();
     private int _buildPatchCursor;
     private int _buildNodeCursor;
+    private int _buildPartCursor;
     private int _buildTerrainSection;
     private int _buildObjectSection;
 
@@ -212,6 +217,7 @@ internal sealed class Pal5SceneView : IDisposable
         _buildPhase = BuildPhase.Idle;
         UnrealSharp.Log.UnrealLogger.Log("Pal5",
             $"[pal5] title models: object sections {_objectSections}, {_models.Count} model kinds, {_ownedTextures.Count} textures");
+        _models.Clear();
     }
 
     /// <summary>
@@ -328,9 +334,14 @@ internal sealed class Pal5SceneView : IDisposable
         if (_buildPhase == BuildPhase.Objects)
         {
             int processed = 0;
+            int uploadsBefore = _ownedTextures.Count;
             while (_buildNodeCursor < _buildNodes.Count && processed < Math.Max(1, nodeBudget))
             {
-                BuildObjectNode(_buildData!, _buildNodes[_buildNodeCursor++], ref _buildObjectSection);
+                var node = _buildNodes[_buildNodeCursor];
+                if (!PrepareObjectMaterials(_buildData!, node, uploadsBefore)) break;
+                BuildObjectNode(_buildData!, node, ref _buildObjectSection);
+                _buildPartCursor = 0;
+                _buildNodeCursor++;
                 processed++;
             }
 
@@ -338,7 +349,8 @@ internal sealed class Pal5SceneView : IDisposable
             BuildProgress = _buildNodes.Count == 0
                 ? 0.85f
                 : 0.65f + 0.20f * _buildNodeCursor / _buildNodes.Count;
-            BuildDetail = $"场景物件 {_buildNodeCursor}/{_buildNodes.Count}";
+            BuildDetail = _buildPartCursor == 0 ? $"场景物件 {_buildNodeCursor}/{_buildNodes.Count}"
+                : $"场景物件 {_buildNodeCursor + 1}/{_buildNodes.Count}  贴图 {_buildPartCursor}";
             if (_buildNodeCursor >= _buildNodes.Count) _buildPhase = BuildPhase.Trees;
             return false;
         }
@@ -410,6 +422,9 @@ internal sealed class Pal5SceneView : IDisposable
 
         BuildProgress = 1f;
         BuildDetail = "完成";
+        // Sections have been copied into UE. Animated components retain
+        // their own data and never consult the construction cache again.
+        _models.Clear();
         _buildPhase = BuildPhase.Idle;
         _buildData = null;
         _buildScene = null;
@@ -605,6 +620,26 @@ internal sealed class Pal5SceneView : IDisposable
         float projected = MathF.Max(-Vector3.Dot(normal, _shadowRay), 0.1f);
         return new FVector2D(diffuse / projected - 1f,
             MathF.Min(5f * diffuse, 1f) / (projected * MathF.Max(_directStrength, 0.1f)));
+    }
+
+    // A single indoor node can reference dozens of 1024x1024 DDS files.
+    // Budget actual uploads across all nodes in this tick. Finish one
+    // material atomically, then yield before the next upload burst. Build
+    // the mesh only once, avoiding a full proxy rebuild for every material.
+    private bool PrepareObjectMaterials(Pal5GameData data, Pal5Node node, int uploadsBefore)
+    {
+        if (data.FindAsset(node.AssetId) is not { } item ||
+            !item.FilePath.EndsWith(".dff", StringComparison.OrdinalIgnoreCase) ||
+            LoadModel(data, node.AssetId, item.NormalizedPath) is not { } model) return true;
+        bool wood = model.Cards.Count > 0 && item.NormalizedPath.Contains("/zhiwu/", StringComparison.OrdinalIgnoreCase);
+        while (_buildPartCursor < model.Sections.Count)
+        {
+            var part = model.Sections[_buildPartCursor++];
+            if (part.Triangles.Length == 0) continue;
+            Material(data, item.NormalizedPath, part, part.BeamFrame.HasValue ? "beam" : null, wood: wood);
+            if (_ownedTextures.Count - uploadsBefore >= 2) return false;
+        }
+        return true;
     }
 
     private void BuildObjectNode(Pal5GameData data, Pal5Node node, ref int section)
@@ -1451,39 +1486,25 @@ internal sealed class Pal5SceneView : IDisposable
         if (string.IsNullOrEmpty(textureName)) return null;
         string lower = textureName.ToLowerInvariant();
         if (lower.EndsWith("_nrm") || lower.EndsWith("_n")) return null;
-        var key = (modelPath, textureName);
-        if (_normalTextures.TryGetValue(key, out UTexture2D? cached)) return cached;
-        UTexture2D? texture = null;
-        string normalized = textureName.Replace(System.IO.Path.DirectorySeparatorChar, '/');
+        string normalized = textureName.Replace('\\', '/');
         if (normalized.StartsWith("Texture/", StringComparison.OrdinalIgnoreCase))
             normalized = normalized[8..];
         foreach (string suffix in new[] { "_NRM", "_N" })
         {
-            byte[]? bytes;
-            try
+            var path = data.ResolveTexturePath(modelPath, normalized + suffix);
+            if (path == null) continue;
+            if (!_normalTextures.TryGetValue(path, out var texture))
             {
-                bytes = data.LoadTexture(modelPath, normalized + suffix);
+                try { texture = UploadLinearTexture(DdsReader.Read(data.Vfs.ReadAllBytes(path))); }
+                catch (Exception error) when (error is InvalidDataException or FileNotFoundException)
+                {
+                    texture = null;
+                }
+                _normalTextures[path] = texture;
             }
-            catch (FileNotFoundException)
-            {
-                continue;
-            }
-
-            if (bytes == null) continue;
-            try
-            {
-                texture = UploadLinearTexture(DdsReader.Read(bytes));
-            }
-            catch (InvalidDataException)
-            {
-                texture = null;
-            }
-
-            if (texture != null) break;
+            if (texture != null) return texture;
         }
-
-        _normalTextures[key] = texture;
-        return texture;
+        return null;
     }
 
     private UTexture2D? UploadLinearTexture(DdsImage image)
@@ -1512,36 +1533,22 @@ internal sealed class Pal5SceneView : IDisposable
 
     private TextureInfo LoadSurfaceTexture(Pal5GameData data, string modelPath, string textureName)
     {
-        TextureInfo info = default;
-        if (textureName.Length > 0)
+        if (textureName.Length == 0) return default;
+        // Title assets share names with unrelated Effect sheets.
+        string? path = $"/Texture/load/xianjianwu/{textureName}.dds";
+        if (!_titleBuild || !data.Vfs.Exists(path))
+            path = data.ResolveTexturePath(modelPath, textureName);
+        if (path == null) return default;
+        if (_textures.TryGetValue(path, out var info)) return info;
+        try
         {
-            var textureKey = (modelPath, textureName);
-            if (!_textures.TryGetValue(textureKey, out info))
-            {
-                // Title assets share names with unrelated Effect sheets.
-                string path = $"/Texture/load/xianjianwu/{textureName}.dds";
-                byte[]? image = _titleBuild && data.Vfs.Exists(path)
-                    ? data.Vfs.ReadAllBytes(path) : data.LoadTexture(modelPath, textureName);
-                if (image != null)
-                {
-                    try
-                    {
-                        DdsImage dds = DdsReader.Read(image);
-                        UTexture2D? texture = UPal3AssetHelper.CreateMippedTextureFromRgba(dds.Width, dds.Height, dds.Pixels);
-                        if (texture != null) _ownedTextures.Add(texture);
-                        info = new TextureInfo(texture, dds.UsesAlphaCutout, dds.UsesAlphaBlend);
-                    }
-                    catch (InvalidDataException)
-                    {
-                        info = default;
-                    }
-                }
-
-                _textures[textureKey] = info;
-            }
+            DdsImage dds = DdsReader.Read(data.Vfs.ReadAllBytes(path));
+            UTexture2D? texture = UPal3AssetHelper.CreateMippedTextureFromRgba(dds.Width, dds.Height, dds.Pixels);
+            if (texture != null) _ownedTextures.Add(texture);
+            info = new TextureInfo(texture, dds.UsesAlphaCutout, dds.UsesAlphaBlend);
         }
-
-        return info;
+        catch (InvalidDataException) { info = default; }
+        return _textures[path] = info;
     }
 
     private (UMaterialInterface Material, bool Scroll) Material(Pal5GameData data, string modelPath,
@@ -1550,7 +1557,8 @@ internal sealed class Pal5SceneView : IDisposable
         string textureName = section.Material.TextureName;
         string cacheKey = textureName + "|" + section.Material.AlphaTextureName + (section.Tint.Length > 0 ? "|uv" : "");
         var key = (modelPath, cacheKey, forceVariant ?? (wood ? "wood" : rigid ? "rigid" : string.Empty));
-        if (_materials.TryGetValue(key, out var cached)) return cached;
+        // A prepared MID may not yet be bound to a component when UE GC runs.
+        if (_materials.TryGetValue(key, out var cached) && cached.Material.IsValid()) return cached;
 
         TextureInfo info = LoadSurfaceTexture(data, modelPath, textureName);
         string variant = forceVariant ?? "surface";
@@ -1598,7 +1606,9 @@ internal sealed class Pal5SceneView : IDisposable
     {
         foreach (UProceduralMeshComponent component in _components)
         {
-            if (component.IsValid()) component.DestroyComponent(_owner);
+            if (!component.IsValid()) continue;
+            component.ClearAllMeshSections();
+            component.DestroyComponent(_owner);
         }
 
         _components.Clear();
@@ -1626,6 +1636,7 @@ internal sealed class Pal5SceneView : IDisposable
         _buildNodes.Clear();
         _buildPatchCursor = 0;
         _buildNodeCursor = 0;
+        _buildPartCursor = 0;
         _buildTerrainSection = 0;
         _buildObjectSection = 0;
         BuildProgress = 0f;
@@ -1635,6 +1646,9 @@ internal sealed class Pal5SceneView : IDisposable
             UPal3AssetHelper.ReleaseTransientAsset(texture);
         }
 
+        // Retire after the native render fence, before the next map has
+        // accumulated another full set of uncompressed textures.
+        if (_ownedTextures.Count != 0) UPal3AssetHelper.RequestTransientAssetCollection();
         _ownedTextures.Clear();
         _terrainTextures.Clear();
         _normalTextures.Clear();

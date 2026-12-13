@@ -43,7 +43,7 @@ namespace Pal5.Core.Formats
         public uint SkyboxId { get; private init; }
         public Pal5WaterPlane[] WaterPlanes { get; private init; } = [];
 
-        public uint? SkyboxAssetId => SkyboxId == uint.MaxValue || SkyboxId is < 2001 or > 2026 ? null : SkyboxId;
+        public uint? SkyboxAssetId => SkyboxId is >= 2001 and <= 2026 or >= 28001 and <= 28010 ? SkyboxId : null;
 
         public static Pal5EnvFile Read(byte[] raw)
         {

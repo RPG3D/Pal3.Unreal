@@ -63,11 +63,10 @@ Check(GameCatalogReader.ReadGames(catalog, "Windows").Select(game => game.Id)
     .SequenceEqual(windowsGames.Select(game => game.Id)), "Windows runtime and Win64 publisher use the same catalog");
 Check(GameCatalogReader.ReadGames(catalog, "Mac").Select(game => game.Id).SequenceEqual(windowsGames.Select(game => game.Id)),
     "Mac and Windows share the desktop catalog");
-foreach (string platform in new[] { "Android", "IOS" })
-{
-    Check(GameCatalogReader.ReadGames(catalog, platform).Select(game => game.Id).SequenceEqual(["pal3", "pal3a", "pal4", "pal5"]),
-        platform + " catalog exposes the four mobile games");
-}
+Check(GameCatalogReader.ReadGames(catalog, "Android").Select(game => game.Id).SequenceEqual(windowsGames.Select(game => game.Id)),
+    "Android exposes both PAL5 entries");
+Check(GameCatalogReader.ReadGames(catalog, "IOS").Select(game => game.Id).SequenceEqual(["pal3", "pal3a", "pal4", "pal5"]),
+    "iOS catalog exposes the four mobile games");
 
 string pathsIni = Path.Combine(fixture, "GamePaths.ini");
 GameDataPaths dataPaths = new(pathsIni);

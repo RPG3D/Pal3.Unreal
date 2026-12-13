@@ -297,7 +297,7 @@ Win64 离屏验证时，水车画面的两次查询均为 `time=18.120458`，两
 - 标题期间隐藏 HUD 菜单按钮。布局依据见[标题 UI](#title-ui)。
 - **相机数据**：`Script/Pal5.Frontend/Data/Pal5TitleCamera.json`（EmbeddedResource）由 trace 末帧 view-projection 分解生成，eye (1202.632,1535.218,985.831)、forward (-0.7817109,0.1728983,-0.5991946)、fovX 67.38；运行时读取，`PAL5_TITLE_CAMERA`/`PAL5_TITLE_FOV` 可覆盖。不要再把机位写回代码常量。
 - **颜色**：标题默认 exposure 0.0、saturation 1.35、contrast 1.05、BlueCorrection 0.05、Bloom 0.10（对比 retail 帧均值 130/170/210，当前约 134/177/196；`PAL5_TITLE_*` 可覆盖）。
-- 标题加载沿用 `Pal5LoadingScreen`，构建完成后显示菜单。当前 BGM 取 Map 29 的 MusicId 15（`map/015.mp3`，音量 90）。
+- 标题加载沿用 `Pal5LoadingScreen`，构建完成后显示菜单。两作都从 `MapInfo.ini` 的 `9999 / jiemian` 读取 `MusicId`，再按 `music.lst` 解析。本传为 100（`map/100.mp3`），前传为 299（`map/101.mp3`，与 `cg/gequ01.mp3` 内容相同）。本传仍用地图 29 提供环境光。缺失标题曲时本传回退到 46（`map/046.mp3`），前传回退到 151（`event/gs01.mp3`）。
 
 <a id="title-matrices"></a>
 ### 标题静态摆位 · 2026-12-13

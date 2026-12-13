@@ -197,24 +197,24 @@ namespace Pal5.Core.Game
         /// <c>Texture/</c>; path-qualified names (foliage atlases) resolve
         /// straight under <c>Texture/</c>.
         /// </summary>
-        public byte[]? LoadTexture(string modelPath, string textureName)
+        public string? ResolveTexturePath(string modelPath, string textureName)
         {
             if (textureName.Length == 0) return null;
             foreach (string candidate in TextureCandidates(modelPath, textureName))
             {
                 string path = "/Texture/" + candidate;
-                if (Vfs.Exists(path)) return Vfs.ReadAllBytes(path);
+                if (Vfs.Exists(path)) return path;
             }
 
             // Some retail models reference textures from a sibling folder with
             // a different spelling (e.g. Model/MonsterP5/.../morongfuren.dff ->
             // Texture/MonsterP5/.../murongfuren/*.dds). Fall back to a
             // case-insensitive basename index under Texture/.
-            if (FindTextureByName(textureName) is string fallback)
-                return Vfs.ReadAllBytes(fallback);
-
-            return null;
+            return FindTextureByName(textureName);
         }
+
+        public byte[]? LoadTexture(string modelPath, string textureName) =>
+            ResolveTexturePath(modelPath, textureName) is string path ? Vfs.ReadAllBytes(path) : null;
 
         private Dictionary<string, string>? _textureByName;
 
@@ -291,11 +291,28 @@ namespace Pal5.Core.Game
             return candidates;
         }
 
+        // Both games author their title track on the UI map. PAL5 borrows
+        // map 29 for lighting only, so its map theme must not drive the menu.
+        public int? TitleMusicId
+        {
+            get
+            {
+                if ((Maps.Find("jiemian") ?? Maps.Find(9999))?.MusicId is int id &&
+                    Config.MusicPaths.TryGetValue(id, out string? path) && Vfs.Exists("/Music/" + path))
+                    return id;
+
+                var fallback = Profile.FallbackTitleMusic;
+                return Vfs.Exists("/Music/" + fallback.Path) ? fallback.Id : null;
+            }
+        }
+
         public byte[]? LoadMusic(int musicId)
         {
-            if (!Config.MusicPaths.TryGetValue(musicId, out string? relative)) return null;
-            string path = "/Music/" + relative;
-            return Vfs.Exists(path) ? Vfs.ReadAllBytes(path) : null;
+            if (Config.MusicPaths.TryGetValue(musicId, out string? relative) && Vfs.Exists("/Music/" + relative))
+                return Vfs.ReadAllBytes("/Music/" + relative);
+            var fallback = Profile.FallbackTitleMusic;
+            return musicId == fallback.Id && Vfs.Exists("/Music/" + fallback.Path)
+                ? Vfs.ReadAllBytes("/Music/" + fallback.Path) : null;
         }
 
         public byte[]? LoadSound(int soundId)

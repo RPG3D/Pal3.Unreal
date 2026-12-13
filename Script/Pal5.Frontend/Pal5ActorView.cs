@@ -17,7 +17,7 @@ internal sealed class Pal5ActorView : IDisposable
     private readonly Pal5TextureCache _textures;
     private readonly UProceduralMeshComponent _mesh;
     private readonly List<FVector[]> _positions = new();
-    private readonly List<FVector[]> _normals = new();
+    private readonly string _modelPath;
     private bool _disposed;
     private bool _visible = true;
     private Vector3 _scale = Vector3.One;
@@ -30,12 +30,20 @@ internal sealed class Pal5ActorView : IDisposable
         _textures = textures;
         byte[]? bytes = data.LoadModel(modelId, out string modelPath);
         if (bytes == null) throw new FileNotFoundException($"PAL5 model {modelId} is missing");
+        _modelPath = modelPath;
         _model = Pal5ActorModel.Read(bytes);
         _mesh = owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
         _mesh.CastShadow = true;
         _model.Sample(null, 0f);
-        for (int index = 0; index < _model.Sections.Count; index++)
+    }
+
+    public bool Ready => _positions.Count == _model.Sections.Count;
+
+    public bool BuildSections(Pal5GameData data, int textureLimit)
+    {
+        for (int index = _positions.Count; index < _model.Sections.Count; index++)
         {
+            if (_textures.Count >= textureLimit) return false;
             Pal5ActorSection section = _model.Sections[index];
             var positions = new FVector[section.Positions.Length];
             var normals = new FVector[section.Positions.Length];
@@ -49,12 +57,12 @@ internal sealed class Pal5ActorView : IDisposable
                 normals[i] = Pal5SceneView.Pal5ToUnreal(n.X, n.Y, n.Z);
             }
 
-            _positions.Add(positions);
-            _normals.Add(normals);
             UPal3DebugOverlay.CreateProceduralSection(_mesh, index, positions, section.Triangles, normals,
                 uv, Array.Empty<FVector2D>(), false);
-            _mesh.SetMaterial(index, textures.Material(data, modelPath, section.Material));
+            _mesh.SetMaterial(index, _textures.Material(data, _modelPath, section.Material));
+            _positions.Add(positions);
         }
+        return true;
     }
 
     public int BoneCount => _model.BoneCount;

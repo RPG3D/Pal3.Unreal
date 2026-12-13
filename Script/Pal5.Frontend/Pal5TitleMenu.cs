@@ -23,6 +23,7 @@ internal sealed class Pal5TitleMenu : IDisposable
     public const string Gallery = "title_gallery";
     public const string History = "title_history";
     public const string Dlc = "title_dlc";
+    public const string Music = "title_music";
     public const string About = "title_about";
     public const string Quit = "title_quit";
 
@@ -65,7 +66,7 @@ internal sealed class Pal5TitleMenu : IDisposable
 
     private static (float X, float Y, float W, float H) LogoBounds(Pal5GameData data)
     {
-        const string path = "/flash/EXJ_BTJM_nvwoLOGO_2_logo.log";
+        string path = data.Profile.ScriptedTitle ? "/flash/EXW_BTJM_LOGO3.log" : "/flash/EXJ_BTJM_nvwoLOGO_2_logo.log";
         try
         {
             using var reader = new StreamReader(data.Vfs.OpenRead(path));
@@ -84,7 +85,7 @@ internal sealed class Pal5TitleMenu : IDisposable
             UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] {path}: {e.Message}");
         }
         // Same final key as the Steam edition, for installs missing the Flash logs.
-        return (-520.05f, -382f, 1024f, 512f);
+        return data.Profile.ScriptedTitle ? (-480.15f, -362.05f, 1024f, 512f) : (-520.05f, -382f, 1024f, 512f);
     }
 
     public static Pal5TitleMenu? Create(Pal5GameData data)
@@ -104,9 +105,9 @@ internal sealed class Pal5TitleMenu : IDisposable
         var root = new JsonArray();
         var hits = new List<JsonObject>();
         var owned = new List<UTexture2D>();
-        var placed = new List<(string Id, UTexture2D Texture)>();
+        var placed = new List<(string Id, UTexture2D Texture, float Alpha)>();
 
-        void AddImage(string id, UTexture2D texture, float x, float y, float width, float height)
+        void AddImage(string id, UTexture2D texture, float x, float y, float width, float height, float alpha = 1)
         {
             root.Add(new JsonObject
             {
@@ -117,11 +118,41 @@ internal sealed class Pal5TitleMenu : IDisposable
                 ["size"] = new JsonArray(width, height),
                 ["color"] = new JsonArray(1, 1, 1, 1),
             });
-            placed.Add((id, texture));
+            placed.Add((id, texture, alpha));
         }
 
         var bounds = LogoBounds(data);
-        var logo = LoadAtlasRegion(data, "EXJ_BTJM_nvwoLOGO3@", 0, 0, 1024, 512, owned);
+        bool prequel = data.Profile.ScriptedTitle;
+        if (prequel)
+        {
+            // The permanent edge lights sit behind the logo in group 944.
+            try
+            {
+                var bytes = data.LoadUiImage("EXW_BTJM_lvguang@");
+                if (bytes != null)
+                {
+                    var atlas = DdsReader.Read(bytes);
+                    foreach (var cue in data.Flash.Group(944).Cues.Where(c => c.Id is >= 286 and <= 288))
+                    foreach (var layer in data.Flash.Read(cue))
+                    {
+                        if (layer.Keys.Count == 0 || data.UvList.ResolveCard(layer.Sprite) is not { } uv) continue;
+                        var k = layer.Keys[0];
+                        var image = CreateRegion(atlas, (int)(uv.U0 * atlas.Width), (int)(uv.V0 * atlas.Height),
+                            (int)((uv.U1 - uv.U0) * atlas.Width), (int)((uv.V1 - uv.V0) * atlas.Height), owned);
+                        // UMG uses source-over for these images. Attenuate the
+                        // additive light artwork to avoid obscuring the pier.
+                        if (image != null) AddImage("title_light_" + layer.Sprite, image,
+                            w / 2 + (k.X - k.Width / 2) * scale, h / 2 + (k.Y - k.Height / 2) * scale,
+                            k.Width * scale, k.Height * scale, k.Alpha * 0.52f);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or FormatException)
+            {
+                UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] title lights unavailable: {ex.Message}");
+            }
+        }
+        var logo = LoadAtlasRegion(data, prequel ? "EXW_BTJM_nvwoLOGO3@" : "EXJ_BTJM_nvwoLOGO3@", 0, 0, 1024, 512, owned);
         if (logo != null)
             AddImage("title_logo", logo, w / 2 + bounds.X * scale, h / 2 + bounds.Y * scale,
                 bounds.W * scale, bounds.H * scale);
@@ -129,6 +160,9 @@ internal sealed class Pal5TitleMenu : IDisposable
         for (int i = 0; i < Buttons.Length; i++)
         {
             var (pic, id, label, sheet, col, row) = Buttons[i];
+            // The prequel XML still contains a stale DLC button overlapping
+            // New Game. The retail menu displays Music in its place.
+            if (prequel && id == Dlc) (pic, id, label, sheet, col, row) = (13299, Music, "曲", "10", 12, 2);
             XElement? button = plane?.Elements().FirstOrDefault(e => Number(e, "NormalPic", 0) == pic);
             float width = Number(button, "Width", 128) * scale;
             float height = Number(button, "Height", 512) * scale;
@@ -166,8 +200,11 @@ internal sealed class Pal5TitleMenu : IDisposable
             return null;
         }
 
-        foreach ((string id, UTexture2D texture) in placed)
+        foreach (var (id, texture, alpha) in placed)
+        {
             widget.SetElementImage(id, texture, 0f, 0f, 1f, 1f);
+            if (alpha < 1) widget.SetElementRenderOpacity(id, alpha);
+        }
         var menu = new Pal5TitleMenu(widget, owned);
         if (logo != null && Environment.GetEnvironmentVariable("PAL5_TITLE_INTRO") != "0")
             menu._intro = Pal5ScreenEffect.CreateTitle(data, scale);

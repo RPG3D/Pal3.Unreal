@@ -17,7 +17,6 @@ namespace Pal5.Core.Formats
         public float[]? VolumeFog { get; init; }
         public int? SkyRot { get; init; }
         public float? VisLenScale { get; init; }
-        // Retail map theme; the title screen also plays the shushan entry (15).
         public string? DisplayName { get; init; }
         public int? MusicId { get; init; }
         public uint ScriptId { get; init; }

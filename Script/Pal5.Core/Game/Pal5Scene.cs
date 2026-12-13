@@ -35,7 +35,8 @@ namespace Pal5.Core.Game
                 Name = name,
                 Blocks = data.LoadMapBlocks(name),
                 Nod = nod,
-                IndoorFloor = name.StartsWith("sn_", StringComparison.OrdinalIgnoreCase)
+                IndoorFloor = name.StartsWith("sn_", StringComparison.OrdinalIgnoreCase) ||
+                    (data.Profile.ScriptedTitle && mapId == data.Profile.TitleMap)
                     ? Pal5IndoorFloor.Load(data, nod) : null,
                 Env = data.LoadEnv(name),
                 Paths = paths,

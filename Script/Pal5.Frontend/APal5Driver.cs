@@ -40,6 +40,7 @@ public partial class APal5Driver : AActor
     private URuntimeJsonWidget? _filterWidget;
     private URuntimeJsonWidget? _advanceWidget;
     private Pal5TitleMenu? _titleMenu;
+    private Pal5LuaDirector? _titleDirector;
     private Pal5ScreenEffect? _mapNameEffect;
     private int _shownNameRevision;
     private Vector3 _titleCenter;
@@ -64,6 +65,7 @@ public partial class APal5Driver : AActor
     private Pal5LoadingScreen? _loading;
     private Pal5WeatherView? _weather;
     private bool _sceneLoading;
+    private bool _actorLoading;
     private bool _dismissSceneCover;
     private int _loadingSceneVersion;
     private UTexture2D? _filterTexture;
@@ -137,6 +139,8 @@ public partial class APal5Driver : AActor
 
             if (_titleMenu != null)
             {
+                TickTitleActors(dt);
+                _audio?.Tick(dt);
                 UpdateTitleCamera(dt);
                 UpdateCamera(dt);
                 // Keep the fade/letterbox layers in sync on the title path;
@@ -168,11 +172,13 @@ public partial class APal5Driver : AActor
                 return;
             }
 
-            _director.Update(dt);
+            // Resume map setup once. The resulting NPC list must stay
+            // stable while meshes are built behind the loading screen.
+            if (!_actorLoading) _director.Update(dt);
             SyncChoiceMenu();
             // RC fast-forward can finish a script before its new scene is
             // built. Never enqueue a follow-up during that handoff.
-            if (_context.SceneVersion == _shownSceneVersion && !TickPlayerControl(dt)) AdvanceStory(dt);
+            if (!_dismissSceneCover && _context.SceneVersion == _shownSceneVersion && !TickPlayerControl(dt)) AdvanceStory(dt);
             _audio?.Tick(dt);
             if (_context.MoviePlaying && _movies != null && !_movies.Tick()) _context.EndMovie();
             if (_context.SceneVersion != _shownSceneVersion)
@@ -182,7 +188,15 @@ public partial class APal5Driver : AActor
                 return;
             }
 
-            SyncActors();
+            if (!SyncActors())
+            {
+                _actorLoading = true;
+                int total = _context.Npcs.Count + _context.Players.Count;
+                int built = _npcViews.Count + _playerViews.Count;
+                _loading?.SetProgress(0.9f + 0.09f * built / Math.Max(1, total), $"场景角色 {built}/{total}");
+                return;
+            }
+            _actorLoading = false;
             UpdateCamera(dt);
             SyncOverlays(dt);
             if (_dismissSceneCover)
@@ -245,10 +259,8 @@ public partial class APal5Driver : AActor
         _started = true;
         // Automation (PAL5_AUTO_STORY=0) drives scripts directly and must not
         // block on the interactive title menu.
-        if (_autoStory && data.Profile.HasTitleScene)
+        if (_autoStory)
         {
-            // Retail title is the dedicated Model/load scene. The menu is created when the
-            // staged scene build finishes (StepTitleLoading).
             StartTitleScene();
         }
         UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] story started from {_data.Vfs.Root}");
@@ -397,6 +409,7 @@ public partial class APal5Driver : AActor
         _mapNameEffect?.Dispose();
         _mapNameEffect = null;
         _loadingSceneVersion = _context.SceneVersion;
+        _actorLoading = false;
         foreach (ActorEntry entry in _npcViews.Values) entry.Dispose();
         foreach (ActorEntry entry in _playerViews.Values) entry.Dispose();
         _npcViews.Clear();
@@ -523,7 +536,7 @@ public partial class APal5Driver : AActor
         }
 
         bool done = _sceneView.StepBuild(3, 6);
-        _loading?.SetProgress(_sceneView.BuildProgress, _sceneView.BuildDetail);
+        _loading?.SetProgress(_sceneView.BuildProgress * 0.9f, done ? "正在准备角色" : _sceneView.BuildDetail);
         if (!done) return;
 
         Pal5Scene? scene = _context?.Scene;
@@ -538,16 +551,20 @@ public partial class APal5Driver : AActor
         }
     }
 
-    private void SyncActors()
+    private bool SyncActors()
     {
-        if (_data == null || _context == null) return;
-        SyncViews(_context.Npcs, _npcViews);
-        SyncViews(_context.Players, _playerViews);
+        if (_data == null || _context == null) return true;
+        return SyncViews(_context.Npcs, _npcViews, _dismissSceneCover) &&
+               SyncViews(_context.Players, _playerViews, _dismissSceneCover);
     }
 
-    private void SyncViews<T>(IReadOnlyDictionary<int, T> actors, Dictionary<int, ActorEntry> views)
+    private bool SyncViews<T>(IReadOnlyDictionary<int, T> actors, Dictionary<int, ActorEntry> views, bool staged = false)
         where T : Pal5ActorState
     {
+        // Limit both new textures and mesh creation. Many NPCs share a
+        // model; a texture budget alone would still spawn a crowd in one tick.
+        int textureLimit = staged ? _textures!.Count + 2 : int.MaxValue;
+        int remaining = staged ? 4 : int.MaxValue;
         foreach (var (key, entry) in views)
         {
             // Scripts can destroy and recreate one handle between render ticks.
@@ -564,23 +581,43 @@ public partial class APal5Driver : AActor
                 continue;
             }
 
+            if (staged && entry?.View.Ready == true) continue;
             if (entry == null)
             {
+                if (_failedModels.Contains((uint)actor.ModelId)) continue;
+                if (remaining-- <= 0 || _textures!.Count >= textureLimit) return false;
                 entry = CreateActorEntry((uint)actor.ModelId);
                 if (entry == null) continue;
                 views.Add(key, entry);
             }
+            if (!entry.View.Ready)
+            {
+                try
+                {
+                    if (!entry.View.BuildSections(_data!, textureLimit)) return false;
+                }
+                catch (Exception error)
+                {
+                    views.Remove(key);
+                    entry.Dispose();
+                    _failedModels.Add((uint)actor.ModelId);
+                    UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] model {actor.ModelId} upload failed: {error.Message}");
+                    continue;
+                }
+            }
             var clip = actor.Animation >= 0 ? LoadClip(entry.View.ModelId, actor.Animation, entry.View.BoneCount) : null;
             entry.View.Update(actor, clip);
         }
+        return true;
     }
 
     private ActorEntry? CreateActorEntry(uint modelId)
     {
         if (_failedModels.Contains(modelId)) return null;
+        AActor? actor = null;
         try
         {
-            AActor actor = UObject.SpawnActor(
+            actor = UObject.SpawnActor(
                 actorType: new TSubclassOf<AActor>(typeof(AActor)),
                 spawnTransform: default,
                 spawnMethod: ESpawnActorCollisionHandlingMethod.AlwaysSpawn)
@@ -590,6 +627,7 @@ public partial class APal5Driver : AActor
         }
         catch (Exception error)
         {
+            if (actor != null && actor.IsValid()) actor.DestroyActor();
             _failedModels.Add(modelId);
             UnrealSharp.Log.UnrealLogger.LogWarning("Pal5",
                 $"[pal5] cannot create model {modelId}: {error.Message}");
@@ -653,7 +691,8 @@ public partial class APal5Driver : AActor
     }
 
     /// <summary>
-    /// Map 29 provides environment and music. Geometry comes from Model/load.
+    /// PAL5 uses Model/load with map 29 lighting. The prequel runs its own
+    /// ordinary map and script, while the story director remains suspended.
     /// </summary>
     private void StartTitleScene()
     {
@@ -661,39 +700,56 @@ public partial class APal5Driver : AActor
         try
         {
             _beforeTitle = _cameraLens?.PostProcessSettings;
-            Pal5Scene scene = Pal5Scene.Load(_data, 29);
+            if (_data.Profile.ScriptedTitle)
+            {
+                _titleDirector = Pal5LuaDirector.CreateTitle(_data);
+                _titleDirector.Context.SoundRequested += _audio!.PlayTitleSound;
+                _textures = new Pal5TextureCache();
+            }
+            Pal5Scene scene = _titleDirector?.Context.Scene ?? Pal5Scene.Load(_data, _data.Profile.TitleMap);
             SuppressLevelLighting();
             // The host PAL3 level's floor/sky planes show through the lighter
             // title composition (story maps cover them). Park them until the
             // player actually enters the story. The HUD belongs to gameplay.
             SetHostMeshVisibility(false);
             _hud?.SetVisible(false);
-            // MapInfo 29 has UseFog=0; the title scene is not _context.Scene,
-            // so pass its MapInfo and honour the shared fog kill switch.
             if (Environment.GetEnvironmentVariable("PAL5_DISABLE_FOG") != "1") ApplyFog(scene.Env, scene.Info);
             ApplyLighting(scene);
             LoadTitleCameraData();
             // The retail title is brighter and hazier than the story maps;
             // PAL5_TITLE_EXPOSURE tunes it without touching gameplay.
-            float titleExposure = 0.0f;
-            if (float.TryParse(Environment.GetEnvironmentVariable("PAL5_TITLE_EXPOSURE"),
+            bool overrideExposure = float.TryParse(Environment.GetEnvironmentVariable("PAL5_TITLE_EXPOSURE"),
                 System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out float titleEv))
-                titleExposure = titleEv;
-            SetExposureCompensation(titleExposure);
-            ApplyTitlePostProcess();
+                System.Globalization.CultureInfo.InvariantCulture, out float titleExposure);
+            if (_titleDirector == null)
+            {
+                SetExposureCompensation(titleExposure);
+                ApplyTitlePostProcess();
+            }
+            else
+            {
+                ConfigureExposure(scene.Info);
+                if (_cameraLens != null)
+                {
+                    // Keep the dusk sky and pier readable under the title lights.
+                    // StartFromTitle restores the gameplay settings.
+                    var display = _cameraLens.PostProcessSettings;
+                    display.Override_ColorSaturation = true;
+                    display.ColorSaturation = new FVector4(1, 1, 1, 0.82);
+                    _cameraLens.PostProcessSettings = display;
+                }
+                if (overrideExposure) SetExposureCompensation(titleExposure);
+            }
 
-            // Retail title music is the map theme (shushan MusicId=15). Scripts
-            // use 90 as the default map volume, so mirror that here.
-            if (scene.Info?.MusicId is int musicId) _context?.PlayMusic(musicId, 90);
+            int? titleMusic = _data.TitleMusicId;
+            if (titleMusic is int musicId) _context?.PlayMusic(musicId, 90);
 
-            // The retail title is a dedicated Model/load scene, not map 29;
-            // keep shushan's env/music for lighting and ambience.
-            ConfigureSurfaceAmbient(scene);
             _loading?.Dispose();
             _loading = Pal5LoadingScreen.Create(_data, scene);
             _sceneView ??= new Pal5SceneView(this);
-            _titleBuild = _sceneView.BuildTitle(_data, scene);
+            _titleBuild = _titleDirector == null
+                ? _sceneView.BuildTitle(_data, scene)
+                : BuildTitleMap(_data, scene, _sceneView);
             ConfigureScatter(scene);
 
             Vector3 sum = Vector3.Zero;
@@ -708,19 +764,57 @@ public partial class APal5Driver : AActor
             _titleOrbit = true;
             _titleCameraFixed = Environment.GetEnvironmentVariable("PAL5_TITLE_CAMERA");
             UnrealSharp.Log.UnrealLogger.Log("Pal5",
-                $"[pal5] title scene shushan: {scene.Nod.Nodes.Count} nodes " +
+                $"[pal5] title scene {scene.Name}: {scene.Nod.Nodes.Count} nodes " +
                 $"skybox={scene.Env?.SkyboxAssetId} center={_titleCenter.X:0},{_titleCenter.Y:0},{_titleCenter.Z:0} " +
-                $"music={scene.Info?.MusicId}");
+                $"music={titleMusic}");
         }
         catch (Exception error)
         {
             UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] title scene failed: {error.Message}");
+            ReleaseTitleActors();
             _titleBuild?.Dispose();
             _titleBuild = null;
             _loading?.Dispose();
             _loading = null;
             _titleMenu = Pal5TitleMenu.Create(_data);
         }
+    }
+
+    private IEnumerator<(float, string)> BuildTitleMap(Pal5GameData data, Pal5Scene scene, Pal5SceneView view)
+    {
+        view.BeginBuild(data, scene, ConfigureSurfaceAmbient(scene));
+        while (!view.StepBuild(3, 6)) yield return (view.BuildProgress * 0.9f, view.BuildDetail);
+        if (_titleDirector == null) yield break;
+        _titleDirector.Update(0);
+        while (!SyncViews(_titleDirector.Context.Npcs, _npcViews, staged: true))
+            yield return (0.95f, "正在准备标题角色");
+    }
+
+    private void TickTitleActors(float dt)
+    {
+        if (_titleDirector == null) return;
+        _titleDirector.Update(dt);
+        if (_titleDirector.Error != null)
+        {
+            UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] title script failed: {_titleDirector.Error}");
+            ReleaseTitleActors();
+            return;
+        }
+        SyncViews(_titleDirector.Context.Npcs, _npcViews);
+    }
+
+    private void ReleaseTitleActors()
+    {
+        if (_titleDirector == null) return;
+        _titleDirector.Context.StopLastSound();
+        _titleDirector.Dispose();
+        _titleDirector = null;
+        foreach (var entry in _npcViews.Values) entry.Dispose();
+        _npcViews.Clear();
+        _textures?.Dispose();
+        _textures = null;
+        _clips.Clear();
+        _failedModels.Clear();
     }
 
     private void SetExposureCompensation(float compensation)
@@ -818,8 +912,9 @@ public partial class APal5Driver : AActor
         try
         {
             var assembly = typeof(APal5Driver).Assembly;
+            string file = _data!.Profile.GameId + "TitleCamera.json";
             string? resource = assembly.GetManifestResourceNames().FirstOrDefault(
-                name => name.EndsWith("Pal5TitleCamera.json", StringComparison.OrdinalIgnoreCase));
+                name => name.EndsWith(file, StringComparison.OrdinalIgnoreCase));
             if (resource == null)
             {
                 UnrealSharp.Log.UnrealLogger.LogWarning("Pal5",
@@ -888,8 +983,7 @@ public partial class APal5Driver : AActor
             }
         }
 
-        // Eye/forward/FOV come from the embedded Pal5TitleCamera.json, which is
-        // generated from the retail D3D9 trace (see its _source field).
+        // Each title has its own embedded camera calibration.
         // PAL5_TITLE_CAMERA overrides the pose in PAL5 map coordinates.
         Vector3 eye = _titleEye;
         Vector3 look = _titleEye + _titleForward * 1000f;
@@ -1409,6 +1503,7 @@ public partial class APal5Driver : AActor
 
     private void StartFromTitle()
     {
+        ReleaseTitleActors();
         _titleOrbit = false;
         if (_cameraLens != null && _beforeTitle is { } previous) _cameraLens.PostProcessSettings = previous;
         _beforeTitle = null;
@@ -1418,7 +1513,7 @@ public partial class APal5Driver : AActor
         _titleMenu = null;
     }
 
-    private void TickTitleMenu()
+    private void TickTitleMenu(string? requested = null)
     {
         Pal5TitleMenu? menu = _titleMenu;
         if (menu == null) return;
@@ -1427,8 +1522,9 @@ public partial class APal5Driver : AActor
                      (controller.WasInputKeyJustPressed(Keys.Enter) ||
                       controller.WasInputKeyJustPressed(Keys.SpaceBar));
         bool escape = controller != null && controller.WasInputKeyJustPressed(Keys.Escape);
-        if (menu.TickIntro(enter || escape)) return;
-        if (menu.ConsumeClicked(out string action))
+        if (menu.TickIntro(enter || escape || requested != null)) return;
+        string action = requested ?? "";
+        if (requested != null || menu.ConsumeClicked(out action))
         {
             switch (action)
             {
@@ -1437,6 +1533,16 @@ public partial class APal5Driver : AActor
                     return;
                 case Pal5TitleMenu.Dlc:
                     menu.SetStatus("扩展内容尚未开放。");
+                    return;
+                case Pal5TitleMenu.Music:
+                    if (_titleDirector?.Context is { } title && title.Data.TitleMusicId is int theme)
+                    {
+                        int id = title.MusicId == theme ? -1 : theme;
+                        title.PlayMusic(id, 90);
+                        if (id < 0) title.StopLastSound();
+                        _context?.PlayMusic(id, 90);
+                        menu.SetStatus(id < 0 ? "标题音乐已关闭" : "");
+                    }
                     return;
                 case Pal5TitleMenu.History:
                     menu.SetStatus("仙剑起源尚未开放。");
@@ -1448,7 +1554,7 @@ public partial class APal5Driver : AActor
                     menu.SetStatus("前尘忆梦回廊尚未实现。");
                     return;
                 case Pal5TitleMenu.About:
-                    menu.SetStatus("仙剑奇侠传五 · SharpDemo story port · UnrealSharp");
+                    menu.SetStatus((_data!.Profile.ScriptedTitle ? "仙剑奇侠传五前传" : "仙剑奇侠传五") + " · UnrealSharp");
                     return;
                 case Pal5TitleMenu.Quit:
                     _returnToLauncher = true;
@@ -1625,6 +1731,12 @@ public partial class APal5Driver : AActor
                         "" or "status" => CaptureStatus(),
                         _ => "usage: freeze [1|0|status]",
                     };
+                case "memory":
+                    return $"map={(_titleDirector?.Context ?? _context)?.Scene?.MapId} " +
+                           $"phase={_sceneView?.BuildDetail} surface={_sceneView?.SurfaceTextureCount} " +
+                           $"normal={_sceneView?.NormalTextureCount} managedMiB={GC.GetTotalMemory(false) / 1048576} " +
+                           $"actors={_npcViews.Count + _playerViews.Count} actorTextures={_textures?.Count} " +
+                           UPal3AssetHelper.AssetStats;
                 case "status":
                     return Status();
                 case "advance":
@@ -1693,6 +1805,11 @@ public partial class APal5Driver : AActor
                     if (_titleMenu == null) return "no title menu";
                     StartFromTitle();
                     return "ok";
+                case "title-click":
+                    if (_titleMenu == null) return "no title menu";
+                    if (!_titleMenu.Widget.TryGetElementViewportRect(argument, out _, out _)) return "unknown title button";
+                    TickTitleMenu(argument);
+                    return Status();
                 case "story":
                     if (_director != null && _context != null && uint.TryParse(argument, out uint storyId))
                     {
@@ -1802,8 +1919,10 @@ public partial class APal5Driver : AActor
         string dialog = _context.Dialog?.VisibleText.Replace('\n', ' ') ?? "-";
         string player = _context.Players.TryGetValue(1, out var hero)
             ? $"player={hero.Position.X:0},{hero.Position.Y:0},{hero.Position.Z:0} anim={hero.Animation}" : "";
-        return $"scene={_context.Scene?.Name ?? "-"} map={_context.Scene?.MapId ?? 0} " +
-               $"npcs={_context.Npcs.Count} dialog='{dialog}' fad={_context.FadeAlpha:0.00} " +
+        var active = _titleDirector?.Context ?? _context;
+        return $"scene={active.Scene?.Name ?? "-"} map={active.Scene?.MapId ?? 0} " +
+               $"npcs={active.Npcs.Count} dialog='{dialog}' fad={_context.FadeAlpha:0.00} " +
+               $"title={(_titleMenu != null ? 1 : 0)} music={active.MusicId} " +
                $"eye={_context.CameraEye.X:0},{_context.CameraEye.Y:0},{_context.CameraEye.Z:0} " +
                $"look={_context.CameraLook.X:0},{_context.CameraLook.Y:0},{_context.CameraLook.Z:0} " +
                $"flag{_context.Data.Profile.StoryFlag}={_context.StoryProgress} finished={_context.Finished} " +
@@ -1850,8 +1969,25 @@ public partial class APal5Driver : AActor
                     System.Globalization.CultureInfo.InvariantCulture, out values[i])) return "bad number";
         }
 
-        _context.SetCameraPose(new Vector3(values[0], values[1], values[2]),
-            new Vector3(values[3], values[4], values[5]));
+        var eye = new Vector3(values[0], values[1], values[2]);
+        var look = new Vector3(values[3], values[4], values[5]);
+        if (!float.IsFinite((look - eye).LengthSquared()) || (look - eye).LengthSquared() < 0.001f)
+            return "invalid camera pose";
+        if (_titleOrbit)
+        {
+            if (parts.Length > 6)
+            {
+                if (!float.TryParse(parts[6], System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out float fov) || !(fov > 10 && fov < 170))
+                    return "bad title fov";
+                _titleFov = fov;
+            }
+            _titleCameraFixed = null;
+            _titleEye = eye;
+            _titleForward = Vector3.Normalize(look - eye);
+            _titleCameraData = true;
+        }
+        _context.SetCameraPose(eye, look);
         return Status();
     }
 
@@ -1893,11 +2029,13 @@ public partial class APal5Driver : AActor
 
         _weather?.Dispose();
         _weather = null;
+        ReleaseTitleActors();
         _titleBuild?.Dispose();
         _titleBuild = null;
         _loading?.Dispose();
         _loading = null;
         _sceneLoading = false;
+        _actorLoading = false;
         _dismissSceneCover = false;
         _shownSceneVersion = -1;
         _titleMenu?.Dispose();

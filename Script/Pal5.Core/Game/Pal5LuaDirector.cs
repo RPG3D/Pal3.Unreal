@@ -118,11 +118,30 @@ namespace Pal5.Core.Game
         private readonly LuaStack _results = new();
         private LuaState? _coroutine;
         private bool _disposed;
+        private readonly PriorityQueue<uint, double>? _titleTimers;
+        private readonly Dictionary<uint, LuaFunction> _timerCallbacks = new();
+        private double _titleTime;
+
+        // Title NPCs, timers and flags must not leak into NewGame.
+        public static Pal5LuaDirector CreateTitle(Pal5GameData data)
+        {
+            var context = new Pal5ScriptContext(data);
+            context.MapChangeNoScript(1, data.Profile.TitleMap);
+            var info = context.Scene?.Info;
+            if (!data.Profile.ScriptedTitle || info == null || info.ScriptId == 0)
+                throw new InvalidDataException("No title map script");
+            if (data.TitleMusicId is int music) context.PlayMusic(music, 90);
+            return new Pal5LuaDirector(context, false, info.ScriptId);
+        }
 
         public Pal5LuaDirector(Pal5ScriptContext context, bool fastForward = false)
+            : this(context, fastForward, null) { }
+
+        private Pal5LuaDirector(Pal5ScriptContext context, bool fastForward, uint? titleScript)
         {
             Context = context;
             FastForward = fastForward;
+            if (titleScript.HasValue) _titleTimers = new();
             try
             {
                 // Retail scripts come from user-selected data. All file access
@@ -136,8 +155,13 @@ namespace Pal5.Core.Game
                 _script.OpenCoroutineLibrary();
                 RegisterApi();
                 Complete(_script.DoStringAsync(Harness, "pal5_harness"));
-                LoadEntry(NewGameScriptId);
-                _coroutine = _script.CreateCoroutine(_script.Environment["__pal5_main"].Read<LuaFunction>());
+                if (titleScript is uint id)
+                    _coroutine = _script.CreateCoroutine(LoadEntry(id).Read<LuaFunction>());
+                else
+                {
+                    LoadEntry(NewGameScriptId);
+                    _coroutine = _script.CreateCoroutine(_script.Environment["__pal5_main"].Read<LuaFunction>());
+                }
                 Context.MovieRequested += OnMovieRequested;
             }
             catch
@@ -191,6 +215,16 @@ namespace Pal5.Core.Game
         public void Update(float deltaSeconds)
         {
             Context.Update(deltaSeconds);
+            if (_titleTimers != null && Error == null)
+            {
+                _titleTime += deltaSeconds;
+                if (Finished && _titleTimers.TryPeek(out _, out double due) && due <= _titleTime)
+                {
+                    // The ambient wave script schedules itself every second.
+                    // Reuse its function without reopening and compiling Lua.
+                    StartScript(_titleTimers.Dequeue());
+                }
+            }
             if (Context.Finished || _coroutine == null) return;
 
             if (FastForward)
@@ -312,7 +346,19 @@ namespace Pal5.Core.Game
 
             // Battle is skipped by story-only playback.
             Ns("battle");
-            Register("global", "Print", a => Context.Print(a.Get(0).ToString()));
+            if (_titleTimers != null)
+            {
+                // No completed save yet. Use the first of the authored dock
+                // arrangements so CLI and UE can check the same composition.
+                RegisterNumber("global", "GetGameCycle", _ => 1);
+                RegisterNumber("battle", "GetRndNumber", a => a.Number(0));
+                Register("global", "AddTimer", a =>
+                    _titleTimers.Enqueue((uint)a.Number(1), _titleTime + Math.Max(0, a.Number(0))));
+            }
+            Register("global", "Print", a =>
+            {
+                if (_titleTimers == null) Context.Print(a.Get(0).ToString());
+            });
             Register("global", "BeginScene", a => Context.BeginScene(a.Number(0)));
             Register("global", "EndScene", a => Context.EndScene(a.Number(0)));
             Register("global", "SetWideScreen", a => Context.SetWideScreen(a.Number(0)));
@@ -385,7 +431,16 @@ namespace Pal5.Core.Game
             Register("npc", "MoveBackTo", a => Context.NpcMoveTo(a.Number(0), a.Number(1), a.Number(2), false, backwards: true));
             Register("npc", "RunTo", a => Context.NpcMoveTo(a.Number(0), a.Number(1), a.Number(2), true));
             Register("npc", "FloatTo", a => Context.NpcFloatTo(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
-            Register("npc", "CreateFloat", a => Context.NpcCreateFloat(a.Number(0), a.Number(1), a.Number(2), a.Number(3), a.Number(4)));
+            Register("npc", "CreateFloat", a =>
+            {
+                double handle = a.Number(1);
+                Context.NpcCreateFloat(a.Number(0), handle, a.Number(2), a.Number(3), a.Number(4));
+                // Title effect models carry their entire route in the ANM.
+                // Leave that world-space track unrotated until Lua sets a facing.
+                if (_titleTimers != null && Context.Npcs.TryGetValue((int)handle, out var npc) &&
+                    Context.Data.FindAsset((uint)npc.ModelId)?.NormalizedPath.StartsWith("Effect/", StringComparison.OrdinalIgnoreCase) == true)
+                    Context.NpcSetRot(handle, 0);
+            });
             Register("npc", "DashTo", a => Context.NpcDashTo(a.Number(0), a.Number(1), a.Number(2)));
             Register("npc", "Stop", a => Context.NpcStop(a.Number(0)));
             Register("npc", "AddRefItem", a => Context.NpcAddRefItem(a.Number(0), a.Number(1), a.Number(2)));
@@ -533,7 +588,11 @@ namespace Pal5.Core.Game
         {
             try
             {
-                if (!LoadEntry(scriptId).TryRead<LuaFunction>(out var function)) return false;
+                if (!_timerCallbacks.TryGetValue(scriptId, out var function))
+                {
+                    if (!LoadEntry(scriptId).TryRead<LuaFunction>(out function)) return false;
+                    if (_titleTimers != null) _timerCallbacks[scriptId] = function;
+                }
                 var next = _script.CreateCoroutine(function);
                 ReleaseCoroutine();
                 _coroutine = next;
@@ -547,5 +606,6 @@ namespace Pal5.Core.Game
                 return false;
             }
         }
+
     }
 }

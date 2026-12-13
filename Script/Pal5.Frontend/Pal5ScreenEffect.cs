@@ -103,12 +103,15 @@ internal sealed class Pal5ScreenEffect : IDisposable
                 Track(id, "Visibility", visibility);
                 foreach (var k in layer.Keys)
                 {
+                    // PAL5Q keeps static poses until frame 900 even though
+                    // the entrance ends at 16s. UMG rejects out-of-clip keys.
+                    if (hideAtTransition && k.Time > duration) break;
                     opacity.Add(new JsonArray(k.Time, k.Alpha));
                     position.Add(new JsonArray(k.Time, new JsonArray((k.X - first.X) * scale, (k.Y - first.Y) * scale)));
                     size.Add(new JsonArray(k.Time, new JsonArray(k.Width / first.Width, k.Height / first.Height)));
                 }
                 Track(id, "RenderOpacity", opacity);
-                if (layer.Keys.Count > 1)
+                if (position.Count > 1)
                 {
                     Track(id, "RenderTransform.Translation", position);
                     Track(id, "RenderTransform.Scale", size);
@@ -116,27 +119,30 @@ internal sealed class Pal5ScreenEffect : IDisposable
                 if (layer.Mask != 0)
                 {
                     // The shader's reveal rate is estimated; the start times come from SED.
-                    float span = title ? 1.6f : 1f;
+                    float span = title ? (data.Profile.ScriptedTitle ? 3.2f : 1.6f) : 1f;
                     Track(id, "Material.Threshold", [new JsonArray(first.Time, 1), new JsonArray(first.Time + span, 0)]);
                 }
             }
 
             if (title)
             {
-                // Group 943: black, two phoenix layers, lettering and the red/white stamp.
+                // Both editions use 943 for the entrance and 944 for the
+                // completed logo. Keep authored order within each group.
                 Plate("black", 0);
                 Track("black", "Visibility", [new JsonArray(0,"HitTestInvisible"), new JsonArray(duration,"Collapsed")]);
-                foreach (int id in new[] { 21, 20, 22, 23 })
+                bool prequel = data.Profile.ScriptedTitle;
+                var entrance = prequel ? cues.Where(c => c.Id is >= 271 and <= 283)
+                    : new[] { 21, 20, 22, 23 }.Select(id => cues.First(c => c.Id == id));
+                foreach (var cue in entrance)
                 {
-                    var cue = cues.First(c => c.Id == id);
                     var layers = data.Flash.Read(cue).OrderBy(l => l.Depth).ToArray();
-                    if (layers.Length == 0) throw new InvalidDataException($"Missing title cue {id}");
+                    if (layers.Length == 0) throw new InvalidDataException($"Missing title cue {cue.Id}");
                     foreach (var layer in layers) Sprite(layer, true);
                 }
 
                 // Bridge both groups at full white. LOGO3 is already on the menu beneath us.
                 var next = data.Flash.Group(944).Cues;
-                var glow = next.First(c => c.Id == 28);
+                var glow = next.First(c => c.Id == (prequel ? 284 : 28));
                 var highlight = data.Flash.Read(glow with { Start = duration + glow.Start }).Single();
                 Sprite(highlight);
                 Plate("white", 1);

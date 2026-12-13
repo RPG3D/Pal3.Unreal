@@ -12,40 +12,36 @@ internal readonly record struct Pal5TextureInfo(UTexture2D? Texture, bool Cutout
 /// <summary>Shared DDS uploads and dynamic materials for PAL5 scene/actor views.</summary>
 internal sealed class Pal5TextureCache : IDisposable
 {
-    private readonly Dictionary<(string ModelPath, string Texture), Pal5TextureInfo> _textures = new();
+    private readonly Dictionary<string, Pal5TextureInfo> _textures = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(string ModelPath, string Texture, string Variant), UMaterialInterface> _materials = new();
     private readonly List<UTexture2D> _owned = new();
+    public int Count => _owned.Count;
 
     public Pal5TextureInfo Get(Pal5GameData data, string modelPath, string textureName)
     {
-        var key = (modelPath, textureName);
-        if (_textures.TryGetValue(key, out Pal5TextureInfo cached)) return cached;
-        Pal5TextureInfo info = default;
-        byte[]? bytes = data.LoadTexture(modelPath, textureName);
-        if (bytes == null && textureName.Length > 0)
+        var path = data.ResolveTexturePath(modelPath, textureName);
+        if (path == null)
         {
-            UnrealSharp.Log.UnrealLogger.LogWarning("Pal5",
-                $"[pal5] texture missing model='{modelPath}' texture='{textureName}'");
-        }
-
-        if (bytes != null)
-        {
-            try
-            {
-                DdsImage image = DdsReader.Read(bytes);
-                UTexture2D? texture = UPal3AssetHelper.CreateMippedTextureFromRgba(image.Width, image.Height, image.Pixels);
-                if (texture != null) _owned.Add(texture);
-                info = new Pal5TextureInfo(texture, image.UsesAlphaCutout, image.UsesAlphaBlend);
-            }
-            catch (InvalidDataException error)
-            {
+            if (textureName.Length > 0)
                 UnrealSharp.Log.UnrealLogger.LogWarning("Pal5",
-                    $"[pal5] texture unreadable model='{modelPath}' texture='{textureName}': {error.Message}");
-                info = default;
-            }
+                    $"[pal5] texture missing model='{modelPath}' texture='{textureName}'");
+            return default;
+        }
+        if (_textures.TryGetValue(path, out Pal5TextureInfo cached)) return cached;
+        Pal5TextureInfo info = default;
+        try
+        {
+            DdsImage image = DdsReader.Read(data.Vfs.ReadAllBytes(path));
+            UTexture2D? texture = UPal3AssetHelper.CreateMippedTextureFromRgba(image.Width, image.Height, image.Pixels);
+            if (texture != null) _owned.Add(texture);
+            info = new Pal5TextureInfo(texture, image.UsesAlphaCutout, image.UsesAlphaBlend);
+        }
+        catch (InvalidDataException error)
+        {
+            UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] texture unreadable '{path}': {error.Message}");
         }
 
-        _textures[key] = info;
+        _textures[path] = info;
         return info;
     }
 

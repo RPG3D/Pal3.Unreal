@@ -1,0 +1,6 @@
+{
+  "_source": "Estimated from the Steam title screenshot and the first-cycle dock NPCs in script/jiemian/jiemian.lua. Coordinates in PAL5 map units.",
+  "eye": [7750, 237, 2754],
+  "forward": [0.14, 0.22, 1],
+  "fovX": 102
+}

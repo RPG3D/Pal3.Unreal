@@ -8,7 +8,7 @@ using System.Numerics;
 using Pal4.Core.Formats;
 using Pal5.Core.Formats;
 
-/// <summary>Upward-facing support surfaces in indoor RenderWare collision hulls.</summary>
+/// <summary>Upward-facing support surfaces in RenderWare collision hulls.</summary>
 internal sealed class Pal5IndoorFloor
 {
     private readonly record struct Face(Vector3 Origin, Vector3 B, Vector3 C, float InverseArea);
@@ -19,8 +19,9 @@ internal sealed class Pal5IndoorFloor
         var floor = new Pal5IndoorFloor();
         foreach (var node in nodes.Nodes)
         {
-            if (data.FindAsset(node.AssetId)?.NormalizedPath.StartsWith("BuildingP5/shinei/",
-                    StringComparison.OrdinalIgnoreCase) != true) continue;
+            string? path = data.FindAsset(node.AssetId)?.NormalizedPath;
+            if (path == null || (!path.Contains("/shinei/", StringComparison.OrdinalIgnoreCase) &&
+                !path.EndsWith("_matou.dff", StringComparison.OrdinalIgnoreCase))) continue;
             try
             {
                 var bytes = data.LoadModel(node.AssetId, out _);

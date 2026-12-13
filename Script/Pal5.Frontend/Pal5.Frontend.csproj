@@ -10,6 +10,7 @@
   <Import Project="../../Plugins/UnrealSharp/UnrealSharp.Shared.props" />
   <ItemGroup>
     <EmbeddedResource Include="Data/Pal5TitleCamera.json" />
+    <EmbeddedResource Include="Data/Pal5QTitleCamera.json" />
     <Compile Include="../Pal4.Frontend/Pal4TouchStick.cs" Link="Input/Pal4TouchStick.cs" />
   </ItemGroup>
   <ItemGroup>

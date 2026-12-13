@@ -28,6 +28,12 @@ public abstract class Pal5Module(Pal5Profile profile) : IGameModule
             string variable = id.ToUpperInvariant() + "_DATA";
             string? path = Environment.GetEnvironmentVariable(variable);
             if (string.IsNullOrWhiteSpace(path)) path = GameHostServices.DataPaths?.Get(id);
+            if (string.IsNullOrWhiteSpace(path) && UGameplayStatics.PlatformName == "Android")
+            {
+                path = "/sdcard/Download/" + id.ToUpperInvariant();
+                if (!Directory.Exists(path))
+                    throw new DirectoryNotFoundException($"请将原版游戏数据放到 {path} 后重试。");
+            }
             if (string.IsNullOrWhiteSpace(path))
                 path = SteamGameInstallations.Find(id, root => File.Exists(Path.Combine(root, "Config", "Data", "MapInfo.ini")));
             if (string.IsNullOrWhiteSpace(path))

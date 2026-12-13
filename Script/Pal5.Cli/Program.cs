@@ -207,6 +207,7 @@ namespace Pal5.Cli
             }
 
             var data = Pal5GameData.Load(path);
+            Check(data.TitleMusicId == 100 && data.LoadMusic(100) is { Length: > 0 }, "PAL5 title music");
             var context = new Pal5ScriptContext(data);
             using var director = new Pal5LuaDirector(context);
             context.MovieRequested += _ => context.EndMovie();
@@ -362,6 +363,21 @@ namespace Pal5.Cli
             }
             var data = Pal5GameData.Load(path);
             Check(data.Profile == Pal5Profile.Prequel, "expected prequel data");
+            using (var title = Pal5LuaDirector.CreateTitle(data))
+            {
+                int waves = 0;
+                title.Context.SoundRequested += (id, _) => { if (id == 1106) waves++; };
+                title.Update(0);
+                Check(title.Context.Scene?.Env?.SkyboxAssetId == 28001 && title.Context.MusicId == 299 &&
+                    title.ExecutedScripts.Contains(10861), "title map, sunset sky and music");
+                Check(title.Context.Npcs[441].Position.Y is > 130 and < 145 &&
+                    title.Context.Npcs[527].Animation == 0, "dock and moored ship");
+                for (int i = 0; i < 190; i++) title.Update(0.1f);
+                Check(title.Error == null && waves > 0 && title.Context.Npcs[527].Animation == 1,
+                    "title wave and ship timers");
+                Check(data.Flash.Group(943).Cues.Any(c => c.Id == 282) &&
+                    data.Flash.Group(944).Cues.Any(c => c.Id == 285), "prequel logo cues");
+            }
             var context = new Pal5ScriptContext(data);
             var visits = new List<int>();
             context.SceneChanged += () =>
