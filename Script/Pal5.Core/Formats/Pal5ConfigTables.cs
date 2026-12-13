@@ -26,7 +26,10 @@ namespace Pal5.Core.Formats
         private static readonly Regex ScaleZ = new(@"z缩放=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex NpcNameRegex = new(@"名称=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex StrRegex = new(@"\bstr=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private static readonly Regex QuestNameRegex = new(@"\s名字=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex DescriptionRegex = new(@"说明=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private readonly Dictionary<int, string> _questNames = new();
+        public string? QuestName(int id) => _questNames.GetValueOrDefault(id);
         private readonly Dictionary<int, string> _questHints = new();
         private static readonly Regex MapIdRegex = new(@"地图id=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex MapNameRegex = new(@"名称=""(?<value>[^""]*)""", RegexOptions.Compiled);
@@ -130,8 +133,10 @@ namespace Pal5.Core.Formats
             foreach (Match row in RowRegex.Matches(text))
             {
                 string attrs = row.Groups["attrs"].Value;
-                if (TryAttribute(NumberRegex, attrs, out int id) &&
-                    TryAttribute(DescriptionRegex, attrs, out string hint) && !string.IsNullOrWhiteSpace(hint))
+                if (!TryAttribute(NumberRegex, attrs, out int id)) continue;
+                if (TryAttribute(QuestNameRegex, attrs, out string name))
+                    _questNames[id] = WebUtility.HtmlDecode(name).Trim();
+                if (TryAttribute(DescriptionRegex, attrs, out string hint) && !string.IsNullOrWhiteSpace(hint))
                     _questHints[id] = WebUtility.HtmlDecode(hint).Trim();
             }
         }
@@ -143,7 +148,7 @@ namespace Pal5.Core.Formats
             foreach (Match row in RowRegex.Matches(text))
             {
                 string attrs = row.Groups["attrs"].Value;
-                if (!TryAttribute(MapIdRegex, attrs, out int areaId)) continue;
+                if (!TryAttribute(MapIdRegex, attrs, out int _)) continue;
                 if (!TryAttribute(MapNameRegex, attrs, out string name)) continue;
                 name = WebUtility.HtmlDecode(name);
                 // map.xml rows describe an area and list its scene maps in
@@ -154,8 +159,6 @@ namespace Pal5.Core.Formats
                     if (int.TryParse(link.Groups["value"].Value, out int mapId) && mapId > 0)
                         MapNames[mapId] = name;
                 }
-
-                MapNames.TryAdd(areaId, name);
             }
         }
 

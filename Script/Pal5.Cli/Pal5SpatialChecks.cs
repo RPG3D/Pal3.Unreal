@@ -28,6 +28,7 @@ internal static class Pal5SpatialChecks
         CheckIndex();
         CheckWallSlide();
         Pal5GameData data = Pal5GameData.Load(path);
+        if (data.Profile == Pal5Profile.Original) CheckQinghe(data);
         int blocks = 0, old = 0, records = 0, samples = 0;
         int singleMaterial = 0, matching = 0;
         foreach (string file in Directory.EnumerateFiles(Path.Combine(data.Vfs.Root, "Map"), "*",
@@ -154,6 +155,40 @@ internal static class Pal5SpatialChecks
         mesh = new TriangleMesh(Panel(new(0, 0, -50), new(0, 0, 50), 8)
             .Concat(Panel(new(0, 45, -50), new(0, 45, 50), 60)));
         Check(Move(new(-20, 0), new(40, 0)).X == 20, "step and overhead clearance");
+    }
+
+    private static void CheckQinghe(Pal5GameData data)
+    {
+        var actors = new Pal5ScriptContext(data);
+        actors.MapChangeNoScript(1, 5);
+        actors.NpcCreate(3519, 62, 5065, 5076);
+        var elder = actors.Npcs[62];
+        Check(Math.Abs(elder.Position.Y - 244.4f) < 0.2f, "bridge vs riverbed");
+        actors.NpcMoveTo(62, 5205, 5098, run: false);
+        for (int i = 0; i < 90 && !actors.NpcAt(62, 5205, null, 5098); i++)
+        {
+            actors.Update(1f / 30);
+            Check(elder.Position.Y >= 209.9f, "bridge crossing");
+        }
+        actors.NpcStop(62);
+        Check(actors.NpcAt(62, 5205, null, 5098) && Math.Abs(elder.Position.Y - 210) < 0.1f,
+            "elder at conversation stop");
+        actors.MapChangeNoScript(1, 6);
+        var scene = actors.Scene!;
+        foreach (int x in new[] { 1550, 1599, 1617, 1750, 1805 })
+            Check(Math.Abs(scene.ActorHeightAt(x, 2631) - 131.36f) < 0.2f, $"Tang entrance {x}");
+        var planes = scene.Env!.WaterPlanes;
+        Check(planes.Length == 2, "Tang water count");
+        var plane = planes[0];
+        var water = Pal4.Core.Formats.DffReader.Read(data.LoadModel(plane.ModelId, out _)!)[0];
+        var root = Pal5DffUtil.Vector(water.Frames[0].Position);
+        var frame = Pal5DffUtil.FrameWorld(water.Frames, water.Atomics[0].Frame);
+        var transform = frame * plane.Transform(root);
+        var vertices = water.Geometries[0].Vertices
+            .Select(p => Vector3.Transform(Pal5DffUtil.Vector(p), transform) - plane.Position);
+        // Upper bound stored in the original ENV record, independent of this transform.
+        Check(Vector3.Distance(vertices.Aggregate(Vector3.Max), new(2248.51f, 75.65f, 2089.24f)) < 0.05f,
+            "Tang water extent and slope");
     }
 
     private static void CheckStreet(Pal5Scene scene)

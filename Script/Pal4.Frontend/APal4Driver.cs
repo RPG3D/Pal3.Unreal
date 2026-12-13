@@ -1779,7 +1779,7 @@ public partial class APal4Driver : AActor
             FVector2D viewport = UWidgetLayoutLibrary.ViewportSize;
             double dpi = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
             _saveMenu = URuntimeJsonWidgetLibrary.CreateJsonWidget(
-                Pal4SaveMenuLayout.Build(viewport.X / dpi, viewport.Y / dpi), 120);
+                Pal4SaveMenuLayout.Build(viewport.X / dpi, viewport.Y / dpi, Pal4SaveStore.ManualSlots), 120);
         }
         catch (Exception error)
         {

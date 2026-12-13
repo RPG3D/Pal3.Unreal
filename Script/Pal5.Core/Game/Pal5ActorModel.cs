@@ -60,7 +60,24 @@ namespace Pal5.Core.Game
         public int BoneCount => _trackFrames.Length;
         public int FrameCount => _frames.Length;
 
-        public static Pal5ActorModel Read(byte[] data)
+        private readonly Dictionary<int, int> _sockets = new();
+
+        // Lua uses the character code inside the DFF frame marker (49 = [@1]).
+        // Evaluate only that parent chain, even with GPU skinning active.
+        public bool TrySocket(int slot, Pal4Animation? clip, float time, out Matrix4x4 pose)
+        {
+            pose = Matrix4x4.Identity;
+            if (!_sockets.TryGetValue(slot, out int index)) return false;
+            for (int i = index; i >= 0; i = _frames[i].Parent)
+            {
+                int track = Array.IndexOf(_trackFrames, i);
+                pose *= clip != null && track >= 0 ? clip.Sample(track, time) : _bindLocals[i];
+                if (_frames[i].Parent == i) break;
+            }
+            return true;
+        }
+
+        public static Pal5ActorModel Read(byte[] data, bool asProp = false)
         {
             IReadOnlyList<DffClump> clumps = DffReader.Read(data);
             if (clumps.Count == 0) throw new InvalidDataException("PAL5 DFF has no clump");
@@ -141,7 +158,25 @@ namespace Pal5.Core.Game
             }
 
             if (sections.Count == 0) throw new InvalidDataException("PAL5 actor has no renderable sections");
-            return new Pal5ActorModel(clump.Frames.ToArray(), trackFrames, indexToFrame, sections);
+            var model = new Pal5ActorModel(clump.Frames.ToArray(), trackFrames, indexToFrame, sections);
+            if (asProp)
+            {
+                // The owner's animated socket replaces the exported root.
+                model._bindLocals[0] = Matrix4x4.Identity;
+                model.Sample(null, 0);
+            }
+            else
+            {
+                for (int i = 0; i < clump.Frames.Count; i++)
+                foreach (var array in RwbsMaterials.ReadUserDataArrays(data, clump.Frames[i].Extensions))
+                {
+                    if (array.Name != "prt") continue;
+                    foreach (string name in array.Strings)
+                        if (name.Length >= 4 && name.StartsWith("[@", StringComparison.Ordinal) && name[3] == ']')
+                            model._sockets.TryAdd(name[2], i);
+                }
+            }
+            return model;
         }
 
         public void Sample(Pal4Animation? clip, float time) => Sample(clip, time, updateNormals: true);

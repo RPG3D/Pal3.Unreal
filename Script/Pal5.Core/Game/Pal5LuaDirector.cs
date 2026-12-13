@@ -18,6 +18,7 @@ namespace Pal5.Core.Game
         private const uint NewGameScriptId = 1;
 
         private readonly HashSet<uint> _executedScripts = new();
+        private readonly List<uint> _includes = new();
 
         private const string Harness = """
             local function loadScript(id)
@@ -28,6 +29,7 @@ namespace Pal5.Core.Game
             end
 
             function global.Include(id)
+              __pal5_include(id)
               loadScript(id)
             end
 
@@ -59,9 +61,10 @@ namespace Pal5.Core.Game
             end
 
             local raw_pal5_choose = ui.DialogChoose
-            function ui.DialogChoose(...)
-              raw_pal5_choose(...)
+            function ui.DialogChoose(flag, callback, ...)
+              raw_pal5_choose(flag, callback, ...)
               while __pal5_choice_open() == 1 do coroutine.yield(0.05) end
+              if callback and callback > 0 then global.CallScript(callback) end
             end
 
             function global.WaitForNpcPos(handle, x, z)
@@ -79,6 +82,40 @@ namespace Pal5.Core.Game
             function global.WaitForNpcTurn(handle)
               while __pal5_npc_turn_done(handle) == 0 do coroutine.yield(0.05) end
             end
+
+            -- The prequel can request synchronous movement/turns with an
+            -- extra 1. Without it the next facing calculation uses the
+            -- actor's departure position. Omitted flags remain asynchronous.
+            local function waitForMove(handle, wait)
+              if wait == 1 then
+                while __pal5_npc_moving(handle) == 1 do coroutine.yield(0) end
+              end
+            end
+
+            local function groundMove(move)
+              return function(handle, x, z, wait)
+                move(handle, x, z)
+                waitForMove(handle, wait)
+              end
+            end
+            npc.MoveTo = groundMove(npc.MoveTo)
+            npc.RunTo = groundMove(npc.RunTo)
+            npc.MoveBackTo = groundMove(npc.MoveBackTo)
+            local floatTo = npc.FloatTo
+            function npc.FloatTo(handle, x, y, z, wait)
+              floatTo(handle, x, y, z)
+              waitForMove(handle, wait)
+            end
+
+            local function turn(turnFn, argumentCount)
+              return function(handle, ...)
+                turnFn(handle, ...)
+                if select(argumentCount + 1, ...) == 1 then global.WaitForNpcTurn(handle) end
+              end
+            end
+            npc.TurnTo = turn(npc.TurnTo, 2)
+            npc.TurnToPos = turn(npc.TurnToPos, 2)
+            npc.TurnToNpc = turn(npc.TurnToNpc, 1)
 
             function global.WaitForPlayerPos(x, z)
               while __pal5_player_at(x, z) == 0 do coroutine.yield(0.05) end
@@ -106,6 +143,10 @@ namespace Pal5.Core.Game
               coroutine.yield(0)
               local setup = __pal5_map_script()
               if setup > 0 then global.CallScript(setup) end
+            end
+
+            function __pal5_event()
+              return __pal5_event_entry(table.unpack(__pal5_event_args))
             end
 
             function __pal5_main()
@@ -170,6 +211,51 @@ namespace Pal5.Core.Game
                 Dispose();
                 throw;
             }
+        }
+
+        public Pal5Save CaptureSave() => Error == null && Finished
+            ? Context.Capture(_executedScripts, _includes) : throw new InvalidOperationException("当前剧情尚未结束。");
+
+        public static Pal5LuaDirector FromSave(Pal5GameData data, Pal5Save save)
+        {
+            var context = new Pal5ScriptContext(data);
+            context.Restore(save);
+            var director = new Pal5LuaDirector(context);
+            try
+            {
+                director.ReleaseCoroutine();
+                // Restore shared definitions such as PAL5Q macro.lua, never
+                // invoke NewGame or replay completed story entry points.
+                foreach (uint id in save.Includes)
+                {
+                    director.LoadEntry(id);
+                    director.RememberInclude(id);
+                }
+                director._executedScripts.UnionWith(save.Executed);
+                // v1 omitted entire maps outside the old allowlist. Rebuild
+                // their registrations once, including the NPCs used by Lua.
+                if (save.Version == 1 && save.Events.Length == 0 && context.MapScript is > 0)
+                {
+                    context.MapChange(1, save.Map);
+                    if (!director.StartScript(context.MapScript))
+                        throw new InvalidDataException("无法恢复旧存档的地图事件。");
+                    director.RunToCompletion(6000);
+                    director.FastForward = false;
+                    if (!context.CanSave || context.StoryProgress != save.Progress || context.Scene?.MapId != save.Map)
+                        throw new InvalidDataException("旧存档的地图初始化改变了剧情。");
+                }
+                return director;
+            }
+            catch
+            {
+                director.Dispose();
+                throw;
+            }
+        }
+
+        private void RememberInclude(uint id)
+        {
+            if (!_includes.Contains(id)) _includes.Add(id);
         }
 
         private void OnMovieRequested(int id)
@@ -546,7 +632,13 @@ namespace Pal5.Core.Game
             Register("map", "ChangeNoScript", a => Context.MapChangeNoScript(a.Number(0), a.Number(1)));
             Register("map", "Change", a => Context.MapChange(a.Number(0), a.Number(1)));
             RegisterNumber("map", "GetCurrentMapID", _ => Context.MapGetCurrentMapId());
-            Register("map", "AddEvent", a => Context.MapAddEvent(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
+            Register("map", "AddEvent", a =>
+            {
+                int count = Math.Clamp((int)a.Number(4), 0, Math.Max(0, a.Count - 5));
+                double[]? args = count == 0 ? null : new double[count];
+                for (int i = 0; i < count; i++) args![i] = a.Number(i + 5);
+                Context.MapAddEvent(a.Number(0), a.Number(1), a.Number(2), a.Number(3), args);
+            });
             Register("map", "CreateNameSE", a => Context.MapCreateNameSe(a.Number(0)));
             Register("map", "Weather", a => Context.MapWeather(
                 a.Number(0), a.Number(1), a.Number(2)));
@@ -557,6 +649,11 @@ namespace Pal5.Core.Game
             Register("map", "SetGrassColor", _ => { });
 
             LuaTable env = _script.Environment;
+            env["__pal5_include"] = new LuaFunction((ctx, _) =>
+            {
+                RememberInclude((uint)ctx.GetArgument<double>(0));
+                return new(ctx.Return());
+            });
             env["__pal5_map_script"] = Number(_ => Context.MapScript);
             env["__pal5_load"] = new LuaFunction((ctx, _) =>
             {
@@ -585,14 +682,34 @@ namespace Pal5.Core.Game
             env["__pal5_npc_at"] = Number(a =>
                 Context.NpcAt(a.Number(0), a.Number(1), a.Number(2) == 0 ? null : a.Number(2), a.Number(3)) ? 1 : 0);
             env["__pal5_npc_anim_done"] = Number(a => Context.NpcAnimationDone(a.Number(0), a.Number(1)) ? 1 : 0);
+            env["__pal5_npc_moving"] = Number(a =>
+                Context.Npcs.TryGetValue((int)a.Number(0), out var actor) && actor.IsMoving && actor.MoveSpeed > 0 ? 1 : 0);
             env["__pal5_npc_turn_done"] = Number(a => Context.NpcTurnDone(a.Number(0)) ? 1 : 0);
             env["__pal5_camera_lerp"] = Number(_ => Context.CameraLerpRemaining);
             env["__pal5_npc_gone"] = Number(a => Context.NpcGone(a.Number(0)) ? 1 : 0);
             env["__pal5_player_at"] = Number(a => Context.PlayerAt(a.Number(0), a.Number(1)) ? 1 : 0);
         }
 
-        /// <summary>Starts a named story script as a new coroutine in the same context.</summary>
-        public bool StartScript(uint scriptId)
+        // Maps overlap triggers from different chapters. Let Lua evaluate its
+        // guard immediately. A silent return must not steal an ongoing drag or
+        // make debug playback think a future chapter has already played.
+        public uint? MovePlayer(System.Numerics.Vector2 input, float dt)
+        {
+            if (Context.MovePlayer(input, dt) is not { } gate) return null;
+            int progress = Context.StoryProgress;
+            bool visited = _executedScripts.Contains(gate.Script);
+            if (!StartScript(gate.Script, gate.Arguments)) return null;
+            Context.PlayerStop();
+            Update(0);
+            if (Finished && Context.CanExplore && Error == null && Context.StoryProgress == progress)
+            {
+                if (!visited) _executedScripts.Remove(gate.Script);
+                return null;
+            }
+            return gate.Script;
+        }
+
+        public bool StartScript(uint scriptId, double[]? arguments = null)
         {
             try
             {
@@ -600,6 +717,14 @@ namespace Pal5.Core.Game
                 {
                     if (!LoadEntry(scriptId).TryRead<LuaFunction>(out function)) return false;
                     if (_titleTimers != null) _timerCallbacks[scriptId] = function;
+                }
+                if (arguments is { Length: > 0 })
+                {
+                    var args = new LuaTable();
+                    for (int i = 0; i < arguments.Length; ++i) args[i + 1] = arguments[i];
+                    _script.Environment["__pal5_event_entry"] = function;
+                    _script.Environment["__pal5_event_args"] = args;
+                    function = _script.Environment["__pal5_event"].Read<LuaFunction>();
                 }
                 var next = _script.CreateCoroutine(function);
                 ReleaseCoroutine();

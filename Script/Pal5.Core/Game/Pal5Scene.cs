@@ -30,6 +30,23 @@ namespace Pal5.Core.Game
         } = [];
         public Pal5NodFile Nod { get; init; } = new();
         public Pal5EnvFile? Env { get; init; }
+        private Lazy<Pal5WalkGrid?>? _walkGrid;
+        public Pal5WalkGrid? WalkGrid => _walkGrid?.Value;
+
+        private static Pal5WalkGrid? LoadWalkGrid(Pal5GameData data, string name)
+        {
+            string path = $"/Map/{name}/servermap.bpd";
+            try
+            {
+                return data.Vfs.Exists(path) ? Pal5WalkGrid.Read(data.Vfs.ReadAllBytes(path)) : null;
+            }
+            catch (Exception error) when (error is InvalidDataException or IOException)
+            {
+                Console.Error.WriteLine($"[PAL5] Ignoring {path}: {error.Message}");
+                return null;
+            }
+        }
+
         public Pal5PathFile? Paths { get; init; }
         public Pal5MapInfo? Info { get; init; }
 
@@ -48,6 +65,7 @@ namespace Pal5.Core.Game
             return new Pal5Scene
             {
                 MapId = mapId,
+                _walkGrid = new(() => LoadWalkGrid(data, name)),
                 Name = name,
                 Blocks = data.LoadMapBlocks(name),
                 Nod = nod,
@@ -61,6 +79,22 @@ namespace Pal5.Core.Game
         }
 
         public float HeightAt(float x, float z) => TryHeightAt(x, z, out float y) ? y : 0;
+
+        // Script positions only carry XZ. At bridges and raised courtyards
+        // the heightfield is the riverbed. Follow the walkable collision deck
+        // instead, keeping explicit 3D placement and camera queries separate.
+        public float ActorHeightAt(float x, float z, float? feet = null)
+        {
+            float terrain = HeightAt(x, z);
+            if (IndoorFloor != null || WalkGrid?.Allows(new(x, z)) != true) return terrain;
+            // For a moving character restrict the probe to the current step
+            // so crossing under a platform doesn't jump up to the floor above.
+            float top = feet.HasValue ? feet.Value + 10f : float.Max(terrain, 0) + 10000f;
+            if (top > terrain && CollisionMesh.Trace(new(x, top, z), new(x, terrain, z),
+                    out var hit, Walkable))
+                return hit.Position.Y;
+            return terrain;
+        }
 
         /// <summary>Raw CTR faces, including non-blocking surfaces.</summary>
         public TriangleMesh CollisionMesh => _collision?.Value ?? EmptyMesh.Value;
@@ -110,6 +144,17 @@ namespace Pal5.Core.Game
                 var start = new Vector2(from.X, from.Z);
                 var next = CollisionMesh.Slide(start, step, radius, from.Y + stepHeight,
                     from.Y + bodyHeight, BlocksPlayer);
+                // Lua positioning is unrestricted. Check only actual movement
+                // after wall sliding, in substeps smaller than a grid cell.
+                if (WalkGrid is { } grid && !grid.Allows(next))
+                {
+                    var x = new Vector2(next.X, start.Y);
+                    var z = new Vector2(start.X, next.Y);
+                    bool canX = x != start && grid.Allows(x);
+                    bool canZ = z != start && grid.Allows(z);
+                    if (!canX && !canZ) break;
+                    next = canX && (!canZ || Math.Abs(step.X) >= Math.Abs(step.Y)) ? x : z;
+                }
                 if (next == start || !TryStepHeight(next, from.Y, Vector2.Distance(next, start), stepHeight, out float height)) break;
                 from = new Vector3(next.X, height, next.Y);
             }

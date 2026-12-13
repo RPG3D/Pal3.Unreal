@@ -16,6 +16,7 @@ internal sealed class Pal5AudioPlayback : IDisposable
     private readonly Pal5GameData _data;
     private readonly HashSet<int> _effects = new();
     private int _loop;
+    private float _loopGain;
     private int _music;
     private int _voice;
     private int _lastSound;
@@ -38,6 +39,7 @@ internal sealed class Pal5AudioPlayback : IDisposable
     {
         gain = Math.Clamp(gain, 0f, 1f);
         MusicGain = gain;
+        if (_loop != 0) UPal3AudioHelper.SetAudioVolume(_loop, _loopGain * gain);
         _musicVolume = _musicBase * gain;
         if (_music != 0 && _musicRate <= 0f)
         {
@@ -111,7 +113,7 @@ internal sealed class Pal5AudioPlayback : IDisposable
         byte[]? bytes = _data.LoadSound(id);
         if (bytes == null) return;
         float gain = volume > 0f ? Math.Clamp(volume / 100f, 0f, 1f) : SoundVolume;
-        int handle = UPal3AudioHelper.PlayAudio(bytes, WavAudioType, gain, 1);
+        int handle = UPal3AudioHelper.PlayAudio(bytes, WavAudioType, gain * MusicGain, 1);
         if (handle != 0)
         {
             _effects.Add(handle);
@@ -197,7 +199,8 @@ internal sealed class Pal5AudioPlayback : IDisposable
         byte[]? bytes = _data.LoadSound(id);
         if (bytes == null) return;
         float gain = volume > 0f ? Math.Clamp(volume / 100f, 0f, 1f) * 0.5f : SoundVolume * 0.5f;
-        int handle = UPal3AudioHelper.PlayAudio(bytes, WavAudioType, gain, -1);
+        _loopGain = gain;
+        int handle = UPal3AudioHelper.PlayAudio(bytes, WavAudioType, gain * MusicGain, -1);
         if (handle != 0)
         {
             _loop = _lastSound = handle;

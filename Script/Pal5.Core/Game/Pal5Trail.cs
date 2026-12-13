@@ -84,10 +84,8 @@ public sealed class Pal5Trail
         return delta.LengthSquared() > 0.001f ? Vector2.Normalize(delta) : Vector2.UnitY;
     }
 
-    public Vector3 Step(Pal5Scene scene, Vector3 from, Vector2 input, float dt)
+    internal Vector3 Step(Pal5Scene scene, Vector3 from, Vector2 step)
     {
-        if (input.LengthSquared() > 1) input = Vector2.Normalize(input);
-        Vector2 step = input * (165 * dt);
         float previous = _along;
         _along = Math.Clamp(_along + step.Y, 0, _distance[^1]);
         Forward = Direction();

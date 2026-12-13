@@ -7,7 +7,18 @@ namespace Pal5.Core.Formats
     using System.Numerics;
 
     public sealed record Pal5WaterPlane(Vector3 Position, Vector3 RotationDegrees, Vector3 Scale,
-        Vector3 Color, float WaveScroll, float WaveTiling, Vector3 WaveColor, float TransScale, float Crest, uint ModelId);
+        Vector3 Color, float WaveScroll, float WaveTiling, Vector3 WaveColor, float TransScale, float Crest, uint ModelId)
+    {
+        // ENV water uses a RenderWare frame, not NOD's axis remapping.
+        // Pre-scale about the exported pivot, then post-rotate Y, X, Z.
+        public Matrix4x4 Transform(Vector3 root)
+        {
+            var a = RotationDegrees * (MathF.PI / 180f);
+            return Matrix4x4.CreateScale(Scale, root) *
+                   Matrix4x4.CreateRotationY(a.Y) * Matrix4x4.CreateRotationX(a.X) *
+                   Matrix4x4.CreateRotationZ(a.Z) * Matrix4x4.CreateTranslation(Position);
+        }
+    }
 
     /// <summary>
     /// PAL5 <c>Map/&lt;map&gt;/envinfo.env</c>: ambient + sun colour, fog

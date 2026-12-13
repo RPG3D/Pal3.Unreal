@@ -12,6 +12,10 @@
   <ItemGroup>
     <EmbeddedResource Include="Data/Pal5TitleCamera.json" />
     <EmbeddedResource Include="Data/Pal5QTitleCamera.json" />
+    <Compile Include="../Pal4.Frontend/CeguiLayoutTranslator.cs" Link="UI/CeguiLayoutTranslator.cs" />
+    <Compile Include="../Pal4.Frontend/Pal4SaveMenuLayout.cs" Link="UI/Pal4SaveMenuLayout.cs" />
+    <Compile Include="../Pal4.Frontend/Pal4PresentationMenu.cs" Link="UI/Pal4PresentationMenu.cs" />
+    <Compile Include="../Pal4.Core/Game/Pal4AudioSettings.cs" Link="UI/Pal4AudioSettings.cs" />
     <Compile Include="../Pal4.Frontend/Pal4TouchStick.cs" Link="Input/Pal4TouchStick.cs" />
   </ItemGroup>
   <ItemGroup>

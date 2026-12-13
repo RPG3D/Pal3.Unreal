@@ -10,11 +10,12 @@ using UnrealSharp.RuntimeWidgetLayout;
 using UnrealSharp.SharpDemo;
 using UnrealSharp.UMG;
 
-/// <summary>Full-screen art and one line of loading status.</summary>
+/// <summary>Full-screen art, stage label and continuous progress with a fixed percentage column.</summary>
 internal sealed class Pal5LoadingScreen : IDisposable
 {
     private readonly string _title;
     private readonly UTexture2D? _texture;
+    private float _shownProgress = -1f;
     private int _shownPercent = -1;
     private string? _detail;
 
@@ -40,6 +41,8 @@ internal sealed class Pal5LoadingScreen : IDisposable
             $"[pal5] loading screen map={scene.Name} art={(texture == null ? "none" : art.Width + "x" + art.Height)} " +
             $"texture={texture != null} viewport={viewport.X:0}x{viewport.Y:0} dpi={viewportScale:0.00} scale={scale:0.00}");
 
+        float left = logicalWidth * 0.03f;
+        float barWidth = logicalWidth * 0.44f;
         var infoRoot = new JsonArray
         {
             texture == null
@@ -52,12 +55,35 @@ internal sealed class Pal5LoadingScreen : IDisposable
                 ["type"] = "text",
                 ["id"] = "loading_status",
                 ["anchor"] = "bottom_left",
-                ["position"] = new JsonArray(logicalWidth * 0.03f, -24 * scale),
+                ["position"] = new JsonArray(left, -46 * scale),
                 ["size"] = new JsonArray(logicalWidth * 0.94f, 44 * scale),
                 ["text"] = "",
                 ["fontSize"] = MathF.Max(16f, 24f * scale),
                 ["align"] = "left",
                 ["color"] = new JsonArray(0, 0, 0, 1),
+                ["shadowOffset"] = new JsonArray(1, 1),
+                ["shadowColor"] = new JsonArray(1, 1, 1, 0.65),
+            },
+            new JsonObject
+            {
+                ["type"] = "progressbar",
+                ["id"] = "loading_progress",
+                ["anchor"] = "bottom_left",
+                ["position"] = new JsonArray(left, -32 * scale),
+                ["size"] = new JsonArray(barWidth, MathF.Max(5f, 8f * scale)),
+                ["fillColor"] = new JsonArray(0.56, 0.36, 0.91, 1),
+            },
+            new JsonObject
+            {
+                ["type"] = "text",
+                ["id"] = "loading_percent",
+                ["anchor"] = "bottom_left",
+                ["position"] = new JsonArray(left + 14 * scale + barWidth, -19 * scale),
+                ["size"] = new JsonArray(90 * scale, 34 * scale),
+                ["text"] = "0%",
+                ["fontSize"] = MathF.Max(14f, 22f * scale),
+                ["align"] = "left",
+                ["color"] = new JsonArray(0.045, 0.015, 0.075, 1),
                 ["shadowOffset"] = new JsonArray(1, 1),
                 ["shadowColor"] = new JsonArray(1, 1, 1, 0.65),
             },
@@ -88,11 +114,22 @@ internal sealed class Pal5LoadingScreen : IDisposable
 
     public void SetProgress(float progress, string detail)
     {
-        int percent = Math.Clamp((int)MathF.Round(progress * 100f), 0, 100);
-        if (_shownPercent == percent && _detail == detail) return;
-        _shownPercent = percent;
+        // A later loading stage may report a smaller local fraction.
+        progress = Math.Clamp(progress, 0f, 1f);
+        if (progress > _shownProgress)
+        {
+            _shownProgress = progress;
+            Widget.SetElementProgress("loading_progress", progress);
+            int percent = (int)MathF.Round(progress * 100f);
+            if (percent != _shownPercent)
+            {
+                _shownPercent = percent;
+                Widget.SetElementText("loading_percent", $"{percent}%");
+            }
+        }
+        if (_detail == detail) return;
         _detail = detail;
-        Widget.SetElementText("loading_status", $"{_title}　{detail}　{percent}%");
+        Widget.SetElementText("loading_status", $"{_title}　{detail}");
     }
 
     public void Dispose()

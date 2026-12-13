@@ -102,6 +102,7 @@ internal sealed class Pal5Hud : IDisposable
     {
         Widget.SetElementVisible("hud_map", visible);
         Widget.SetElementVisible(Menu, visible);
+        Widget.SetElementVisible("task_hint", visible);
     }
 
     public bool ConsumeMenuClick() => Widget.ConsumeClickedButton(out FName id) &&

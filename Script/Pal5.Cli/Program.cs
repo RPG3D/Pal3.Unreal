@@ -32,6 +32,7 @@ namespace Pal5.Cli
                 {
                     "info" => Info(data),
                     "map" => Map(data, rest.Skip(1).ToArray()),
+                    "check-saves" => CheckSaves(data),
                     "check-actors" => CheckActors(data),
                     "check-textures" => CheckTextures(data),
                     "check-spatial" => Pal5SpatialChecks.Run(data),
@@ -67,6 +68,7 @@ namespace Pal5.Cli
                   map <id|name>                 terrain blocks, patches, nod, env
                   story [--real-time]           run NewGame -> first cutscene
                   check-prequel                 verify Mingzhou and walk into the street performance
+                  check-saves                   round-trip playable story points and resume their next Lua event
                   check-actors                  opening positions, clips and animation transitions
                   check-textures                verify DDS paths, case and ambiguous fallbacks
                   check-spatial                 validate terrain seams, CTR files and BVH hits
@@ -213,6 +215,8 @@ namespace Pal5.Cli
             }
 
             var data = Pal5GameData.Load(path);
+            Check(Pal5ScriptContext.CleanDialogMarkup(@"甲\1\2cff9900|乙\1\2r|\n丙\n丁\q") ==
+                "甲乙\n丙\n丁\\q", "dialogue colour and line breaks");
             Check(data.TitleMusicId == 100 && data.LoadMusic(100) is { Length: > 0 }, "PAL5 title music");
             var context = new Pal5ScriptContext(data);
             using var director = new Pal5LuaDirector(context);
@@ -340,12 +344,12 @@ namespace Pal5.Cli
             {
                 var previous = hero.Position;
                 run.Update(1f / 30);
-                trigger = road.MovePlayer(System.Numerics.Vector2.UnitY, 1f / 30);
+                trigger = run.MovePlayer(System.Numerics.Vector2.UnitY, 1f / 30);
                 Check(Math.Abs(hero.Position.Y - previous.Y) < 20, $"road height {hero.Position}");
                 if (hero.Position.X < 3320 && hero.Position.Z > 1600)
                     Check(hero.Position.Y < 2890, "trail stayed below the cliff");
             }
-            Check(trigger == 7002 && run.StartScript(trigger.Value), "rescue gate");
+            Check(trigger == 7002, "rescue gate");
             run.Update(1f / 30);
             Check(road.FlagGet(5001) == 3 && !road.PlayerControlled && !hero.Visible, "rescue control");
             run.RunToCompletion();
@@ -362,6 +366,13 @@ namespace Pal5.Cli
             Check(MathF.Abs(walker.Position.X - 27) < 0.001f, "normal speed restored");
 
             var fluteLines = new HashSet<int>();
+            var yurou = Pal5ActorModel.Read(data.LoadModel(2, out _)!);
+            var playing = Pal4.Core.Formats.Pal4Animation.Read(data.LoadAnimation(2, 237, out _)!);
+            Check(yurou.TrySocket(49, playing, 0, out var first) &&
+                yurou.TrySocket(49, playing, 1, out var second) && first.Translation.Y is > 30 and < 40 &&
+                first.Translation != second.Translation, "animated hand socket");
+            var prop = Pal5ActorModel.Read(data.LoadModel(6501, out _)!, asProp: true);
+            Check(prop.Sections[0].Positions.Max(p => p.Y) > 9, "flute along socket Y");
             road.VoiceRequested += line =>
             {
                 if (line is 51726 or 51737 && !road.NpcGone(51) && !road.NpcGone(52) &&
@@ -375,9 +386,19 @@ namespace Pal5.Cli
                 road.CloseDialog();
                 Check(road.CanExplore, $"handoff before {expected}");
                 road.PlayerSetPos(x, z);
-                var script = road.MovePlayer(default, 1f / 30);
-                Check(script == expected && run.StartScript(script.Value), $"registered event {expected}");
-                road.PlayerStop();
+                Check(run.MovePlayer(default, 1f / 30) == expected, $"registered event {expected}");
+                if (expected == 7009)
+                {
+                    bool attached = false, removed = false;
+                    for (int step = 0; step < 6000 && !run.Finished && road.Scene?.MapId == 7; step++)
+                    {
+                        run.Update(1f / 30);
+                        if (!road.Npcs.TryGetValue(52, out var actor)) continue;
+                        if (actor.RefItems?.GetValueOrDefault(49) == 6501) attached = true;
+                        else if (attached) removed = true;
+                    }
+                    Check(attached && removed, "flute attachment lifetime");
+                }
                 run.RunToCompletion();
                 Check(road.MotionSpeed == 1f && road.PlayerControlled, $"control after {expected}");
             }
@@ -386,16 +407,31 @@ namespace Pal5.Cli
                 road.StoryProgress == 6 && road.QuestId == 506 && road.StoryTrigger == null, "wake after rescue");
             Enter(1435, 4572, 30001);
             Check(road.Scene?.MapId == 7 && road.StoryTrigger == 7006, "mountain entrance");
+            var mountain = road.Scene!;
+            Check(mountain.WalkGrid?.Allows(new(1685, 5415)) == true &&
+                !mountain.WalkGrid.Allows(new(1685, 5409)), "retail cliff boundary");
+            foreach (int hz in new[] { 30, 60, 90 })
+            {
+                var foot = new System.Numerics.Vector3(1685, mountain.HeightAt(1685, 5415), 5415);
+                for (int i = 0; i < hz; i++) foot = mountain.MoveAndSlide(foot, new(0, -data.Profile.ManualMoveSpeed / hz));
+                Check(foot.Z >= 5410 && foot.Z < 5415, $"mountain cliff at {hz} Hz");
+            }
             road.MovePlayer(default, 1f / 30);
             var view = road.CameraLook - road.CameraEye;
             Check(view.X < 0 && Math.Abs(view.Z / view.X - 53f / 250) < 0.001f, "fixed entry heading");
             var entryPosition = hero.Position;
             road.MovePlayer(System.Numerics.Vector2.UnitY, 0.1f);
             Check(hero.Position.X < entryPosition.X && road.CameraLook.X < road.CameraEye.X, "walk away from exit");
+            var travel = hero.Position - entryPosition;
+            Check(Math.Abs(new System.Numerics.Vector2(travel.X, travel.Z).Length() - 12) < 0.01f,
+                "full stick speed over 100 ms");
             Enter(3746, 6568, 30002);
             Enter(1435, 4572, 30001);
             road.PlayerSetPos(2763, 2569);
-            Check(road.MovePlayer(default, 0.03f) == null, "summit locked before joining");
+            // Even an inactive registration goes through the original Lua
+            // condition. It must neither advance nor repeatedly fire in place.
+            Check(run.MovePlayer(default, 0.03f) == null && road.StoryProgress == 6 &&
+                !run.ExecutedScripts.Contains(7007) && road.MovePlayer(default, 0.03f) == null, "summit locked before joining");
             Enter(1682, 5992, 7006);
             Check(road.QuestId == 507 && road.Players[2].Visible, "Yurou joins");
             Enter(2763, 2569, 7007);
@@ -408,12 +444,58 @@ namespace Pal5.Cli
             Check(fluteLines.Count == 2, "both speakers present after attached effects");
             road.CloseDialog();
             road.PlayerSetPos(3694, 3154);
-            Check(road.MovePlayer(default, 0.03f) == 7012 && run.StartScript(7012), "village confrontation");
+            Check(run.MovePlayer(default, 0.03f) == 7012, "village confrontation");
             run.FastForward = false;
             for (int i = 0; i < 300 && !road.IsDialogOpen && !run.Finished; i++) run.Update(1f / 30);
             Check(road.IsDialogOpen && road.Npcs[61].Facing.Y == -1 && road.Npcs[62].Facing.Y == -1 &&
                 road.Npcs[63].Facing.Y == 1 && road.Npcs[64].Facing.Y == 1, "opposing groups face each other");
             Console.WriteLine("PAL5 actor checks passed.");
+            return 0;
+        }
+
+        private static int CheckSaves(string path)
+        {
+            var data = Pal5GameData.Load(path);
+            foreach (var point in Pal5StoryPoint.For(data.Profile))
+            {
+                using var seek = new Pal5StorySeek(data, point);
+                Pal5LuaDirector? ready;
+                do ready = seek.Step(); while (ready == null);
+                using var original = ready;
+                var save = original.CaptureSave();
+                var snapshot = Pal5Save.Parse(data, save.Serialize());
+                if (point is { Map: 11, Progress: 17 })
+                {
+                    var old = save with { Version = 1, Events = [] };
+                    using var upgraded = Pal5LuaDirector.FromSave(data, Pal5Save.Parse(data, old.Serialize()));
+                    if (upgraded.Context.StoryTrigger != 7017 || !upgraded.Context.Npcs.ContainsKey(101))
+                        throw new InvalidDataException("Missing legacy cellar events");
+                }
+                if (point is { Map: 1065, Progress: 12 })
+                {
+                    var door = snapshot.Events.Single(e => e.Script == 12037 && e.Arguments is [1]);
+                    using var restored = Pal5LuaDirector.FromSave(data, snapshot);
+                    restored.Context.PlayerSetPos(door.Center.X, door.Center.Y);
+                    if (restored.MovePlayer(default, 0.033f) != door.Script) throw new InvalidDataException("Mingzhou door");
+                    restored.RunToCompletion(6000);
+                    if (restored.Context.Scene?.MapId != 112) throw new InvalidDataException("Mingzhou event argument");
+                }
+                using var loaded = Pal5LuaDirector.FromSave(data, snapshot);
+                var context = loaded.Context;
+                if (!context.CanSave || context.Scene?.MapId != point.Map || context.StoryProgress != point.Progress ||
+                    context.QuestId != original.Context.QuestId || context.Players.Count != original.Context.Players.Count ||
+                    context.Npcs.Count != original.Context.Npcs.Count || context.PlayerGetItemCount(304) != original.Context.PlayerGetItemCount(304) ||
+                    context.Players[1].Position != original.Context.Players[1].Position ||
+                    context.StoryTrigger != original.Context.StoryTrigger || context.ExitTrigger != original.Context.ExitTrigger)
+                    throw new InvalidDataException($"Restore failed at {point.Label}");
+
+                uint next = (context.StoryTrigger ?? context.ExitTrigger)!.Value;
+                if (!loaded.StartScript(next)) throw new InvalidDataException($"Cannot resume {next}");
+                loaded.RunToCompletion(6000);
+                if (context.Scene?.MapId == point.Map && context.StoryProgress == point.Progress)
+                    throw new InvalidDataException($"No progress after {point.Label}");
+                Console.WriteLine($"Save OK {point.Label} -> {next}");
+            }
             return 0;
         }
 
@@ -459,15 +541,30 @@ namespace Pal5.Cli
             Check(context.DialogsShown == 32 && context.FlagGet(6001) == 12 && context.QuestId == 501 &&
                 context.StoryTrigger == 7003 && context.Players[1].Visible, "Mingzhou handoff");
             Check(context.MovePlayer(default, 0.033f) == null, "premature story trigger");
+            int facingChecks = 0;
+            context.VoiceRequested += line =>
+            {
+                if (line == 75479)
+                    Check(context.Dialog?.VisibleText.Contains("不是！\n多少钱") == true, "retail dialogue line break");
+                if (line is not (75478 or 75479)) return;
+                var xiahou = context.Npcs[1];
+                var xia = context.Npcs[2];
+                var delta = xia.Position - xiahou.Position;
+                var towardXia = System.Numerics.Vector2.Normalize(new(delta.X, delta.Z));
+                Check(!xia.IsMoving && context.NpcTurnDone(2) && context.NpcTurnDone(1) &&
+                    System.Numerics.Vector2.Dot(xiahou.Facing, towardXia) > 0.95f &&
+                    System.Numerics.Vector2.Dot(xia.Facing, -towardXia) > 0.99f,
+                    $"face each other after running past Xiahou, line {line}");
+                facingChecks++;
+            };
             uint? script = null;
             for (int i = 0; i < 120 && script == null; ++i)
-                script = context.MovePlayer(System.Numerics.Vector2.UnitY, 1f / 30);
-            Check(script == 7003 && director.StartScript(script.Value), $"street performance trigger at {context.Players[1].Position}");
-            context.PlayerStop();
-            context.PlayerControl(0);
+                script = director.MovePlayer(System.Numerics.Vector2.UnitY, 1f / 30);
+            Check(script == 7003, $"street performance trigger at {context.Players[1].Position}");
             director.RunToCompletion(6000);
             Check(context.FlagGet(6001) == 13 && context.QuestId == 502 && context.DialogsShown > 32,
                 $"street performance, quest={context.QuestId} dialogs={context.DialogsShown}");
+            Check(facingChecks == 2, "missing Mingzhou confrontation");
             Check(context.StoryTrigger == 12010, "return to the Xiahou residence");
             // Timed speech must release control even without a click.
             for (int i = 0; i < 90; ++i) director.Update(1f / 30);
@@ -487,7 +584,7 @@ namespace Pal5.Cli
                     var pos = context.Players[1].Position;
                     var axis = new System.Numerics.Vector2(pos.Z - z, pos.X - x);
                     if (axis.Length() < 0.6f) break; // Below the movement dead zone.
-                    script = context.MovePlayer(axis / 5.5f, 1f / 30);
+                    script = director.MovePlayer(axis / (data.Profile.ManualMoveSpeed / 30f), 1f / 30);
                     Check(context.Players[1].Position != pos, $"blocked at {pos}");
                 }
                 var reached = context.Players[1].Position;
@@ -496,9 +593,7 @@ namespace Pal5.Cli
                 if (z == 3912) Check(Math.Abs(reached.Y - 502) < 3, $"stair support {reached}");
                 if (script.HasValue) break;
             }
-            Check(script == 12010 && director.StartScript(script.Value), $"residence gate at {context.Players[1].Position}");
-            context.PlayerStop();
-            context.PlayerControl(0);
+            Check(script == 12010, $"residence gate at {context.Players[1].Position}");
             director.RunToCompletion(6000);
             Check(visits.SequenceEqual([112, 1065, 1066]) && director.ExecutedScripts.Contains(10823) &&
                 director.ExecutedScripts.Contains(7004) && context.StoryProgress == 14 && context.QuestId == 503,

@@ -6,18 +6,26 @@ using UnrealSharp;
 using UnrealSharp.Core;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.RuntimeWidgetLayout;
+using UnrealSharp.Engine;
+using UnrealSharp.InputCore;
 using UnrealSharp.UMG;
 
-/// <summary>
-/// Interactive PAL5 dialogue choice. Geometry mirrors
-/// <c>UI/DialogChoose1280.xml</c>: a 1280x150 strip at the bottom, prompt at
-/// y=894 and up to three 550x30 option buttons at y=926/958/990.
-/// </summary>
+/// <summary>Retail bottom dialogue strip with larger, separated touch targets.</summary>
 internal sealed class Pal5ChoiceMenu : IDisposable
 {
     private const float LogicalWidth = 1280f;
 
-    private Pal5ChoiceMenu(URuntimeJsonWidget widget) => Widget = widget;
+    private readonly FName[] _buttons;
+    private bool _touchReady;
+    private int _pressed = -1;
+
+    private Pal5ChoiceMenu(URuntimeJsonWidget widget, int count)
+    {
+        Widget = widget;
+        _buttons = Enumerable.Range(0, count).Select(i => new FName(ButtonId(i))).ToArray();
+    }
+
+    private static string ButtonId(int i) => $"pal5_dialog_option_{i}";
 
     public URuntimeJsonWidget Widget { get; }
 
@@ -32,8 +40,8 @@ internal sealed class Pal5ChoiceMenu : IDisposable
                 ["type"] = "text",
                 ["id"] = "choice_prompt",
                 ["anchor"] = "top_left",
-                ["position"] = new JsonArray(365f * scale, 14f * scale),
-                ["size"] = new JsonArray(550f * scale, 34f * scale),
+                ["position"] = new JsonArray(260f * scale, 14f * scale),
+                ["size"] = new JsonArray(760f * scale, 38f * scale),
                 ["text"] = choice.Prompt,
                 ["fontSize"] = MathF.Max(14f, 22f * scale),
                 ["align"] = "left",
@@ -47,12 +55,12 @@ internal sealed class Pal5ChoiceMenu : IDisposable
             children.Add(new JsonObject
             {
                 ["type"] = "button",
-                ["id"] = "choice_" + i,
+                ["id"] = ButtonId(i),
                 ["anchor"] = "top_left",
-                ["position"] = new JsonArray(365f * scale, (52f + 40f * i) * scale),
-                ["size"] = new JsonArray(550f * scale, 36f * scale),
+                ["position"] = new JsonArray(260f * scale, (60f + 76f * i) * scale),
+                ["size"] = new JsonArray(760f * scale, 62f * scale),
                 ["text"] = choice.Options[i],
-                ["fontSize"] = MathF.Max(14f, 20f * scale),
+                ["fontSize"] = MathF.Max(14f, 25f * scale),
                 ["align"] = "left",
                 ["color"] = new JsonArray(0.93, 0.93, 0.86, 1),
                 ["normalColor"] = new JsonArray(0.07f, 0.13f, 0.13f, 0.94f),
@@ -74,7 +82,7 @@ internal sealed class Pal5ChoiceMenu : IDisposable
                         ["id"] = "choice_panel",
                         ["anchor"] = "bottom_center",
                         ["position"] = new JsonArray(0, 0),
-                        ["size"] = new JsonArray(LogicalWidth * scale, 176f * scale),
+                        ["size"] = new JsonArray(LogicalWidth * scale, (68f + 76f * count) * scale),
                         ["color"] = new JsonArray(0.04f, 0.05f, 0.045f, 0.93f),
                         ["child"] = new JsonObject
                         {
@@ -88,22 +96,50 @@ internal sealed class Pal5ChoiceMenu : IDisposable
 
         URuntimeJsonWidget? widget = URuntimeJsonWidgetLibrary.CreateJsonWidget(
             document.ToJsonString(), 130);
-        return widget == null ? null : new Pal5ChoiceMenu(widget);
+        return widget == null ? null : new Pal5ChoiceMenu(widget, count);
+    }
+
+    public bool TryOption(FName id, out int index)
+    {
+        // A cooked FName can return a different display case. Compare the
+        // actual name and number rather than parsing a case-sensitive prefix.
+        for (int i = 0; i < _buttons.Length; i++)
+        {
+            if (id.CompareTo(_buttons[i]) != 0) continue;
+            index = i;
+            return true;
+        }
+        index = -1;
+        return false;
     }
 
     public bool ConsumeClicked(out int index)
     {
-        if (Widget.ConsumeClickedButton(out FName id))
-        {
-            string name = id.ToString();
-            if (name.StartsWith("choice_", StringComparison.Ordinal) &&
-                int.TryParse(name.AsSpan("choice_".Length), out index))
-            {
-                return true;
-            }
-        }
-
         index = -1;
+        if (Widget.ConsumeClickedButton(out var id) && TryOption(id, out index)) return true;
+        // Some mobile viewports consume the pointer before Slate emits
+        // OnClicked. Accept only a fresh press and release on the same row.
+        if (UGameplayStatics.PlatformName is not ("Android" or "IOS") ||
+            UGameplayStatics.GetPlayerController(0) is not { } pc) return false;
+        pc.GetInputTouchState(ETouchIndex.Touch1, out float x, out float y, out bool down);
+        if (!down)
+        {
+            _touchReady = true;
+            index = _pressed;
+            _pressed = -1;
+            return index >= 0;
+        }
+        if (!_touchReady && _pressed < 0) return false;
+        int row = -1;
+        for (int i = 0; i < _buttons.Length; i++)
+            if (Widget.TryGetElementViewportRect(ButtonId(i), out var origin, out var size) &&
+                x >= origin.X && x < origin.X + size.X && y >= origin.Y && y < origin.Y + size.Y)
+            {
+                row = i;
+                break;
+            }
+        if (_touchReady || row != _pressed) _pressed = _touchReady ? row : -1;
+        _touchReady = false;
         return false;
     }
 

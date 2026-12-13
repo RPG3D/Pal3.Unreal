@@ -17,7 +17,7 @@ internal static class Pal4SaveMenuLayout
     private static readonly double[] LabelColor = [0.96, 0.89, 0.74, 1];
     private static readonly double[] ButtonColor = [0.11, 0.22, 0.29, 1];
 
-    public static string Build(double viewportWidth, double viewportHeight)
+    public static string Build(double viewportWidth, double viewportHeight, int manualSlots)
     {
         // Fit the larger design to small PIE/phone viewports. Bake font sizes
         // into JSON instead of render-scaling the text (which blurs glyphs).
@@ -36,7 +36,7 @@ internal static class Pal4SaveMenuLayout
             type = "button", id, text, fontSize = Font(font), align = row ? "left" : "center",
             wrap = row, position = Size(x, y), size = Size(width, height), normalColor = ButtonColor,
         };
-        var slots = Enumerable.Range(0, Pal4SaveStore.ManualSlots + 1)
+        var slots = Enumerable.Range(0, manualSlots + 1)
             .Select(slot => Button($"slot_{slot}", 0, slot * RowSpacing, SlotWidth,
                 height: RowHeight, row: true))
             .ToArray();
@@ -49,7 +49,7 @@ internal static class Pal4SaveMenuLayout
                 target = "save_slots",
                 rowPrefix = "slot_",
                 rowSpacing = RowSpacing * scale,
-                rowCount = Pal4SaveStore.ManualSlots + 1,
+                rowCount = manualSlots + 1,
             },
             root = new
             {

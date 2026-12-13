@@ -242,7 +242,7 @@ internal sealed partial class Pal5SceneView : IDisposable
                     var part = model.Sections[i];
                     Material(data, item.NormalizedPath, part, part.BeamFrame.HasValue ? "beam" : null);
                     if ((i + 1) % 4 == 0)
-                        yield return ((1f + (i + 1f) / model.Sections.Count) / (instances.Length + 2), "正在加载场景贴图");
+                        yield return ((1f + (i + 1f) / model.Sections.Count) / (instances.Length + 2), "正在加载场景模型");
                 }
             }
             var node = new Pal5Node
@@ -420,14 +420,11 @@ internal sealed partial class Pal5SceneView : IDisposable
             BuildProgress = _buildNodes.Count == 0
                 ? 0.85f
                 : 0.65f + 0.20f * _buildNodeCursor / _buildNodes.Count;
-            BuildDetail = _meshPartCursor > 0
-                ? $"场景物件 {_buildNodeCursor + 1}/{_buildNodes.Count}  网格 {_meshPartCursor}"
-                : _buildPartCursor > 0
-                    ? $"场景物件 {_buildNodeCursor + 1}/{_buildNodes.Count}  贴图 {_buildPartCursor}"
-                    : $"场景物件 {_buildNodeCursor}/{_buildNodes.Count}";
+            BuildDetail = $"场景物件 {_buildNodeCursor}/{_buildNodes.Count}";
             if (_buildNodeCursor >= _buildNodes.Count)
             {
                 _placements.Clear();
+                FinishCameraIndex();
                 _buildPhase = BuildPhase.Trees;
             }
             return false;
@@ -674,7 +671,7 @@ internal sealed partial class Pal5SceneView : IDisposable
         return _terrainTextures[textureId] = _textures.Get(data, data.TerrainTexturePath(textureId)).Texture;
     }
 
-    private static List<FVector4> BuildTangents(List<FVector> positions,
+    internal static List<FVector4> BuildTangents(List<FVector> positions,
         List<FVector> normals, List<FVector2D> uv, IList<int> indices)
     {
         int count = positions.Count;
@@ -767,8 +764,6 @@ internal sealed partial class Pal5SceneView : IDisposable
         if (item == null || !item.FilePath.EndsWith(".dff", StringComparison.OrdinalIgnoreCase)) return true;
         StaticModel? model = LoadModel(data, node.AssetId, item.NormalizedPath);
         if (model == null) return true;
-        if (!_titleBuild && _meshPartCursor == 0 && TryPlaceStatic(data, node, item.NormalizedPath, model))
-            return true;
 
         // NOD scale is relative to the DFF root. Scaling the root itself
         // puts the banks below the waterline on downscaled rock instances.
@@ -785,6 +780,13 @@ internal sealed partial class Pal5SceneView : IDisposable
                 nodeMatrix = model.Cards[0].TreeTransform(node, rotation);
                 wood = true;
             }
+        }
+
+        if (!_titleBuild && _meshPartCursor == 0)
+        {
+            if (item.NormalizedPath.Contains("/zhiwu/", StringComparison.OrdinalIgnoreCase))
+                AddCameraPlant(model, nodeMatrix);
+            if (TryPlaceStatic(data, node, item.NormalizedPath, model)) return true;
         }
 
         // A single DFF may describe a whole street. Resume at a section boundary
@@ -978,7 +980,7 @@ internal sealed partial class Pal5SceneView : IDisposable
             if (data.FindAsset(plane.ModelId) is not { } asset ||
                 LoadModel(data, plane.ModelId, asset.NormalizedPath) is not { Sections.Count: > 0 } model)
                 continue;
-            Matrix4x4 transform = Pal5DffUtil.NodeMatrix(plane.Position, plane.Scale, plane.RotationDegrees);
+            Matrix4x4 transform = plane.Transform(model.Root);
             UMaterialInterface? material = Pal5SurfaceMaterial.CreateWaterPlane(plane, waves);
             if (material == null) continue;
             foreach (StaticSection source in model.Sections)
@@ -1347,6 +1349,7 @@ internal sealed partial class Pal5SceneView : IDisposable
 
             float half = card.HalfSize(node);
             Vector3 center = card.WorldCenter(node, rotation);
+            if (!_titleBuild) _canopy.Add(new Vector4(center, half));
             Vector3 outward = center - crown + Vector3.UnitY * 20f;
             // Retail VB 11837622 quantizes the two card weights to hundredths.
             uint seed = Hash((uint)(int)center.X, (uint)(int)center.Z, node.Id);
@@ -1712,6 +1715,11 @@ internal sealed partial class Pal5SceneView : IDisposable
     public void Clear()
     {
         ClearStaticMeshes();
+        _plants.Clear();
+        _plantIndex = null;
+        _canopy.Clear();
+        _canopyIndex = null;
+        ResetCameraArm();
         _objectMeshes.Clear();
         _terrainMeshes.Clear();
         _tileCount = 0;
@@ -1802,6 +1810,7 @@ internal sealed partial class Pal5SceneView : IDisposable
     private sealed class StaticModel(List<StaticSection> sections, List<Pal5TreeCard> cards,
         List<Pal5Spray> spray, Rotor? rotor, Vector3 root)
     {
+        public Plant? CameraPlant { get; set; }
         public Vector3 Root { get; } = root;
         public List<StaticSection> Sections { get; } = sections;
         public List<Pal5TreeCard> Cards { get; } = cards;

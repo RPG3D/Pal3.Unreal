@@ -2,8 +2,14 @@ namespace Pal5.Core.Game
 {
     using System;
     using System.Collections.Generic;
+    using System.Linq;
     using System.Numerics;
     using Pal5.Core.Formats;
+
+    public readonly record struct Pal5MapEvent(uint Script, Vector2 Center, float Radius, double[]? Arguments = null)
+    {
+        public bool Contains(Vector2 position) => Vector2.DistanceSquared(position, Center) <= Radius * Radius;
+    }
 
     public abstract class Pal5ActorState
     {
@@ -26,6 +32,7 @@ namespace Pal5.Core.Game
     {
         public int Handle { get; init; }
         public int NpcId { get; init; }
+        public Dictionary<int, int>? RefItems { get; internal set; }
         public Vector3? MoveTarget;
         public float Speed = 90f;
         internal float MoveSpeed;
@@ -74,7 +81,7 @@ namespace Pal5.Core.Game
     /// PAL5 story state and command implementations. The Lua bridge calls
     /// these methods; the frontend polls the public state each frame.
     /// </summary>
-    public sealed class Pal5ScriptContext
+    public sealed partial class Pal5ScriptContext
     {
         private readonly Dictionary<int, int> _flags = new();
         private readonly Dictionary<int, Pal5NpcState> _npcs = new();
@@ -110,6 +117,7 @@ namespace Pal5.Core.Game
         public IReadOnlyDictionary<int, Pal5PlayerState> Players => _players;
         public IReadOnlyDictionary<int, int> Flags => _flags;
 
+        public Vector3? FollowAnchor { get; private set; }
         public Vector3 CameraEye { get; private set; }
         public Vector3 CameraLook { get; private set; }
         public float FadeAlpha => _fadeAlpha;
@@ -123,6 +131,7 @@ namespace Pal5.Core.Game
         public string? MainQuestHint => _mainQuestId == 0 ? null : Data.Config.QuestHint(_mainQuestId);
         public int NameSeId { get; private set; }
         public int NameSeRevision { get; private set; }
+        public float MusicVolume { get; private set; }
         public int MusicId { get; private set; } = -1;
         public int MovieId { get; private set; } = -1;
         public bool MoviePlaying { get; private set; }
@@ -265,6 +274,7 @@ namespace Pal5.Core.Game
         {
             int id = (int)musicId;
             MusicId = id;
+            MusicVolume = (float)volume;
             MusicRequested?.Invoke(id, (float)volume);
         }
 
@@ -310,7 +320,7 @@ namespace Pal5.Core.Game
 
         public void PlayerCreate(double modelId, double x, double z)
         {
-            var position = new Vector3((float)x, Scene?.HeightAt((float)x, (float)z) ?? 0f, (float)z);
+            var position = new Vector3((float)x, Scene?.ActorHeightAt((float)x, (float)z) ?? 0f, (float)z);
             var player = new Pal5PlayerState { ModelId = (int)modelId, Position = position };
             _players[player.ModelId] = player;
             PlayAnimation(player, player.IdleAnimation);
@@ -323,14 +333,14 @@ namespace Pal5.Core.Game
             {
                 if (player.ModelId == 1)
                 {
-                    float y = Scene?.HeightAt((float)x, (float)z) ?? 0f;
+                    float y = Scene?.ActorHeightAt((float)x, (float)z) ?? 0f;
                     player.Position = new Vector3((float)x, y, (float)z);
                 }
                 else
                 {
                     float px = (float)x + player.FormationOffset.X;
                     float pz = (float)z + player.FormationOffset.Z;
-                    player.Position = new Vector3(px, Scene?.HeightAt(px, pz) ?? 0f, pz);
+                    player.Position = new Vector3(px, Scene?.ActorHeightAt(px, pz) ?? 0f, pz);
                 }
             }
         }
@@ -340,7 +350,7 @@ namespace Pal5.Core.Game
         public void PlayerMoveTo(double x, double z, bool backwards = false)
         {
             if (!_players.TryGetValue(1, out Pal5PlayerState? leader)) return;
-            var target = new Vector3((float)x, Scene?.HeightAt((float)x, (float)z) ?? 0f, (float)z);
+            var target = new Vector3((float)x, Scene?.ActorHeightAt((float)x, (float)z) ?? 0f, (float)z);
             if (!backwards)
                 leader.Facing = NormalizeFacing(target.X - leader.Position.X, target.Z - leader.Position.Z);
             _playerMoveTarget = target;
@@ -410,9 +420,12 @@ namespace Pal5.Core.Game
         public Pal5Trail? Trail { get; private set; }
         public uint? StoryTrigger { get; private set; }
         public uint? ExitTrigger { get; private set; }
-        public bool CanExplore => PlayerControlled && Finished && (StoryTrigger != null || ExitTrigger != null) &&
+        // Lua owns movement permission. A missing local story or exit must
+        // never disable the stick after Control(1).
+        public bool CanExplore => PlayerControlled && Finished && Scene != null &&
+            _players.TryGetValue(1, out var leader) && leader.Visible &&
             Dialog == null && Choice == null && !MoviePlaying;
-        private uint? _insideEvent;
+        private readonly HashSet<int> _insideEvents = new();
         private Vector2 _walkForward;
 
         public void PlayerControl(double on)
@@ -433,19 +446,28 @@ namespace Pal5.Core.Game
             uint script = route.Script;
             if (script == 0 && profile == Pal5Profile.Original)
                 script = Pal5StoryFlow.ByProgress(StoryProgress);
-            uint exit = profile.Exit(Scene.Name);
-            if (_events.ContainsKey(exit)) ExitTrigger = exit;
-            if (!_events.ContainsKey(script) && ExitTrigger == null) return;
+            // These two IDs are hints for debug playback. Physical movement
+            // dispatches the actual registration, including its arguments.
+            uint? exit = Pal5StoryPoint.For(profile).FirstOrDefault(p =>
+                p.Map == Scene.MapId && p.Progress == StoryProgress)?.DebugExit;
+            if (exit.HasValue && _events.Any(e => e.Script == exit)) ExitTrigger = exit;
+            _walkForward = NormalizeFacing(CameraLook.X - CameraEye.X, CameraLook.Z - CameraEye.Z);
             if (route.Trail != null)
             {
                 if (Scene.Paths == null || !Scene.Paths.Tracks.TryGetValue(route.Trail, out var path) ||
                     path.Points.Length < 2) return;
                 Trail = new Pal5Trail(Scene, path.Points, player.Position);
             }
-            _walkForward = NormalizeFacing(CameraLook.X - CameraEye.X, CameraLook.Z - CameraEye.Z);
             // Resolve static geometry at handoff, before the first input.
             _ = Scene.CollisionMesh;
-            if (_events.ContainsKey(script)) StoryTrigger = script;
+            _ = Scene.WalkGrid;
+            if (_events.Any(e => e.Script == script)) StoryTrigger = script;
+            // A spawn, restore or scripted reposition inside a door is not an
+            // entry. Wait for the player to leave that region and re-enter.
+            _insideEvents.Clear();
+            var spawn = new Vector2(player.Position.X, player.Position.Z);
+            for (int i = 0; i < _events.Count; i++)
+                if (_events[i].Contains(spawn)) _insideEvents.Add(i);
         }
 
         public void TurnCamera(float radians)
@@ -456,20 +478,21 @@ namespace Pal5.Core.Game
 
         // Return a script only on entering its registered radius. Movement
         // remains in the core so CLI, RC, touch and keyboard share the same steps.
-        public uint? MovePlayer(Vector2 input, float dt)
+        public Pal5MapEvent? MovePlayer(Vector2 input, float dt)
         {
             if (!CanExplore || Scene == null || !_players.TryGetValue(1, out var actor)) return null;
             var old = actor.Position;
             if (input.LengthSquared() > 0.01f)
             {
                 dt = Math.Clamp(dt, 0, 0.1f);
-                if (Trail != null) actor.Position = Trail.Step(Scene, old, input, dt);
+                if (input.LengthSquared() > 1) input = Vector2.Normalize(input);
+                Vector2 step = input * (Data.Profile.ManualMoveSpeed * dt);
+                if (Trail != null) actor.Position = Trail.Step(Scene, old, step);
                 else
                 {
                     // Local exploration around the handoff, without a path rail.
-                    if (input.LengthSquared() > 1) input = Vector2.Normalize(input);
                     var right = new Vector2(-_walkForward.Y, _walkForward.X);
-                    var delta = (_walkForward * input.Y + right * input.X) * (165 * dt);
+                    var delta = _walkForward * step.Y + right * step.X;
                     actor.Position = Scene.MoveAndSlide(old, delta);
                 }
             }
@@ -506,18 +529,18 @@ namespace Pal5.Core.Game
             // Keep the follow camera out of the sloping terrain.
             eye.Y = Math.Max(eye.Y, Scene.HeightAt(eye.X, eye.Z) + 55);
             SetCameraPose(eye, focus + new Vector3(forward.X * 45, 0, forward.Y * 45));
-            uint? current = EventAt(StoryTrigger, point) ?? EventAt(ExitTrigger, point);
-            if (_insideEvent == current) return null;
-            _insideEvent = current;
-            return current;
-        }
-
-        private uint? EventAt(uint? script, Vector2 point)
-        {
-            if (script is not uint id) return null;
-            foreach (var gate in _events[id])
-                if (Vector2.DistanceSquared(point, gate.Center) <= gate.Radius * gate.Radius) return id;
-            return null;
+            FollowAnchor = actor.Position;
+            // One event per entry. Track registrations, not just script IDs:
+            // different doors may call the same Lua function with different IDs.
+            Pal5MapEvent? entered = null;
+            for (int i = 0; i < _events.Count; i++)
+            {
+                var gate = _events[i];
+                if (!gate.Contains(point)) _insideEvents.Remove(i);
+                else if (_insideEvents.Add(i) && (!entered.HasValue || gate.Script == StoryTrigger))
+                    entered = gate;
+            }
+            return entered;
         }
 
         public double PlayerIsInTeam(double modelId) => _players.ContainsKey((int)modelId) ? 1 : 0;
@@ -553,7 +576,7 @@ namespace Pal5.Core.Game
             _players[id] = new Pal5PlayerState
             {
                 ModelId = id,
-                Position = new Vector3(fx, Scene?.HeightAt(fx, fz) ?? 0f, fz),
+                Position = new Vector3(fx, Scene?.ActorHeightAt(fx, fz) ?? 0f, fz),
                 FormationOffset = offset,
             };
             PlayAnimation(_players[id], _players[id].IdleAnimation);
@@ -567,14 +590,14 @@ namespace Pal5.Core.Game
         // ---- npc ----------------------------------------------------
 
         public void NpcCreate(double npcId, double handle, double x, double z) =>
-            NpcCreateFloat(npcId, handle, x, Scene?.HeightAt((float)x, (float)z) ?? 0f, z);
+            NpcCreateFloat(npcId, handle, x, Scene?.ActorHeightAt((float)x, (float)z) ?? 0f, z);
 
         public void NpcSetPos(double handle, double x, double z)
         {
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
             npc.MoveTarget = null;
             if (npc.MovingAnimation) PlayAnimation(npc, npc.IdleAnimation);
-            npc.Position = new Vector3((float)x, Scene?.HeightAt((float)x, (float)z) ?? 0f, (float)z);
+            npc.Position = new Vector3((float)x, Scene?.ActorHeightAt((float)x, (float)z) ?? 0f, (float)z);
         }
 
         public void NpcSetPos3D(double handle, double x, double y, double z)
@@ -592,7 +615,7 @@ namespace Pal5.Core.Game
             EndTurn(npc);
             if (!backwards) npc.Facing = NormalizeFacing(fx - npc.Position.X, fz - npc.Position.Z);
             npc.FloatingMove = false;
-            npc.MoveTarget = new Vector3(fx, Scene?.HeightAt(fx, fz) ?? 0f, fz);
+            npc.MoveTarget = new Vector3(fx, Scene?.ActorHeightAt(fx, fz) ?? 0f, fz);
             npc.MoveSpeed = run ? MathF.Max(npc.Speed, 150f) : npc.Speed;
             PlayAnimation(npc, run ? 202 : 201, moving: true);
         }
@@ -631,10 +654,13 @@ namespace Pal5.Core.Game
 
         public void NpcAddRefItem(double handle, double slot, double modelId)
         {
+            if (modelId > 0 && _npcs.TryGetValue((int)handle, out var npc))
+                (npc.RefItems ??= new())[(int)slot] = (int)modelId;
         }
 
         public void NpcRemoveRefItem(double handle, double slot)
         {
+            if (_npcs.TryGetValue((int)handle, out var npc)) npc.RefItems?.Remove((int)slot);
         }
 
         public void NpcFloatTo(double handle, double x, double y, double z)
@@ -995,7 +1021,7 @@ namespace Pal5.Core.Game
                 return;
             }
 
-            // Retail passes (result flag, speaker, prompt, option 1, option 2, option 3).
+            // Retail passes (result flag, callback script, prompt, option 1, option 2, option 3).
             // Two-way choices reference an empty string for the final slot.
             int flagId = (int)values[0];
             int questionId = (int)values[2];
@@ -1004,7 +1030,7 @@ namespace Pal5.Core.Game
             {
                 int optionId = (int)values[i];
                 if (optionId <= 0) continue;
-                string text = Data.Config.String(optionId) ?? optionId.ToString();
+                string text = CleanDialogMarkup(Data.Config.String(optionId) ?? optionId.ToString());
                 text = text.Trim().TrimStart('◇', '◆');
                 if (text.Length > 0) options.Add(text);
             }
@@ -1015,7 +1041,7 @@ namespace Pal5.Core.Game
                 return;
             }
 
-            string prompt = Data.Config.String(questionId) ?? string.Empty;
+            string prompt = CleanDialogMarkup(Data.Config.String(questionId) ?? string.Empty);
             Choice = new Pal5ChoiceState
             {
                 Prompt = prompt.Trim().TrimStart('◇', '◆'),
@@ -1075,7 +1101,7 @@ namespace Pal5.Core.Game
         // ---- map ----------------------------------------------------
 
         public int StoryProgress => (int)FlagGet(Data.Profile.StoryFlag);
-        internal uint MapScript => Scene?.Info is { } info && Data.Profile.Initializes(info.Name, StoryProgress)
+        internal uint MapScript => Scene?.Info is { ScriptId: > 0 } info && Data.Scripts.Find(info.ScriptId) != null
             ? info.ScriptId : 0;
 
         public void MapChangeNoScript(double variant, double mapId) => LoadScene((int)mapId);
@@ -1106,13 +1132,13 @@ namespace Pal5.Core.Game
             WeatherRevision++;
         }
 
-        private readonly Dictionary<uint, List<(Vector2 Center, float Radius)>> _events = new();
+        private readonly List<Pal5MapEvent> _events = new();
+        public int EventCount => _events.Count;
 
-        public void MapAddEvent(double x, double z, double radius, double script)
+        public void MapAddEvent(double x, double z, double radius, double script, double[]? arguments = null)
         {
-            if (radius <= 0 || script <= 0) return;
-            if (!_events.TryGetValue((uint)script, out var gates)) _events[(uint)script] = gates = new();
-            gates.Add((new Vector2((float)x, (float)z), (float)radius));
+            if (radius <= 0 || script <= 0 || Data.Scripts.Find((uint)script) == null) return;
+            _events.Add(new((uint)script, new((float)x, (float)z), (float)radius, arguments));
         }
 
         private void LoadScene(int mapId)
@@ -1130,18 +1156,21 @@ namespace Pal5.Core.Game
         {
             _events.Clear();
             Trail = null;
-            StoryTrigger = ExitTrigger = _insideEvent = null;
+            _insideEvents.Clear();
+            StoryTrigger = ExitTrigger = null;
             if (MapScript != 0) _npcs.Clear();
         }
 
         private void NotifySceneChanged()
         {
+            FollowAnchor = null;
             SceneVersion++;
             SceneChanged?.Invoke();
         }
 
         private void ApplyCamera(Vector3 eye, Vector3 look)
         {
+            FollowAnchor = null;
             CameraEye = eye;
             CameraLook = look;
         }
@@ -1169,7 +1198,7 @@ namespace Pal5.Core.Game
             if (!_players.TryGetValue(1, out Pal5PlayerState? leader)) return;
 
             Vector3 delta = target - leader.Position;
-            if (Scene?.IndoorFloor != null) delta.Y = 0;
+            if (Scene != null) delta.Y = 0;
             float distance = delta.Length();
             float step = _playerMoveSpeed * deltaSeconds;
             if (step >= distance || distance < 0.001f)
@@ -1180,8 +1209,8 @@ namespace Pal5.Core.Game
             else
             {
                 leader.Position += delta * (step / distance);
-                if (Scene?.IndoorFloor?.Sample(leader.Position.X, leader.Position.Z) is float floor)
-                    leader.Position.Y = floor;
+                if (Scene != null)
+                    leader.Position.Y = Scene.ActorHeightAt(leader.Position.X, leader.Position.Z, leader.Position.Y);
             }
 
             foreach (Pal5PlayerState player in _players.Values)
@@ -1189,7 +1218,7 @@ namespace Pal5.Core.Game
                 if (player.ModelId == 1) continue;
                 float px = leader.Position.X + player.FormationOffset.X;
                 float pz = leader.Position.Z + player.FormationOffset.Z;
-                player.Position = new Vector3(px, Scene?.HeightAt(px, pz) ?? 0f, pz);
+                player.Position = new Vector3(px, Scene?.ActorHeightAt(px, pz) ?? 0f, pz);
             }
         }
 
@@ -1218,8 +1247,8 @@ namespace Pal5.Core.Game
                 if (npc.MoveTarget is Vector3 target)
                 {
                     Vector3 delta = target - npc.Position;
-                    var floor = npc.FloatingMove ? null : Scene?.IndoorFloor;
-                    if (floor != null) delta.Y = 0;
+                    bool grounded = !npc.FloatingMove && Scene != null;
+                    if (grounded) delta.Y = 0;
                     float distance = delta.Length();
                     float step = npc.MoveSpeed * deltaSeconds;
                     if (step >= distance || distance < 0.001f)
@@ -1231,7 +1260,8 @@ namespace Pal5.Core.Game
                     else
                     {
                         npc.Position += delta * (step / distance);
-                        if (floor?.Sample(npc.Position.X, npc.Position.Z) is float y) npc.Position.Y = y;
+                        if (grounded)
+                            npc.Position.Y = Scene!.ActorHeightAt(npc.Position.X, npc.Position.Z, npc.Position.Y);
                     }
                 }
 
@@ -1308,6 +1338,14 @@ namespace Pal5.Core.Game
                     }
                 }
 
+                // str.xml represents a line break with two literal characters.
+                // Preserve existing newlines and unrelated backslash sequences.
+                if (text[i] == '\\' && i + 1 < text.Length && text[i + 1] == 'n')
+                {
+                    result.Append('\n');
+                    i++;
+                    continue;
+                }
                 result.Append(text[i]);
             }
 

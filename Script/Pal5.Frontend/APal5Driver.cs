@@ -53,6 +53,7 @@ public partial class APal5Driver : AActor
     private Vector2 _remoteMove;
     private float _remoteSeconds;
     private bool _manualRoad;
+    private bool _avoidObstacles = true;
     private IEnumerator<(float Progress, string Detail)>? _titleBuild;
     private string? _titleIndexStats;
     private Vector3 _titleEye;
@@ -142,6 +143,13 @@ public partial class APal5Driver : AActor
                 return;
             }
 
+            if (_pauseMenu != null)
+            {
+                TickPauseMenu();
+                _audio?.Tick(dt);
+                return;
+            }
+
             if (_titleMenu != null)
             {
                 TickTitleActors(dt);
@@ -155,18 +163,9 @@ public partial class APal5Driver : AActor
                 return;
             }
 
-            if (_pauseMenu != null)
-            {
-                TickPauseMenu(dt);
-                _audio?.Tick(dt);
-                return;
-            }
-
-            if (PauseRequested())
+            if (CanOpenMenu && PauseRequested())
             {
                 OpenPause();
-                TickPauseMenu(dt);
-                _audio?.Tick(dt);
                 return;
             }
 
@@ -183,7 +182,11 @@ public partial class APal5Driver : AActor
             SyncChoiceMenu();
             // RC fast-forward can finish a script before its new scene is
             // built. Never enqueue a follow-up during that handoff.
-            if (!_dismissSceneCover && _context.SceneVersion == _shownSceneVersion && !TickPlayerControl(dt)) AdvanceStory(dt);
+            if (!_dismissSceneCover && _context.SceneVersion == _shownSceneVersion && !_actorLoading)
+            {
+                AutoSave();
+                if (!TickPlayerControl(dt)) AdvanceStory(dt);
+            }
             _audio?.Tick(dt);
             if (_context.MoviePlaying && _movies != null && !_movies.Tick()) _context.EndMovie();
             // NewGame can wait on a fade/movie before selecting its first
@@ -231,7 +234,7 @@ public partial class APal5Driver : AActor
         base.EndPlay(endPlayReason);
     }
 
-    internal void StartStory(Pal5GameData data)
+    internal void StartStory(Pal5GameData data, bool forceTitle = false)
     {
         DisposeSession();
         _data = data;
@@ -240,26 +243,10 @@ public partial class APal5Driver : AActor
         _context = new Pal5ScriptContext(_data);
         _context.AutoAdvanceDialogs = false;
         _director = new Pal5LuaDirector(_context);
-        // The opening movie is skipped until Bink playback is wired; the
-        // script's WaitForCgEnd then completes immediately.
-        _context.MovieRequested += id =>
-        {
-            // The opening CG is 136 MiB of Bink 1; conversion is opt-in until
-            // the cached MP4 path has been validated on a clean machine.
-            if (Environment.GetEnvironmentVariable("PAL5_PLAY_CG") == "1") _movies.Play(id);
-            else _context.EndMovie();
-        };
-        _context.MusicRequested += (id, volume) => _audio.PlayMusic(id, volume);
-        _context.MusicFadeInRequested += milliseconds => _audio.FadeIn(milliseconds);
-        _context.MusicFadeOutRequested += milliseconds => _audio.FadeOut(milliseconds);
-        _context.SoundRequested += (id, volume) => _audio.PlaySound(id, volume);
-        _context.SoundLoopRequested += (id, volume) => _audio.PlaySoundLoop(id, volume);
-        _context.SceneChanged += _audio.StopLoop;
-        _context.VoiceRequested += stringId =>
-        {
-            if (!_director.FastForward) _audio.PlayVoice(stringId);
-        };
-        _context.VoiceStopRequested += _audio.StopVoice;
+        _saves = new Pal5SaveStore(data);
+        _volumes = _saves.ReadAudio();
+        ApplyVolumes(false);
+        BindStoryAudio();
         float.TryParse(Environment.GetEnvironmentVariable("PAL5_AUTO_DIALOG_SECONDS"),
             System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture,
             out _autoDialogSeconds);
@@ -276,11 +263,33 @@ public partial class APal5Driver : AActor
         _started = true;
         // Automation (PAL5_AUTO_STORY=0) drives scripts directly and must not
         // block on the interactive title menu.
-        if (storyMode != "0")
+        if (forceTitle || storyMode != "0")
         {
             StartTitleScene();
         }
         UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] story started from {_data.Vfs.Root}");
+    }
+
+    private void BindStoryAudio()
+    {
+        _context!.MovieRequested += id =>
+        {
+            // The opening CG is 136 MiB of Bink 1; conversion is opt-in until
+            // the cached MP4 path has been validated on a clean machine.
+            if (Environment.GetEnvironmentVariable("PAL5_PLAY_CG") == "1") _movies!.Play(id);
+            else _context.EndMovie();
+        };
+        _context.MusicRequested += (id, volume) => _audio!.PlayMusic(id, volume);
+        _context.MusicFadeInRequested += milliseconds => _audio!.FadeIn(milliseconds);
+        _context.MusicFadeOutRequested += milliseconds => _audio!.FadeOut(milliseconds);
+        _context.SoundRequested += (id, volume) => _audio!.PlaySound(id, volume);
+        _context.SoundLoopRequested += (id, volume) => _audio!.PlaySoundLoop(id, volume);
+        _context.SceneChanged += _audio!.StopLoop;
+        _context.VoiceRequested += stringId =>
+        {
+            if (!_director!.FastForward) _audio!.PlayVoice(stringId);
+        };
+        _context.VoiceStopRequested += _audio!.StopVoice;
     }
 
     private void SpawnCamera()
@@ -701,6 +710,26 @@ public partial class APal5Driver : AActor
         if (_context == null || _camera == null) return;
         Vector3 eye = _context.CameraEye;
         Vector3 look = _context.CameraLook;
+        if (_avoidObstacles && !_titleOrbit && _sceneView != null && _context.Scene is { } scene &&
+            _context.FollowAnchor is Vector3 follow)
+        {
+            // Some prompts use a visible stand-in at the trigger center and
+            // leave the gameplay camera active until the choice is resolved.
+            if (_context.IsChoiceOpen && _context.Players.TryGetValue(1, out var player) && !player.Visible)
+            {
+                foreach (var npc in _context.Npcs.Values)
+                {
+                    if (!npc.Visible || npc.ModelId != player.ModelId ||
+                        Vector3.DistanceSquared(follow, npc.Position) > 100 * 100) continue;
+                    eye += npc.Position - follow;
+                    look += npc.Position - follow;
+                    follow = npc.Position;
+                    break;
+                }
+            }
+            _sceneView.ResolveCamera(follow, scene, deltaTime, ref eye, ref look);
+        }
+        else _sceneView?.ResetCameraArm();
         if (_context.ShakeSeconds > 0f)
         {
             float t = _elapsed * 31f;
@@ -824,7 +853,7 @@ public partial class APal5Driver : AActor
         // or scene callbacks survive cancellation of this iterator.
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         var index = Task.Run(data.PrepareTextureIndex);
-        while (!index.IsCompleted) yield return (0f, "正在索引贴图");
+        while (!index.IsCompleted) yield return (0f, "正在准备场景");
         int count = index.GetAwaiter().GetResult();
         double ms = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         _titleIndexStats = $"Pal5.Load.TextureIndex files={count} elapsedMs={ms:F1}";
@@ -1437,79 +1466,6 @@ public partial class APal5Driver : AActor
         return escape || (_hud?.ConsumeMenuClick() ?? false);
     }
 
-    private void OpenPause()
-    {
-        if (_pauseMenu != null || _audio == null) return;
-        _pauseMenu = Pal5PauseMenu.Create(_audio.MusicGain, _audio.VoiceGain,
-            UWidgetLayoutLibrary.ViewportSize.X, _autoStory);
-    }
-
-    private void ClosePause()
-    {
-        _pauseMenu?.Dispose();
-        _pauseMenu = null;
-    }
-
-    private void TickPauseMenu(float deltaTime)
-    {
-        if (_pauseMenu == null) return;
-        APlayerController? controller = UGameplayStatics.GetPlayerController(0);
-        if (controller != null && controller.WasInputKeyJustPressed(Keys.Escape))
-        {
-            ClosePause();
-            return;
-        }
-
-        if (!_pauseMenu.ConsumeClicked(out string action)) return;
-        switch (action)
-        {
-            case Pal5PauseMenu.Resume:
-                ClosePause();
-                return;
-            case Pal5PauseMenu.AutoStory:
-                SetAutoStory(!_autoStory);
-                ClosePause();
-                return;
-            case Pal5PauseMenu.OpenSettings:
-                _pauseMenu.ShowSettings(true);
-                return;
-            case Pal5PauseMenu.Back:
-                _pauseMenu.ShowSettings(false);
-                return;
-            case Pal5PauseMenu.MusicDown:
-                AdjustMusic(-0.1f);
-                return;
-            case Pal5PauseMenu.MusicUp:
-                AdjustMusic(0.1f);
-                return;
-            case Pal5PauseMenu.VoiceDown:
-                AdjustVoice(-0.1f);
-                return;
-            case Pal5PauseMenu.VoiceUp:
-                AdjustVoice(0.1f);
-                return;
-            case Pal5PauseMenu.Launcher:
-            case Pal5PauseMenu.Quit:
-                ClosePause();
-                _returnToLauncher = true;
-                return;
-        }
-    }
-
-    private void AdjustMusic(float delta)
-    {
-        if (_audio == null || _pauseMenu == null) return;
-        _audio.SetMusicGain(_audio.MusicGain + delta);
-        _pauseMenu.SetVolumes(_audio.MusicGain, _audio.VoiceGain);
-    }
-
-    private void AdjustVoice(float delta)
-    {
-        if (_audio == null || _pauseMenu == null) return;
-        _audio.SetVoiceGain(_audio.VoiceGain + delta);
-        _pauseMenu.SetVolumes(_audio.MusicGain, _audio.VoiceGain);
-    }
-
     private void SyncChoiceMenu()
     {
         if (_context?.Choice is not { } choice)
@@ -1571,7 +1527,7 @@ public partial class APal5Driver : AActor
                     menu.SetStatus("仙剑起源尚未开放。");
                     return;
                 case Pal5TitleMenu.LoadGame:
-                    menu.SetStatus("存档/读档尚未实现（剧情流程优先）。");
+                    OpenPause();
                     return;
                 case Pal5TitleMenu.Gallery:
                     menu.SetStatus("前尘忆梦回廊尚未实现。");
@@ -1630,10 +1586,8 @@ public partial class APal5Driver : AActor
             dt = Math.Min(dt, _remoteSeconds);
             _remoteSeconds -= dt;
         }
-        if (_context!.MovePlayer(axis, dt) is uint script && _director!.StartScript(script))
+        if (_director!.MovePlayer(axis, dt) is uint script)
         {
-            _context.PlayerStop();
-            if (script == _context.StoryTrigger) _startedStoryScripts.Add(script);
             _nextStoryScript = null;
             _remoteSeconds = 0;
             _manualRoad = false;
@@ -1772,6 +1726,9 @@ public partial class APal5Driver : AActor
                         "" or "status" => CaptureStatus(),
                         _ => "usage: freeze [1|0|status]",
                     };
+                case "camera-avoid":
+                    if (argument is "on" or "off") _avoidObstacles = argument == "on";
+                    return $"enabled={_avoidObstacles} arm={_sceneView?.CameraArm:0.000}";
                 case "skinning":
                     switch (argument.Trim().ToLowerInvariant())
                     {
@@ -1842,6 +1799,8 @@ public partial class APal5Driver : AActor
                         }
                         return "bad flag";
                     }
+                case "game-menu":
+                    return MenuAction(argument);
                 case "pause":
                     if (_pauseMenu != null) ClosePause();
                     else OpenPause();
@@ -1869,13 +1828,16 @@ public partial class APal5Driver : AActor
                     _context.UiDialogChoose(new double[] { 20503, 24802, 72170, 72171, 72172, 70148 });
                     return "choice";
                 case "choice-pick":
-                    if (_context == null) return "not started";
-                    _context.ResolveChoice(int.TryParse(argument, out int pick) ? pick : 0);
+                    if (_context?.Choice == null || _choiceMenu == null) return "no choice";
+                    if (!int.TryParse(argument, out int pick) &&
+                        !_choiceMenu.TryOption(new UnrealSharp.Core.FName(argument), out pick))
+                        return "bad choice";
+                    if ((uint)pick >= _context.Choice.Options.Count) return "bad choice";
+                    _context.ResolveChoice(pick);
                     return "picked";
                 case "pause-settings":
                     if (_pauseMenu == null) return "no pause menu";
-                    _pauseMenu.ShowSettings(true);
-                    return "settings";
+                    return MenuAction("pal4_menu_audio") == "ok" ? "settings" : "unavailable";
                 case "title-skip":
                     if (_titleMenu == null) return "no title menu";
                     StartFromTitle();
@@ -2002,6 +1964,7 @@ public partial class APal5Driver : AActor
                $"look={_context.CameraLook.X:0},{_context.CameraLook.Y:0},{_context.CameraLook.Z:0} " +
                $"flag{_context.Data.Profile.StoryFlag}={_context.StoryProgress} finished={_context.Finished} " +
                $"lastmsg='{_context.LastMessage}' filter={_context.FilterTextureId} " +
+               $"events={_context.EventCount} choices={_context.Choice?.Options.Count ?? 0} menu={_pauseMenu?.Page ?? "none"} seeking={(_seek == null ? 0 : 1)} " +
                $"quest={_context.QuestId} party={_context.Players.Count} trigger={_context.StoryTrigger ?? 0} exit={_context.ExitTrigger ?? 0} " +
                (_director?.Error is { } error ? $"error='{error.Message}' " : "") +
                $"control={(_manualRoad ? 1 : 0)} {player} loading={(_sceneLoading || _dismissSceneCover || _titleBuild != null ? 1 : 0)} {CaptureStatus()}";
@@ -2190,6 +2153,8 @@ public partial class APal5Driver : AActor
         _levelMeshes.Clear();
         _levelLightingSuppressed = false;
         _started = false;
+        _saves = null;
+        _autoSaved = null;
         _context = null;
         _data = null;
     }

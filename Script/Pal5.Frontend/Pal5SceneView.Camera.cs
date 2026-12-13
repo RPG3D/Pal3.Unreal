@@ -1,0 +1,149 @@
+namespace ManagedSharpDemo;
+
+using System.Numerics;
+using Pal.SceneRuntime;
+using Pal5.Core.Game;
+
+internal sealed partial class Pal5SceneView
+{
+    // CTR deliberately excludes canopy cards. Index their unbent centers
+    // during scene upload; the view-facing quads rotate with the camera.
+    private readonly List<Vector4> _canopy = new();
+    private StaticBvh? _canopyIndex;
+    // Willow branches and trunks are ordinary mesh sections. Keep one
+    // local-space query mesh per asset and transform rays, not triangles.
+    private sealed record Plant(TriangleMesh Mesh, Bounds3 Bounds);
+    private readonly record struct Placement(Plant Plant, Matrix4x4 Inverse, Bounds3 World);
+    private readonly List<Placement> _plants = new();
+    private StaticBvh? _plantIndex;
+
+    private void AddCameraPlant(StaticModel model, Matrix4x4 transform)
+    {
+        if (model.Sections.Count == 0 || !Matrix4x4.Invert(transform, out var inverse)) return;
+        if (model.CameraPlant == null)
+        {
+            var faces = new List<Triangle3>();
+            var bounds = new Bounds3(new(float.PositiveInfinity), new(float.NegativeInfinity));
+            foreach (var section in model.Sections)
+            {
+                if (section.BeamFrame.HasValue || section.Flow.HasValue) continue;
+                var p = section.Positions;
+                var indices = section.Triangles;
+                for (int i = 0; i < indices.Length; i += 3)
+                    faces.Add(new(p[indices[i]], p[indices[i + 1]], p[indices[i + 2]]));
+                foreach (var point in p) bounds = bounds.Include(point);
+            }
+            if (faces.Count == 0) return;
+            model.CameraPlant = new(new TriangleMesh(faces), bounds);
+        }
+        var plant = model.CameraPlant;
+        var box = plant.Bounds;
+        Vector3 center = Vector3.Transform((box.Max + box.Min) * 0.5f, transform);
+        Vector3 size = (box.Max - box.Min) * 0.5f;
+        Vector3 extent = Vector3.Abs(Vector3.TransformNormal(Vector3.UnitX, transform)) * size.X +
+            Vector3.Abs(Vector3.TransformNormal(Vector3.UnitY, transform)) * size.Y +
+            Vector3.Abs(Vector3.TransformNormal(Vector3.UnitZ, transform)) * size.Z;
+        _plants.Add(new(plant, inverse, new(center - extent, center + extent)));
+    }
+
+    private float _cameraArm = 1;
+    private float _returnDelay;
+    private Vector3 _previousTarget;
+    private Vector3 _previousEye, _previousLook;
+    private float _clearArm = 1;
+
+    private void FinishCameraIndex()
+    {
+        if (_plants.Count != 0) _plantIndex = new StaticBvh(_plants.Select(p => p.World).ToArray());
+        if (_canopy.Count == 0) return;
+        var bounds = new Bounds3[_canopy.Count];
+        for (int i = 0; i < bounds.Length; i++)
+        {
+            Vector4 card = _canopy[i];
+            Vector3 p = new(card.X, card.Y, card.Z);
+            var extents = new Vector3(card.W * 1.42f);
+            bounds[i] = new(p - extents, p + extents);
+        }
+        _canopyIndex = new StaticBvh(bounds);
+    }
+
+    private float ClearCameraArm(Vector3 target, Vector3 eye, Vector3 look, TriangleMesh collision)
+    {
+        Vector3 ray = eye - target;
+        float distance = ray.Length();
+        if (distance < 1) return 1;
+        Vector3 view = Vector3.Normalize(eye - look);
+        Vector3 right = Vector3.Normalize(Vector3.Cross(view, Vector3.UnitY));
+        Vector3 up = Vector3.Cross(right, view);
+        float clear = 1;
+        // Only trace the visual camera; invisible map barriers never block it.
+        if (collision.Trace(target, eye, out var hit, static f => (f.Surface & 0xffff) == 2))
+            clear = Math.Min(clear, hit.Fraction - 12 / distance);
+
+        var span = Bounds3.Between(target, eye);
+        if (_plantIndex != null)
+        {
+            foreach (int index in _plantIndex.Query(span))
+            {
+                var placement = _plants[index];
+                if (!placement.World.Overlaps(span)) continue;
+                var from = Vector3.Transform(target, placement.Inverse);
+                var to = Vector3.Transform(eye, placement.Inverse);
+                if (placement.Plant.Mesh.Trace(from, to, out var branch))
+                    clear = Math.Min(clear, branch.Fraction - 10 / distance);
+            }
+        }
+        if (_canopyIndex != null)
+        {
+            var padding = new Vector3(16);
+            float depth = Vector3.Dot(ray, view);
+            foreach (int index in _canopyIndex.Query(new(span.Min - padding, span.Max + padding)))
+            {
+                Vector4 card = _canopy[index];
+                var delta = new Vector3(card.X, card.Y, card.Z) - target;
+                float t = Vector3.Dot(delta, view) / depth;
+                if (t <= 0 || t > 1 + 12 / distance) continue;
+                Vector3 offset = delta - t * ray;
+                // Cover the torso at the player's end and leave a margin for wind.
+                if (Math.Abs(Vector3.Dot(right, offset)) > card.W + 8 ||
+                    Math.Abs(Vector3.Dot(up, offset)) > card.W + 14) continue;
+                clear = Math.Min(clear, t - 16 / distance);
+            }
+        }
+        return Math.Clamp(clear, 0.24f, 1f);
+    }
+
+    public void ResolveCamera(Vector3 player, Pal5Scene scene, float dt, ref Vector3 eye, ref Vector3 look)
+    {
+        Vector3 target = player + Vector3.UnitY * 24;
+        if (target != _previousTarget || eye != _previousEye || look != _previousLook)
+        {
+            _clearArm = ClearCameraArm(target, eye, look, scene.CollisionMesh);
+            _previousTarget = target;
+            _previousEye = eye;
+            _previousLook = look;
+        }
+
+        if (_clearArm < _cameraArm)
+        {
+            _cameraArm = _clearArm;
+            _returnDelay = 0.18f;
+        }
+        else if (_returnDelay > 0) _returnDelay -= dt;
+        else _cameraArm = Math.Min(_clearArm, _cameraArm + dt * 1.3f);
+        // Keep the player's screen position and authored heading. Never
+        // feed the shortened arm back into movement, Lua or save games.
+        if (_cameraArm >= 1) return;
+        eye = Vector3.Lerp(target, eye, _cameraArm);
+        look = Vector3.Lerp(target, look, _cameraArm);
+    }
+
+    public void ResetCameraArm()
+    {
+        _previousTarget = _previousEye = _previousLook = default;
+        _cameraArm = _clearArm = 1;
+        _returnDelay = 0;
+    }
+
+    public float CameraArm => _cameraArm;
+}

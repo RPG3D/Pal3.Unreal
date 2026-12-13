@@ -19,6 +19,8 @@ internal sealed class Pal5ActorMesh
     public uint ModelId { get; }
     public string Path { get; }
     public int BoneCount => _model.BoneCount;
+    public bool TrySocket(int slot, Pal4Animation? clip, float time, out Matrix4x4 pose) =>
+        _model.TrySocket(slot, clip, time, out pose);
     public IReadOnlyList<Pal5ActorSection> Sections => _model.Sections;
 
     private readonly Pal5ActorModel _model;
@@ -85,6 +87,7 @@ internal sealed class Pal5ActorView : IDisposable
     private readonly Pal5GameData _data;
     private readonly Pal5SkinCache _skins;
     private readonly List<UMeshComponent> _cpu = new();
+    private readonly Dictionary<int, (int Id, List<UStaticMeshComponent> Parts)> _props = new();
     private URuntimeSkinComponent? _gpu;
     private Pal5SkinCache.Skin? _skin;
     private bool _triedBind;
@@ -183,6 +186,8 @@ internal sealed class Pal5ActorView : IDisposable
         if (_disposed || _visible == visible) return;
         if (_gpuActive) _gpu!.SetVisibility(visible);
         else SetCpuVisible(visible);
+        foreach (var prop in _props.Values)
+            foreach (var part in prop.Parts) part.SetVisibility(visible);
         _visible = visible;
     }
 
@@ -214,6 +219,8 @@ internal sealed class Pal5ActorView : IDisposable
             var clip = actor.Animation >= 0 ? loadClip(ModelId, actor.Animation, _model.BoneCount) : null;
             ApplyCpuPose(clip, actor.AnimationTime, ref stats);
         }
+        if (_props.Count != 0 || actor is Pal5NpcState { RefItems.Count: > 0 })
+            UpdateProps(actor, loadClip);
         SetVisible(true);
         if (_scale != actor.Scale)
         {
@@ -233,6 +240,63 @@ internal sealed class Pal5ActorView : IDisposable
             _owner.SetActorRotation(new FRotator(0, Pal5SceneView.Pal5Yaw(facing.X, facing.Y), 0));
             _facing = facing;
         }
+    }
+
+    private void UpdateProps(Pal5ActorState actor, Func<uint, int, int, Pal4Animation?> loadClip)
+    {
+        var items = (actor as Pal5NpcState)?.RefItems;
+        foreach (var (slot, prop) in _props)
+        {
+            if (items != null && items.GetValueOrDefault(slot) == prop.Id) continue;
+            foreach (var part in prop.Parts) part.DestroyComponent(_owner);
+            _props.Remove(slot);
+        }
+        if (items == null || items.Count == 0) return;
+        var clip = loadClip(ModelId, actor.Animation, _model.BoneCount);
+        foreach (var (slot, id) in items)
+        {
+            if (!_model.TrySocket(slot, clip, actor.AnimationTime, out var pose) ||
+                !Matrix4x4.Decompose(pose, out var scale, out var rotation, out var origin)) continue;
+            if (!_props.TryGetValue(slot, out var prop))
+            {
+                prop = (id, new());
+                _props.Add(slot, prop); // Do not retry a missing asset every frame.
+                try { AttachProp((uint)id, prop.Parts); }
+                catch (Exception error)
+                {
+                    foreach (var part in prop.Parts) part.DestroyComponent(_owner);
+                    prop.Parts.Clear();
+                    UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] prop {id} failed: {error.Message}");
+                }
+            }
+            // PAL -> UE reflects the basis, so the quaternion's axial vector
+            // has the opposite sign to an ordinary position vector.
+            var local = new FTransform(new FQuat(-rotation.Z, rotation.X, -rotation.Y, rotation.W),
+                Pal5SceneView.Pal5ToUnreal(origin.X, origin.Y, origin.Z), new FVector(scale.Z, scale.X, scale.Y));
+            foreach (var part in prop.Parts) part.SetRelativeTransform(local, false, out _, true);
+        }
+    }
+
+    private void AttachProp(uint id, List<UStaticMeshComponent> parts)
+    {
+        var bytes = _data.LoadModel(id, out string path) ?? throw new FileNotFoundException(path);
+        var prop = Pal5ActorModel.Read(bytes, asProp: true);
+        static FVector Convert(Vector3 p) => Pal5SceneView.Pal5ToUnreal(p.X, p.Y, p.Z);
+        foreach (var section in prop.Sections)
+        {
+            var positions = section.Positions.Select(Convert).ToList();
+            var normals = section.Normals.Select(Convert).ToList();
+            var uv = section.Uv.Select(p => new FVector2D(p.X, p.Y)).ToList();
+            var tangents = Pal5SceneView.BuildTangents(positions, normals, uv, section.Triangles);
+            var mesh = URuntimeStaticMeshLibrary.BuildStaticMesh(
+                positions, section.Triangles, normals, tangents, uv,
+                Array.Empty<FVector2D>(), Array.Empty<FVector2D>(), Array.Empty<FVector2D>(), Array.Empty<FColor>(),
+                new[] { section.Triangles.Length }, new[] { _textures.Material(_data, path, section.Material) });
+            if (mesh == null) throw new InvalidDataException(path);
+            parts.Add(URuntimeStaticMeshLibrary.AttachStaticMesh(_owner, mesh, new[] { FTransform.Identity }, true)
+                ?? throw new InvalidDataException(path));
+        }
+        UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] attached {path} to model {ModelId}");
     }
 
     private void ApplyCpuPose(Pal4Animation? clip, float animationTime, ref Pal5ActorStats stats)
@@ -270,5 +334,8 @@ internal sealed class Pal5ActorView : IDisposable
         if (_gpu != null && _gpu.IsValid()) _gpu.DestroyComponent(_owner);
         foreach (var part in _cpu) if (part.IsValid()) part.DestroyComponent(_owner);
         _cpu.Clear();
+        foreach (var prop in _props.Values)
+            foreach (var part in prop.Parts) if (part.IsValid()) part.DestroyComponent(_owner);
+        _props.Clear();
     }
 }

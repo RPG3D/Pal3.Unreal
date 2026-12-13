@@ -38,7 +38,7 @@ internal sealed class Pal5ScreenEffect : IDisposable
             var tracks = new JsonArray();
             var images = new List<(string Id, UTexture2D Sheet, UTexture2D? Mask)>();
             var regions = new Dictionary<uint, UTexture2D>();
-            float nameWidth = 0;
+            bool hasNameArt = false;
             UTexture2D Region(uint tag)
             {
                 if (regions.TryGetValue(tag, out var cached)) return cached;
@@ -50,7 +50,7 @@ internal sealed class Pal5ScreenEffect : IDisposable
                     new FVector4(art.U0, art.V0, art.U1 - art.U0, art.V1 - art.V0), true, result._textures, out var info)
                     ?? throw new InvalidDataException($"Invalid region {tag}");
                 if (!title && name.StartsWith("changjing", StringComparison.OrdinalIgnoreCase))
-                    nameWidth = Math.Max(nameWidth, info.VisibleWidth);
+                    hasNameArt |= info.VisibleWidth > 0;
                 return regions[tag] = region;
             }
 
@@ -141,36 +141,15 @@ internal sealed class Pal5ScreenEffect : IDisposable
             }
             else
             {
-                // Fit the two decorative cues to the ink, not the transparent
-                // 512px title cell. Keep the lettering and its travel untouched.
-                var layers = cues.SelectMany(c => data.Flash.Read(c).OrderBy(l => l.Depth)
-                    .Select(layer => (c.Id, Layer: layer))).ToArray();
-                foreach (var item in layers)
-                    if (item.Id is not (16 or 17)) Region(item.Layer.Sprite);
-                if (nameWidth <= 0)
+                // Keep the authored travel and extent of both the strip and
+                // smoke. The atlas alpha only determines whether a title exists.
+                foreach (var cue in cues)
+                    foreach (var layer in data.Flash.Read(cue).OrderBy(l => l.Depth))
+                        Sprite(layer);
+                if (!hasNameArt)
                 {
                     result.Dispose();
                     return null;
-                }
-                // The strip has about 1550 active texels. Leave a short tail on either side.
-                var strip = layers.FirstOrDefault(item => item.Id == 16).Layer?.Keys[0] ?? default;
-                float fit = Math.Min(1f, (nameWidth + 72) / 1550f);
-                foreach (var (id, layer) in layers)
-                {
-                    if (id is 16 or 17)
-                    {
-                        float yScale = id == 17 ? MathF.Sqrt(fit) : 1;
-                        for (int i = 0; i < layer.Keys.Count; i++)
-                        {
-                            var k = layer.Keys[i];
-                            layer.Keys[i] = k with
-                            {
-                                X = strip.X + (k.X - strip.X) * fit, Width = k.Width * fit,
-                                Y = strip.Y + (k.Y - strip.Y) * yScale, Height = k.Height * yScale
-                            };
-                        }
-                    }
-                    Sprite(layer);
                 }
             }
 
