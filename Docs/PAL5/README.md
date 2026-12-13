@@ -2,7 +2,6 @@
 
 | 文档 | 内容 |
 |---|---|
-| [协作与待办](Collab/README.md) | 分工、任务队列、问题交接与结论索引 |
 | [PAL5_RETAIL_REFERENCE](PAL5_RETAIL_REFERENCE.md) | 地形、草、烘焙光照和水面的原版数据与截帧对照 |
 | [场景网格分块与加载](SCENE_MESH.md) | 地形和物件分组、`loadstats` 指标、角色 GPU 蒙皮与明州 CPU/GPU 同机位对照 |
 | [场景运行时与碰撞](SCENE_RUNTIME.md) | 空间索引、CTR 格式、线段查询、回归命令和 ISM 验证计划 |
