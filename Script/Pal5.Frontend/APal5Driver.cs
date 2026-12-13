@@ -31,6 +31,10 @@ public partial class APal5Driver : AActor
     private readonly Dictionary<int, ActorEntry> _npcViews = new();
     private readonly Dictionary<int, ActorEntry> _playerViews = new();
     private readonly Dictionary<(uint ModelId, int AnimationId), Pal4Animation?> _clips = new();
+    private readonly Dictionary<uint, Pal5ActorMesh> _actorMeshes = new();
+    private Pal5ActorStats _actorStats;
+    private readonly Pal5SkinCache _skins = new();
+    private Func<uint, int, int, Pal4Animation?>? _loadClip;
     private readonly HashSet<uint> _failedModels = new();
     private readonly Dictionary<string, UTexture2D> _portraits = new(StringComparer.OrdinalIgnoreCase);
     private AActor? _camera;
@@ -443,6 +447,9 @@ public partial class APal5Driver : AActor
         ConfigureExposure(scene.Info);
         ConfigureScatter(scene);
         _clips.Clear();
+        _skins.Clear();
+        _actorMeshes.Clear();
+        _actorStats = default;
         _sceneLoading = true;
     }
 
@@ -561,6 +568,7 @@ public partial class APal5Driver : AActor
     private bool SyncActors()
     {
         if (_data == null || _context == null) return true;
+        _actorStats = default;
         return SyncViews(_context.Npcs, _npcViews, _dismissSceneCover) &&
                SyncViews(_context.Players, _playerViews, _dismissSceneCover);
     }
@@ -593,7 +601,7 @@ public partial class APal5Driver : AActor
             {
                 if (_failedModels.Contains((uint)actor.ModelId)) continue;
                 if (remaining-- <= 0 || _textures!.Count >= textureLimit) return false;
-                entry = CreateActorEntry((uint)actor.ModelId);
+                entry = CreateActorEntry(actor);
                 if (entry == null) continue;
                 views.Add(key, entry);
             }
@@ -601,7 +609,7 @@ public partial class APal5Driver : AActor
             {
                 try
                 {
-                    if (!entry.View.BuildSections(_data!, textureLimit)) return false;
+                    if (!entry.View.BuildSections(textureLimit)) return false;
                 }
                 catch (Exception error)
                 {
@@ -612,14 +620,14 @@ public partial class APal5Driver : AActor
                     continue;
                 }
             }
-            var clip = actor.Animation >= 0 ? LoadClip(entry.View.ModelId, actor.Animation, entry.View.BoneCount) : null;
-            entry.View.Update(actor, clip);
+            entry.View.Update(actor, _loadClip ??= LoadClip, ref _actorStats);
         }
         return true;
     }
 
-    private ActorEntry? CreateActorEntry(uint modelId)
+    private ActorEntry? CreateActorEntry(Pal5ActorState state)
     {
+        uint modelId = (uint)state.ModelId;
         if (_failedModels.Contains(modelId)) return null;
         AActor? actor = null;
         try
@@ -629,7 +637,19 @@ public partial class APal5Driver : AActor
                 spawnTransform: default,
                 spawnMethod: ESpawnActorCollisionHandlingMethod.AlwaysSpawn)
                 ?? throw new InvalidOperationException("Cannot spawn PAL5 actor.");
-            var view = new Pal5ActorView(actor, _data!, modelId, _textures!);
+            if (!_actorMeshes.TryGetValue(modelId, out var mesh))
+            {
+                // Multiple instances can already be playing different clips
+                // (e.g. both sailing boats). Snapshot ids before starting work.
+                var context = _titleDirector?.Context ?? _context!;
+                var actions = context.Npcs.Values.Cast<Pal5ActorState>().Concat(context.Players.Values)
+                    .Where(other => other.ModelId == state.ModelId && other.Visible)
+                    .Select(other => other.Animation).Prepend(state.Animation)
+                    .Concat([state.IdleAnimation, 200, 201, 202]).Where(id => id >= 0).Distinct().ToArray();
+                mesh = new Pal5ActorMesh(_data!, modelId, actions, _skins);
+                _actorMeshes.Add(modelId, mesh);
+            }
+            var view = new Pal5ActorView(actor, mesh, _textures!, _data!, _skins);
             return new ActorEntry(actor, view);
         }
         catch (Exception error)
@@ -807,6 +827,7 @@ public partial class APal5Driver : AActor
             ReleaseTitleActors();
             return;
         }
+        _actorStats = default;
         SyncViews(_titleDirector.Context.Npcs, _npcViews);
     }
 
@@ -821,6 +842,9 @@ public partial class APal5Driver : AActor
         _textures?.Dispose();
         _textures = null;
         _clips.Clear();
+        _skins.Clear();
+        _actorMeshes.Clear();
+        _actorStats = default;
         _failedModels.Clear();
     }
 
@@ -1701,6 +1725,18 @@ public partial class APal5Driver : AActor
                         "" or "status" => CaptureStatus(),
                         _ => "usage: freeze [1|0|status]",
                     };
+                case "skinning":
+                    switch (argument.Trim().ToLowerInvariant())
+                    {
+                        case "gpu": _skins.Enabled = true; break;
+                        case "cpu": _skins.Enabled = false; break;
+                        case "stats": case "": break;
+                        default: return "usage: skinning gpu|cpu|stats";
+                    }
+                    goto case "actorstats";
+                case "actorstats":
+                    return $"mode={(_skins.Enabled ? "gpu" : "cpu")} models={_actorMeshes.Count} " +
+                           $"skinMiB={_skins.Bytes / 1048576d:F1} {_actorStats}";
                 case "loadstats":
                     return _sceneView?.LoadStats ?? "no scene";
                 case "memory":
@@ -2035,6 +2071,9 @@ public partial class APal5Driver : AActor
         _dialogShownTime = 0f;
         _elapsed = 0f;
         _clips.Clear();
+        _skins.Clear();
+        _actorMeshes.Clear();
+        _actorStats = default;
         _failedModels.Clear();
 
         foreach (ActorEntry entry in _npcViews.Values) entry.Dispose();

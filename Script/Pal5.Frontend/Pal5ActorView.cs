@@ -1,5 +1,6 @@
 namespace ManagedSharpDemo;
 
+using System.Diagnostics;
 using System.Numerics;
 using Pal4.Core.Formats;
 using Pal5.Core.Formats;
@@ -8,108 +9,260 @@ using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
 using UnrealSharp.ProceduralMeshComponent;
 using UnrealSharp.SharpDemo;
+using UnrealSharp.RuntimeSkinRenderer;
 
-/// <summary>One CPU-skinned PAL5 character (player or NPC).</summary>
+// Game thread only. The UE section calls copy positions synchronously, so
+// instances can share a single scratch pose without sharing playback state.
+// Alternating clips overwrite this one entry, never a growing time-keyed cache.
+internal sealed class Pal5ActorMesh
+{
+    public uint ModelId { get; }
+    public string Path { get; }
+    public int BoneCount => _model.BoneCount;
+    public IReadOnlyList<Pal5ActorSection> Sections => _model.Sections;
+
+    private readonly Pal5ActorModel _model;
+    public Pal5SkinCache.Job? SkinJob { get; }
+    private FVector[][]? _positions;
+    private Pal4Animation? _clip;
+    private float _time;
+
+    public Pal5ActorMesh(Pal5GameData data, uint modelId, int[] actions, Pal5SkinCache skins)
+    {
+        ModelId = modelId;
+        byte[] bytes = data.LoadModel(modelId, out string path)
+            ?? throw new FileNotFoundException($"PAL5 model {modelId} is missing");
+        Path = path;
+        _model = Pal5ActorModel.Read(bytes); // Already sampled in bind pose.
+        SkinJob = skins.Begin(data, _model, modelId, actions);
+    }
+
+    public FVector[][] Positions(Pal4Animation? clip, float time, out bool sampled)
+    {
+        sampled = _positions == null || !ReferenceEquals(clip, _clip) || time != _time;
+        _positions ??= Sections.Select(s => new FVector[s.Positions.Length]).ToArray();
+        if (sampled)
+        {
+            if (!ReferenceEquals(clip, _clip) || time != _time) _model.SamplePositions(clip, time);
+            CopyPositions(_positions);
+            _clip = clip;
+            _time = time;
+        }
+        return _positions;
+    }
+
+    private void CopyPositions(FVector[][] positions)
+    {
+        for (int section = 0; section < positions.Length; section++)
+        {
+            Vector3[] source = Sections[section].Positions;
+            FVector[] target = positions[section];
+            for (int i = 0; i < target.Length; i++)
+            {
+                Vector3 p = source[i];
+                target[i] = Pal5SceneView.Pal5ToUnreal(p.X, p.Y, p.Z);
+            }
+        }
+    }
+}
+
+internal struct Pal5ActorStats
+{
+    public int Gpu, Visible, Unchanged, Reused, Vertices, Sections;
+    public long SampleTicks, UploadTicks;
+
+    public override readonly string ToString() =>
+        $"visible={Visible} gpu={Gpu} cpu={Visible - Gpu} unchanged={Unchanged} reused={Reused} sections={Sections} verts={Vertices} " +
+        $"sampleMs={SampleTicks * 1000d / Stopwatch.Frequency:F2} uploadMs={UploadTicks * 1000d / Stopwatch.Frequency:F2}";
+}
+
+/// <summary>One character. Unsupported clips use the original CPU mesh on the same actor.</summary>
 internal sealed class Pal5ActorView : IDisposable
 {
     private readonly AActor _owner;
-    private readonly Pal5ActorModel _model;
+    private readonly Pal5ActorMesh _model;
     private readonly Pal5TextureCache _textures;
-    private readonly UProceduralMeshComponent _mesh;
-    private readonly List<FVector[]> _positions = new();
-    private readonly string _modelPath;
+    private readonly Pal5GameData _data;
+    private readonly Pal5SkinCache _skins;
+    private UProceduralMeshComponent? _mesh;
+    private URuntimeSkinComponent? _gpu;
+    private Pal5SkinCache.Skin? _skin;
+    private bool _triedBind;
+    private bool _gpuActive;
+    private int _prepared;
     private bool _disposed;
     private bool _visible = true;
     private Vector3 _scale = Vector3.One;
-    public uint ModelId { get; }
+    private Vector3? _position;
+    private Vector2? _facing;
+    private Pal4Animation? _uploadedClip;
+    private float _uploadedTime;
+    public uint ModelId => _model.ModelId;
 
-    public Pal5ActorView(AActor owner, Pal5GameData data, uint modelId, Pal5TextureCache textures)
+    public Pal5ActorView(AActor owner, Pal5ActorMesh model, Pal5TextureCache textures, Pal5GameData data, Pal5SkinCache skins)
     {
-        ModelId = modelId;
         _owner = owner;
+        _model = model;
         _textures = textures;
-        byte[]? bytes = data.LoadModel(modelId, out string modelPath);
-        if (bytes == null) throw new FileNotFoundException($"PAL5 model {modelId} is missing");
-        _modelPath = modelPath;
-        _model = Pal5ActorModel.Read(bytes);
-        _mesh = owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
-        _mesh.CastShadow = true;
-        _model.Sample(null, 0f);
+        _data = data;
+        _skins = skins;
     }
 
-    public bool Ready => _positions.Count == _model.Sections.Count;
+    public bool Ready { get; private set; }
 
-    public bool BuildSections(Pal5GameData data, int textureLimit)
+    public bool BuildSections(int textureLimit)
     {
-        for (int index = _positions.Count; index < _model.Sections.Count; index++)
+        if (textureLimit != int.MaxValue)
         {
-            if (_textures.Count >= textureLimit) return false;
+            while (_prepared < _model.Sections.Count)
+            {
+                if (_textures.Count >= textureLimit ||
+                    !_textures.Prepare(_data, _model.Path, _model.Sections[_prepared].Material.TextureName))
+                    return false;
+                _prepared++;
+            }
+            // Loading can yield. A scripted spawn must appear immediately.
+            if (_model.SkinJob?.Work is { IsCompleted: false }) return false;
+        }
+        TryBind();
+        if (_gpu == null) EnsureCpuMesh();
+        Ready = true;
+        return true;
+    }
+
+    private void TryBind()
+    {
+        if (_triedBind || _model.SkinJob is not { } job || job.Work is { IsCompleted: false }) return;
+        _triedBind = true;
+        if (_skins.Finish(job, ModelId) is not { } skin) return;
+        var materials = _model.Sections.Select(s => _textures.Material(_data, _model.Path, s.Material)).ToArray();
+        var gpu = _owner.AddComponentByClass<URuntimeSkinComponent>(false, new FTransform());
+        gpu.SetVisibility(false);
+        gpu.CastShadow = true;
+        if (!gpu.BindSkin(skin.Asset, materials, materials.Length))
+        {
+            gpu.DestroyComponent(_owner);
+            return;
+        }
+        _gpu = gpu;
+        _skin = skin;
+    }
+
+    private void EnsureCpuMesh()
+    {
+        if (_mesh != null) return;
+        _mesh = _owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
+        _mesh.CastShadow = true;
+        for (int index = 0; index < _model.Sections.Count; index++)
+        {
             Pal5ActorSection section = _model.Sections[index];
-            if (textureLimit != int.MaxValue && !_textures.Prepare(data, _modelPath, section.Material.TextureName))
-                return false;
-            var positions = new FVector[section.Positions.Length];
+            // Another actor may have sampled a different clip since the last
+            // loading tick. Each new section must start at the bind pose.
+            FVector[] positions = _model.Positions(null, 0, out _)[index];
             var normals = new FVector[section.Positions.Length];
             var uv = new List<FVector2D>(section.Uv.Length);
             for (int i = 0; i < section.Uv.Length; i++) uv.Add(new FVector2D(section.Uv[i].X, section.Uv[i].Y));
             for (int i = 0; i < positions.Length; i++)
             {
-                Vector3 p = section.Positions[i];
                 Vector3 n = section.Normals[i];
-                positions[i] = Pal5SceneView.Pal5ToUnreal(p.X, p.Y, p.Z);
                 normals[i] = Pal5SceneView.Pal5ToUnreal(n.X, n.Y, n.Z);
             }
 
             UPal3DebugOverlay.CreateProceduralSection(_mesh, index, positions, section.Triangles, normals,
                 uv, Array.Empty<FVector2D>(), false);
-            _mesh.SetMaterial(index, _textures.Material(data, _modelPath, section.Material));
-            _positions.Add(positions);
+            _mesh.SetMaterial(index, _textures.Material(_data, _model.Path, section.Material));
         }
-        return true;
     }
-
-    public int BoneCount => _model.BoneCount;
 
     public void SetVisible(bool visible)
     {
         if (_disposed || _visible == visible) return;
-        _mesh.SetVisibility(visible);
+        if (_gpuActive) _gpu!.SetVisibility(visible);
+        else _mesh?.SetVisibility(visible);
         _visible = visible;
     }
 
-    public void Update(Pal5ActorState actor, Pal4Animation? clip)
+    public void Update(Pal5ActorState actor, Func<uint, int, int, Pal4Animation?> loadClip, ref Pal5ActorStats stats)
     {
         if (_disposed) return;
+        TryBind();
+        stats.Visible++;
+        if (_skins.Enabled && _skin != null && _skin.Clips.TryGetValue(actor.Animation, out int clipId))
+        {
+            stats.Gpu++;
+            _gpu!.SetSkinPose(clipId, actor.AnimationTime, true);
+            if (!_gpuActive)
+            {
+                _mesh?.SetVisibility(false);
+                _gpu.SetVisibility(true);
+                _gpuActive = true;
+            }
+        }
+        else
+        {
+            EnsureCpuMesh();
+            if (_gpuActive)
+            {
+                _gpu!.SetVisibility(false);
+                _mesh!.SetVisibility(true);
+                _gpuActive = false;
+            }
+            var clip = actor.Animation >= 0 ? loadClip(ModelId, actor.Animation, _model.BoneCount) : null;
+            ApplyCpuPose(clip, actor.AnimationTime, ref stats);
+        }
         SetVisible(true);
         if (_scale != actor.Scale)
         {
             _scale = actor.Scale;
             // PAL axes (X,Y,Z) become (Z,-X,Y). Scale magnitudes stay positive.
-            _mesh.RelativeScale3D = new FVector(_scale.Z, _scale.X, _scale.Y);
+            _owner.ActorScale3D = new FVector(_scale.Z, _scale.X, _scale.Y);
         }
-        var sourcePosition = actor.Position;
-        var facing = actor.Facing;
-        _model.Sample(clip, actor.AnimationTime);
-        for (int section = 0; section < _model.Sections.Count; section++)
+        Vector3 p = actor.Position;
+        if (_position != p)
         {
-            Pal5ActorSection source = _model.Sections[section];
-            FVector[] target = _positions[section];
-            for (int i = 0; i < target.Length; i++)
-            {
-                Vector3 p = source.Positions[i];
-                target[i] = Pal5SceneView.Pal5ToUnreal(p.X, p.Y, p.Z);
-            }
+            _owner.SetActorLocation(Pal5SceneView.Pal5ToUnreal(p.X, p.Y, p.Z));
+            _position = p;
+        }
+        Vector2 facing = actor.Facing;
+        if (_facing != facing)
+        {
+            _owner.SetActorRotation(new FRotator(0, Pal5SceneView.Pal5Yaw(facing.X, facing.Y), 0));
+            _facing = facing;
+        }
+    }
 
-            UPal3DebugOverlay.UpdateProceduralVertices(_mesh, section, target);
+    private void ApplyCpuPose(Pal4Animation? clip, float animationTime, ref Pal5ActorStats stats)
+    {
+        // Movement and visibility are independent of local vertex animation.
+        // AnimationDone may be true during a loop, so compare actual samples.
+        float time = clip == null ? 0f : animationTime;
+        if (ReferenceEquals(clip, _uploadedClip) && time == _uploadedTime)
+        {
+            stats.Unchanged++;
+            return;
         }
 
-        _owner.SetActorLocation(Pal5SceneView.Pal5ToUnreal(sourcePosition.X, sourcePosition.Y, sourcePosition.Z));
-        _owner.SetActorRotation(new FRotator(0, Pal5SceneView.Pal5Yaw(facing.X, facing.Y), 0));
+        long start = Stopwatch.GetTimestamp();
+        FVector[][] positions = _model.Positions(clip, time, out bool sampled);
+        long upload = Stopwatch.GetTimestamp();
+        stats.SampleTicks += upload - start;
+        if (!sampled) stats.Reused++;
+        for (int section = 0; section < positions.Length; section++)
+        {
+            UPal3DebugOverlay.UpdateProceduralVertices(_mesh!, section, positions[section]);
+            stats.Vertices += positions[section].Length;
+        }
+        stats.Sections += positions.Length;
+        stats.UploadTicks += Stopwatch.GetTimestamp() - upload;
+        _uploadedClip = clip;
+        _uploadedTime = time;
     }
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        if (_mesh.IsValid()) _mesh.DestroyComponent(_owner);
+        if (_gpu != null && _gpu.IsValid()) _gpu.DestroyComponent(_owner);
+        if (_mesh != null && _mesh.IsValid()) _mesh.DestroyComponent(_owner);
     }
 }

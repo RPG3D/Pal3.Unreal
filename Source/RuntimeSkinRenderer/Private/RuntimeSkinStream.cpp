@@ -59,7 +59,9 @@ bool FRuntimeSkinVertexFactory::ShouldCompilePermutation(const FVertexFactorySha
 {
 	return !IsOpenGLPlatform(Parameters.Platform) &&
 		(Parameters.MaterialParameters.bIsSpecialEngineMaterial ||
-			Parameters.MaterialParameters.ShadingModels.HasShadingModel(MSM_Unlit));
+			Parameters.MaterialParameters.ShadingModels.HasShadingModel(MSM_Unlit) ||
+			(Parameters.MaterialParameters.bIsUsedWithSkeletalMesh &&
+			 Parameters.MaterialParameters.ShadingModels.HasShadingModel(MSM_DefaultLit)));
 }
 
 IMPLEMENT_VERTEX_FACTORY_PARAMETER_TYPE(FRuntimeSkinVertexFactory, SF_Vertex, FRuntimeSkinShaderParameters);

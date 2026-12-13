@@ -29,7 +29,7 @@ namespace Pal5.Core.Game
     /// the HAnim bone list order. A model can carry a different inverse-bind
     /// table per geometry, so each section keeps its own.
     /// </summary>
-    public sealed class Pal5ActorModel
+    public sealed partial class Pal5ActorModel
     {
         private readonly DffFrame[] _frames;
         private readonly int[] _trackFrames;
@@ -144,7 +144,13 @@ namespace Pal5.Core.Game
             return new Pal5ActorModel(clump.Frames.ToArray(), trackFrames, indexToFrame, sections);
         }
 
-        public void Sample(Pal4Animation? clip, float time)
+        public void Sample(Pal4Animation? clip, float time) => Sample(clip, time, updateNormals: true);
+
+        // The procedural mesh path only replaces positions after creation.
+        // Preserve the original bind normals for later instances of this model.
+        public void SamplePositions(Pal4Animation? clip, float time) => Sample(clip, time, updateNormals: false);
+
+        private void Sample(Pal4Animation? clip, float time, bool updateNormals)
         {
             SamplePose(clip, time);
             for (int s = 0; s < _sections.Count; s++)
@@ -179,21 +185,21 @@ namespace Pal5.Core.Game
                             if (bone >= skin.Length) continue;
                             Matrix4x4 matrix = skin[bone];
                             position += weight * Vector3.Transform(vertex.Position, matrix);
-                            normal += weight * Vector3.TransformNormal(vertex.Normal, matrix);
+                            if (updateNormals) normal += weight * Vector3.TransformNormal(vertex.Normal, matrix);
                         }
 
-                        if (normal.LengthSquared() > 1e-8f) normal = Vector3.Normalize(normal);
-                        else normal = vertex.Normal;
+                        if (updateNormals)
+                            normal = normal.LengthSquared() > 1e-8f ? Vector3.Normalize(normal) : vertex.Normal;
                     }
 
                     if (section.AttachmentFrame >= 0)
                     {
                         position = Vector3.Transform(position, _world[section.AttachmentFrame]);
-                        normal = Vector3.TransformNormal(normal, _world[section.AttachmentFrame]);
+                        if (updateNormals) normal = Vector3.TransformNormal(normal, _world[section.AttachmentFrame]);
                     }
 
                     section.Positions[v] = position;
-                    section.Normals[v] = normal;
+                    if (updateNormals) section.Normals[v] = normal;
                 }
             }
         }

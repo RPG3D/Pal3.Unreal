@@ -202,6 +202,7 @@ public:
 	{
 		FPrimitiveViewRelevance Result;
 		Result.bDrawRelevance = IsShown(View);
+		Result.bShadowRelevance = IsShadowCast(View);
 		Result.bDynamicRelevance = true;
 		Result.bRenderInMainPass = ShouldRenderInMainPass();
 		Result.bRenderInDepthPass = ShouldRenderInDepthPass();
@@ -236,7 +237,7 @@ public:
 				Mesh.Type = PT_TriangleList;
 				Mesh.DepthPriorityGroup = SDPG_World;
 				Mesh.ReverseCulling = IsLocalToWorldDeterminantNegative();
-				Mesh.CastShadow = false;
+				Mesh.CastShadow = CastsDynamicShadow();
 				Mesh.bCanApplyViewModeOverrides = false;
 				Collector.AddMesh(ViewIndex, Mesh);
 			}
@@ -284,7 +285,12 @@ bool URuntimeSkinComponent::BindSkin(URuntimeSkinAsset* Skin, const TArray<UMate
 
 	for (UMaterialInterface* Material : Materials)
 	{
-		if (!Material || !Material->GetShadingModels().HasShadingModel(MSM_Unlit)) return false;
+		// Keep this in sync with the vertex factory's shader permutations.
+		// Unlit meshes retain their existing path. Lit materials must opt in.
+		if (!Material) return false;
+		const auto Models = Material->GetShadingModels();
+		if (!Models.HasShadingModel(MSM_Unlit) &&
+			!(Models.HasShadingModel(MSM_DefaultLit) && Material->GetUsageByFlag(MATUSAGE_SkeletalMesh))) return false;
 	}
 	Asset = Skin;
 	SkinMaterials.Reset(Materials.Num());

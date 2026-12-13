@@ -234,9 +234,30 @@ namespace Pal5.Cli
             })
             {
                 byte[]? bytes = data.LoadAnimation(model, action, out var clip);
-                Check(bytes != null && Path.GetFileName(clip).Equals(file, StringComparison.OrdinalIgnoreCase)
-                    && Pal4.Core.Formats.Pal4Animation.Read(bytes).Tracks.Count ==
-                       Pal5ActorModel.Read(data.LoadModel(model, out _)!).BoneCount, $"{model}/{action}");
+                var animation = bytes == null ? null : Pal4.Core.Formats.Pal4Animation.Read(bytes);
+                byte[] dff = data.LoadModel(model, out _)!;
+                var reference = Pal5ActorModel.Read(dff);
+                Check(animation != null && Path.GetFileName(clip).Equals(file, StringComparison.OrdinalIgnoreCase)
+                    && animation.Tracks.Count == reference.BoneCount, $"{model}/{action}");
+                Pal5SkinChecks.Check(data, model, action);
+
+                // Alternate two instances of the same model and a late spawn
+                // in bind pose. Position-only sampling must preserve bind normals.
+                var shared = Pal5ActorModel.Read(dff);
+                var normals = shared.Sections.Select(s => s.Normals.ToArray()).ToArray();
+                foreach (float phase in new[] { 0.25f, 0.75f, 0.25f, -1f, 1f, 0f })
+                {
+                    var sample = phase < 0 ? null : animation;
+                    float time = (sample?.Duration ?? 0f) * phase;
+                    reference.Sample(sample, time);
+                    shared.SamplePositions(sample, time);
+                    for (int i = 0; i < shared.Sections.Count; ++i)
+                    {
+                        Check(shared.Sections[i].Positions.AsSpan().SequenceEqual(reference.Sections[i].Positions)
+                            && shared.Sections[i].Normals.AsSpan().SequenceEqual(normals[i]),
+                            $"pose {model}/{action} phase={phase} section={i}");
+                    }
+                }
             }
 
             float before = jiang.AnimationTime;
@@ -363,6 +384,9 @@ namespace Pal5.Cli
             }
             var data = Pal5GameData.Load(path);
             Check(data.Profile == Pal5Profile.Prequel, "expected prequel data");
+            Pal5SkinChecks.Check(data, 13581, 0, 1); // Two ships, different clips.
+            Pal5SkinChecks.Check(data, 662, 200);    // Multiple inverse-bind tables.
+            Pal5SkinChecks.Check(data, 10132, 0);    // Rigid attachment.
             using (var title = Pal5LuaDirector.CreateTitle(data))
             {
                 int waves = 0;
