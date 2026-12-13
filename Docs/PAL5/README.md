@@ -33,6 +33,13 @@ dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- check-act
 
 [场景静态网格](SCENE_MESH.md#运行时静态网格)从用户安装目录读取 DFF，构建 UE 原生静态网格和实例。GameHost 提供 `meshcheck` 和 `ctr-probe` 两个验证命令。
 
+### 对白语音与卡顿定位
+
+[Pal5GameData.SpeechPath](../../Script/Pal5.Core/Game/Pal5GameData.cs) 按台词编号生成原版相对目录下的完整文件路径。本传读取 `Sound/speech/<编号>.wav`，前传读取 `Sound/speech/<编号>.mp3`。[Pal5AudioPlayback](../../Script/Pal5.Frontend/Pal5AudioPlayback.cs) 用 UE 文件接口直接读取并交给对应的解码器。找不到配音时保留文字，不枚举语音目录。手动继续会停止上一句，定时播放模式等待混音器播放结束。GameHost 的 `skip` 快进期间跳过语音加载。
+
+- 先用 [Mono 采样](../AUTOMATION_WORKFLOW.md#android-mono-托管调用栈) 查看调用链。另起一轮关闭采样，录制 Unreal Insights 的 cpu 和 frame 通道。`Pal5.Vfs.ResolveFallback` 只标记游戏线程上的大小写回退，命中已有路径时没有该事件。`Pal5.Voice.Read` 包含读文件和绑定层返回字节，`Pal5.Voice.Play` 包含传参、解码和启动播放。GameHost 的 `voice-stats` 返回最近一次请求的编号、音频句柄、当前播放状态及上述两段耗时。短台词可能在查询前已经播完。
+- 2026-12-13，Android Test，明州室内 112，从加载完成到逐句推进 75365–75376。旧代码对每条 MP3 查找 WAV，触发约 1.2 万个文件的目录遍历。修复后 12 句均取得播放句柄并观察到 playing=True，语音栈中未再采到 ReadDir。Insights 完整帧中超过 100 ms 的次数由 12 降至 0，最长帧从 924.18 ms 降至 50.76 ms。读取平均 8.02 ms，解码和启动平均 7.20 ms，均仍为同步调用。本传 51413–51416 四句 WAV 另做回归。
+
 ### 贴图
 
 本传和前传共用 [RuntimeAssets 的贴图接口](../../Source/RuntimeAssets/Public/RuntimeTextureLibrary.h)。C# 负责解析 VFS 路径、选择材质和控制资源生命周期。UE 原生模块负责读文件、解码 DDS/TGA、裁切图集、分析透明度、生成 mip 和上传纹理。CLI 保留独立的托管读取器。

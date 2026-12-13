@@ -1,4 +1,5 @@
 using GameHost.Contracts;
+using Pal5.Core.Archive;
 using Pal5.Core.Game;
 using UnrealSharp;
 using UnrealSharp.CoreUObject;
@@ -15,6 +16,22 @@ public abstract class Pal5Module(Pal5Profile profile) : IGameModule
     public string GameId => profile.GameId;
 
     public IGameSession CreateSession() => new Pal5Session(profile);
+
+    private sealed class TracedVfs(string root) : Pal5Vfs(root)
+    {
+        private readonly int _gameThread = Environment.CurrentManagedThreadId;
+
+        protected override string ResolveCaseInsensitive(string relative, string direct)
+        {
+            // Texture indexing and animation preparation also use the VFS.
+            // UnrealSharp CPU scopes must stay on the game thread.
+            if (Environment.CurrentManagedThreadId != _gameThread)
+                return base.ResolveCaseInsensitive(relative, direct);
+
+            using var trace = Profiler.TraceScope("Pal5.Vfs.ResolveFallback");
+            return base.ResolveCaseInsensitive(relative, direct);
+        }
+    }
 
     private sealed class Pal5Session(Pal5Profile profile) : IGameSession
     {
@@ -38,7 +55,7 @@ public abstract class Pal5Module(Pal5Profile profile) : IGameModule
                 path = SteamGameInstallations.Find(id, root => File.Exists(Path.Combine(root, "Config", "Data", "MapInfo.ini")));
             if (string.IsNullOrWhiteSpace(path))
                 throw new DirectoryNotFoundException($"Set {variable} or configure [{id}] DataPath in GameHost/GamePaths.ini.");
-            var data = Pal5GameData.Load(path);
+            var data = Pal5GameData.Load(new TracedVfs(Pal5Vfs.LocateRoot(path)));
             if (data.Profile != profile)
                 throw new InvalidDataException($"Expected {id} data but found {data.Profile.GameId} at {path}.");
             _driver = UGameplayStatics.SpawnActor(

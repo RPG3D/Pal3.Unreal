@@ -1,5 +1,7 @@
 namespace ManagedSharpDemo;
 
+using System.Diagnostics;
+using UnrealSharp;
 using Pal5.Core.Game;
 using UnrealSharp.SharpDemo;
 
@@ -17,7 +19,9 @@ internal sealed class Pal5AudioPlayback : IDisposable
     private int _music;
     private int _voice;
     private int _lastSound;
-    private float _voiceDuration;
+    private int _voiceId;
+    private float _voiceTail;
+    private double _voiceReadMs, _voicePlayMs;
     private int _tick;
     private float _musicVolume = MusicVolume;
     private float _musicBase = MusicVolume;
@@ -132,33 +136,49 @@ internal sealed class Pal5AudioPlayback : IDisposable
         _musicRate = _musicVolume / MathF.Max((float)milliseconds / 1000f, 0.05f);
     }
 
-    public float VoiceHoldSeconds => _voice != 0 ? MathF.Max(0.2f, _voiceDuration + 0.15f) : 0f;
+    public string VoiceStats =>
+        $"id={_voiceId} handle={_voice} playing={_voice != 0 && UPal3AudioHelper.IsAudioPlaying(_voice)} " +
+        $"readMs={_voiceReadMs:F2} playMs={_voicePlayMs:F2}";
+
+    // Only timed auto-advance needs the mixer state. Don't guess the duration
+    // from an MP3 header or truncate a long line after a fixed timeout.
+    public bool HoldForVoice(float dt)
+    {
+        if (_voice == 0) return false;
+        if (UPal3AudioHelper.IsAudioPlaying(_voice)) return true;
+        _voiceTail -= dt;
+        return _voiceTail > 0;
+    }
 
     public void PlayVoice(int stringId)
     {
         StopVoice();
-        byte[]? bytes = _data.LoadSpeech(stringId);
-        if (bytes == null)
-        {
-            _voiceDuration = 0f;
-            return;
-        }
+        _voiceId = stringId;
+        _voicePlayMs = 0;
+        string path = _data.SpeechPath(stringId);
+        long start = Stopwatch.GetTimestamp();
+        bool found;
+        IList<byte> bytes;
+        using (Profiler.TraceScope("Pal5.Voice.Read"))
+            found = UProjectFileLibrary.ReadBytes(path, out bytes);
+        _voiceReadMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        if (!found || bytes.Count == 0) return;
 
-        _voiceDuration = WavDuration(bytes);
-        _voice = UPal3AudioHelper.PlayAudio(bytes, WavAudioType, VoiceGain, 1);
+        int type = path.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase) ? MpegAudioType : WavAudioType;
+        start = Stopwatch.GetTimestamp();
+        using (Profiler.TraceScope("Pal5.Voice.Play"))
+            _voice = UPal3AudioHelper.PlayAudio(bytes, type, VoiceGain, 1);
+        _voicePlayMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        _voiceTail = 0.15f;
         UnrealSharp.Log.UnrealLogger.Log("Pal5",
-            $"[pal5] voice id={stringId} bytes={bytes.Length} duration={_voiceDuration:0.00} handle={_voice}");
+            $"[pal5] voice id={stringId} bytes={bytes.Count} handle={_voice}");
     }
 
     public void StopVoice()
     {
-        if (_voice != 0)
-        {
-            UPal3AudioHelper.StopAudio(_voice);
-            _voice = 0;
-        }
-
-        _voiceDuration = 0f;
+        if (_voice != 0) UPal3AudioHelper.StopAudio(_voice);
+        _voice = 0;
+        _voiceTail = 0f;
     }
 
     public void StopLoop()
@@ -216,28 +236,5 @@ internal sealed class Pal5AudioPlayback : IDisposable
         _effects.Clear();
         StopLoop();
         _lastSound = 0;
-    }
-
-    private static float WavDuration(byte[] bytes)
-    {
-        if (bytes.Length < 44 || bytes[0] != 'R' || bytes[1] != 'I' || bytes[2] != 'F' || bytes[3] != 'F')
-            return 2f;
-        int channels = BitConverter.ToInt16(bytes, 22);
-        int rate = BitConverter.ToInt32(bytes, 24);
-        int bits = BitConverter.ToInt16(bytes, 34);
-        int offset = 12;
-        while (offset + 8 <= bytes.Length)
-        {
-            int size = BitConverter.ToInt32(bytes, offset + 4);
-            if (bytes[offset] == 'd' && bytes[offset + 1] == 'a' && bytes[offset + 2] == 't' && bytes[offset + 3] == 'a')
-            {
-                int bytesPerSample = Math.Max(1, bits / 8);
-                return size / (float)Math.Max(1, rate * channels * bytesPerSample);
-            }
-
-            offset += 8 + size + (size & 1);
-        }
-
-        return 2f;
     }
 }

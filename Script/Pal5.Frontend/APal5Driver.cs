@@ -255,7 +255,10 @@ public partial class APal5Driver : AActor
         _context.SoundRequested += (id, volume) => _audio.PlaySound(id, volume);
         _context.SoundLoopRequested += (id, volume) => _audio.PlaySoundLoop(id, volume);
         _context.SceneChanged += _audio.StopLoop;
-        _context.VoiceRequested += stringId => _audio.PlayVoice(stringId);
+        _context.VoiceRequested += stringId =>
+        {
+            if (!_director.FastForward) _audio.PlayVoice(stringId);
+        };
         _context.VoiceStopRequested += _audio.StopVoice;
         float.TryParse(Environment.GetEnvironmentVariable("PAL5_AUTO_DIALOG_SECONDS"),
             System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture,
@@ -1128,12 +1131,9 @@ public partial class APal5Driver : AActor
         if (dialog != null && _context.Choice == null)
         {
             _dialogShownTime += deltaTime;
-            float hold = dialog.IsMessage
-                ? MathF.Max(_autoDialogSeconds, 2.5f)
-                : _autoDialogSeconds > 0f || _autoDialog
-                    ? MathF.Max(_autoDialogSeconds, _audio?.VoiceHoldSeconds ?? 0f)
-                    : 0f;
-            if (advance || _autoDialog || (hold > 0f && _dialogShownTime >= hold))
+            float hold = dialog.IsMessage ? MathF.Max(_autoDialogSeconds, 2.5f) : _autoDialogSeconds;
+            bool waitingForVoice = !dialog.IsMessage && hold > 0f && _audio?.HoldForVoice(deltaTime) == true;
+            if (advance || _autoDialog || (hold > 0f && _dialogShownTime >= hold && !waitingForVoice))
             {
                 _context.AdvanceDialog();
                 _dialogShownTime = 0f;
@@ -1758,6 +1758,8 @@ public partial class APal5Driver : AActor
                         default: return "usage: skinning gpu|cpu|stats";
                     }
                     goto case "actorstats";
+                case "voice-stats":
+                    return _audio?.VoiceStats ?? "no audio";
                 case "actorstats":
                     return $"mode={(_skins.Enabled ? "gpu" : "cpu")} models={_actorMeshes.Count} " +
                            $"skinMiB={_skins.Bytes / 1048576d:F1} {_actorStats}";

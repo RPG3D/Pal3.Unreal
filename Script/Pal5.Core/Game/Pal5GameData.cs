@@ -43,9 +43,10 @@ namespace Pal5.Core.Game
         public Pal5ConfigTables Config { get; private set; } = null!;
         public Pal5UvList UvList { get; private set; } = null!;
 
-        public static Pal5GameData Load(string path)
+        public static Pal5GameData Load(string path) => Load(Pal5Vfs.Locate(path));
+
+        public static Pal5GameData Load(Pal5Vfs vfs)
         {
-            var vfs = Pal5Vfs.Locate(path);
             var maps = Pal5MapCatalog.Load(vfs);
             var profile = maps.Find("mingzhou") != null ? Pal5Profile.Prequel : Pal5Profile.Original;
             var data = new Pal5GameData(vfs, profile)
@@ -355,10 +356,12 @@ namespace Pal5.Core.Game
             return null;
         }
 
-        public byte[]? LoadSpeech(int stringId)
+        // Retail voices have numeric filenames. Keep misses constant-time:
+        // Vfs.Resolve on a missing file would enumerate the entire speech directory.
+        public string SpeechPath(int stringId)
         {
-            string path = $"/Sound/speech/{stringId}.wav";
-            return Vfs.Exists(path) ? Vfs.ReadAllBytes(path) : null;
+            string extension = Profile == Pal5Profile.Prequel ? "mp3" : "wav";
+            return Path.Combine(Vfs.Root, "Sound", "speech", $"{stringId}.{extension}");
         }
 
         public string? UiImagePath(string name)

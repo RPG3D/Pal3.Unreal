@@ -10,7 +10,7 @@ namespace Pal5.Core.Archive
     /// root. VFS paths use forward slashes; stored asset paths use backslashes
     /// and are normalised on the way in.
     /// </summary>
-    public sealed class Pal5Vfs
+    public class Pal5Vfs
     {
         public Pal5Vfs(string root)
         {
@@ -21,18 +21,20 @@ namespace Pal5.Core.Archive
 
         public string Root { get; }
 
-        public static Pal5Vfs Locate(string path)
+        public static Pal5Vfs Locate(string path) => new(LocateRoot(path));
+
+        public static string LocateRoot(string path)
         {
             if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("PAL5 data path is empty", nameof(path));
             string full = Path.GetFullPath(path);
             // Accept either the install root or a parent that contains it.
-            if (Directory.Exists(Path.Combine(full, "Config", "Data"))) return new Pal5Vfs(full);
+            if (Directory.Exists(Path.Combine(full, "Config", "Data"))) return full;
             if (Directory.Exists(Path.Combine(full, "gamedata", "Config", "Data")))
             {
-                return new Pal5Vfs(Path.Combine(full, "gamedata"));
+                return Path.Combine(full, "gamedata");
             }
 
-            return new Pal5Vfs(full);
+            return full;
         }
 
         public string Resolve(string vfsPath)
@@ -41,7 +43,13 @@ namespace Pal5.Core.Archive
             string direct = Path.Combine(Root, relative.Replace('/', Path.DirectorySeparatorChar));
             if (File.Exists(direct) || Directory.Exists(direct)) return direct;
 
-            // Linux/macOS case-sensitive filesystems: walk each segment.
+            return ResolveCaseInsensitive(relative, direct);
+        }
+
+        // Isolate the directory walk so hosts can trace misses without
+        // instrumenting every successful lookup or coupling Core to UE.
+        protected virtual string ResolveCaseInsensitive(string relative, string direct)
+        {
             string current = Root;
             foreach (string segment in relative.Split('/', StringSplitOptions.RemoveEmptyEntries))
             {
