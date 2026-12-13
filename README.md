@@ -1,10 +1,10 @@
-# SharpDemo = UE5 + UnrealSharp + Pal3.Unity
+# SharpDemo = UE5 + UnrealSharp + OpenPAL3 + Pal3.Unity
 
 简体中文 | [English](README_EN.md)
 
 [下载 Android APK](https://github.com/RPG3D/Pal3.Unreal/releases)
 
-SharpDemo 是 UnrealSharp 移动端移植的配套工程，通过实际游戏验证 C# 与 UE5 的绑定、托管程序集打包，以及 Mono 和移动端 CoreCLR 运行时。游戏菜单可选择《仙剑奇侠传三》《仙剑奇侠传三外传·问情篇》和《仙剑奇侠传四》。[UnrealSharp 上游](https://github.com/UnrealSharp/UnrealSharp)
+SharpDemo 是 UnrealSharp 移动端移植的配套工程，通过实际游戏验证 C# 与 UE5 的绑定、托管程序集打包，以及 Mono 和移动端 CoreCLR 运行时。游戏菜单收录《仙剑奇侠传三》《仙剑奇侠传三外传·问情篇》《仙剑奇侠传四》《仙剑奇侠传五》和《仙剑奇侠传五前传》，可选游戏因平台而异。[UnrealSharp 上游](https://github.com/UnrealSharp/UnrealSharp)
 
 ## Android 实机画面（Mono JIT）
 
@@ -18,6 +18,12 @@ SharpDemo 是 UnrealSharp 移动端移植的配套工程，通过实际游戏验
 |:---:|:---:|
 | <a href="Docs/images/pal4-chenzhou-ipad.png"><img src="Docs/images/pal4-chenzhou-ipad-thumb.jpg" width="400" alt="仙剑奇侠传四在 iPad 上的陈州城剧情画面"></a> | <a href="Docs/images/pal4-ice-sanctum-ipad.png"><img src="Docs/images/pal4-ice-sanctum-ipad-thumb.jpg" width="400" alt="仙剑奇侠传四在 iPad 上的琼华派后山禁地与冰中的玄霄"></a> |
 
+## Windows 实机画面
+
+| 仙剑奇侠传五 · 狂风寨 | 仙剑奇侠传五前传 · 明州 |
+|:---:|:---:|
+| <a href="Docs/images/pal5-kuangfengzhai-win64.png"><img src="Docs/images/pal5-kuangfengzhai-win64.png" width="400" alt="仙剑奇侠传五开场的狂风寨水车和瀑布"></a> | <a href="Docs/images/pal5q-mingzhou-win64.png"><img src="Docs/images/pal5q-mingzhou-win64.png" width="400" alt="仙剑奇侠传五前传的明州街道与庙会人群"></a> |
+
 ## 为什么选择 UnrealSharp 和 Pal3.Unity
 
 C# 的强类型和编译检查能提前发现调用错误，Visual Studio、Rider 和 VS Code 提供成熟的调试工具。.NET JIT 将 IL 编译为机器码。UnrealSharp 静态生成绑定，通过 `delegate* unmanaged` 直接调用原生入口，减少跨语言调用的开销。
@@ -29,7 +35,8 @@ Pal3.Unity 有完整的 Unity 版本可作对照，代码分层清晰，便于�
 游戏需要自备原版数据。选中游戏后，按平台准备数据：
 
 - **Windows、macOS** 会自动查找 Steam 主库和其他游戏库。找不到有效数据时，在游戏中选择原版游戏目录。
-- **Android** 读取下载目录下的 `PAL3`、`PAL3A`、`PAL4/gamedata`；**iOS** 读取应用 Documents 下的同名目录，也可用游戏内目录选择器。
+- **Android** 从下载目录读取 `PAL3`、`PAL3A`、`PAL4/gamedata`、`PAL5` 和 `PAL5Q`。
+- **iOS** 从应用的 Documents 目录读取 `PAL3`、`PAL3A` 和 `PAL4/gamedata`，也可使用游戏内目录选择器。《仙剑奇侠传五前传》暂未开放 iOS 入口。
 
 复制数据（目标文件大小一致时自动跳过）：
 

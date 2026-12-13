@@ -542,7 +542,7 @@ public partial class APal5Driver : AActor
             return;
         }
 
-        bool done = _sceneView.StepBuild(3, 6);
+        bool done = _sceneView.StepBuild();
         _loading?.SetProgress(_sceneView.BuildProgress * 0.9f, done ? "正在准备角色" : _sceneView.BuildDetail);
         if (!done) return;
 
@@ -790,7 +790,7 @@ public partial class APal5Driver : AActor
     private IEnumerator<(float, string)> BuildTitleMap(Pal5GameData data, Pal5Scene scene, Pal5SceneView view)
     {
         view.BeginBuild(data, scene, ConfigureSurfaceAmbient(scene));
-        while (!view.StepBuild(3, 6)) yield return (view.BuildProgress * 0.9f, view.BuildDetail);
+        while (!view.StepBuild()) yield return (view.BuildProgress * 0.9f, view.BuildDetail);
         if (_titleDirector == null) yield break;
         _titleDirector.Update(0);
         while (!SyncViews(_titleDirector.Context.Npcs, _npcViews, staged: true))
@@ -1701,6 +1701,8 @@ public partial class APal5Driver : AActor
                         "" or "status" => CaptureStatus(),
                         _ => "usage: freeze [1|0|status]",
                     };
+                case "loadstats":
+                    return _sceneView?.LoadStats ?? "no scene";
                 case "memory":
                     return $"map={(_titleDirector?.Context ?? _context)?.Scene?.MapId} " +
                            $"phase={_sceneView?.BuildDetail} surface={_sceneView?.SurfaceTextureCount} " +

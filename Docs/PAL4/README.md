@@ -204,6 +204,8 @@ Android 设备已得到第一批真实事件，随后增加 `PAL4.Effects.Build/
 
 ## 待办
 
+- **复测场景分帧上传和剔除粒度**（2026-12-13，仅记录）。`Pal4WorldView.BeginUpload` 将 BSP 与背景分段追加到一个可见的 `UProceduralMeshComponent`，`APal4Driver` 跨帧调用 `StepUpload`。UE 创建新 section 时会标记渲染状态变更，重建代理会复制该组件全部已提交的 section，视锥剔除也只能按组件进行。用寿阳城北同存档、同机位比较加载帧、Base Pass、阴影与 RHI 绘制次数。可参考[仙剑五场景分块](../PAL5/SCENE_MESH.md)，先验证延迟显示，再评估按空间分组，单独回归天空、水体、透明排序与切图。仙剑四尚未改动或实测。
+
 ### 已知未修（2026-12-01）
 
 - **初遇柳梦璃的站位逻辑**（2026-12-05 补记，按用户要求后续研究）。`M04.func2002` 一段中几人的站位不合逻辑；当前只记录现象，尚未归因于脚本坐标、槽位、朝向或镜头。当时 Windows 手动对白的状态与队友位置记录在 `Saved/Review/LiuFirstMeeting-20261205/PositionIssue.json`；测试编辑器已经退出，后续按记录重建现场，不得用性能调参或改镜头掩盖此项。

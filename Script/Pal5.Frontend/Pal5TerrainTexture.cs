@@ -15,6 +15,7 @@ internal static class Pal5TerrainTexture
     public const int WeightSize = 64;
     // .alp packed bytes mapped to palette slots: slot0<-b2, slot1<-b1, slot2<-b0, slot3<-b3.
     private static readonly int[] SlotToByte = [2, 1, 0, 3];
+    private static readonly byte[] SrgbWeights = Enumerable.Range(0, 256).Select(i => SrgbEncode((byte)i)).ToArray();
 
     /// <summary>
     /// Per-patch runtime splat data: the four layer texture ids and a 64x64
@@ -54,9 +55,9 @@ internal static class Pal5TerrainTexture
                     channels[fallbackSlot] = 255;
 
                 int offset = (y * WeightSize + x) * 4;
-                weights[offset] = SrgbEncode(channels[0]);
-                weights[offset + 1] = SrgbEncode(channels[1]);
-                weights[offset + 2] = SrgbEncode(channels[2]);
+                weights[offset] = SrgbWeights[channels[0]];
+                weights[offset + 1] = SrgbWeights[channels[1]];
+                weights[offset + 2] = SrgbWeights[channels[2]];
                 weights[offset + 3] = channels[3];
             }
         }

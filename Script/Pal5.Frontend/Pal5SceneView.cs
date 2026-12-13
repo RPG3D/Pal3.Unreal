@@ -26,17 +26,16 @@ internal sealed class Pal5SceneView : IDisposable
     public int CompressedCount => _textures.Compressed;
     private int TotalTextures => _ownedTextures.Count + _textures.Count;
     public int NormalTextureCount => _normalTextures.Count;
-    private readonly Dictionary<(string ModelPath, string Texture, string Variant), (UMaterialInterface Material, bool Scroll)> _materials = new();
+    private readonly Dictionary<(string ModelPath, string Texture, string Variant), (UMaterialInterface Material, bool Scroll, bool Opaque)> _materials = new();
     private readonly List<UTexture2D> _ownedTextures = new();
     private readonly List<UProceduralMeshComponent> _components = new();
     private readonly Dictionary<int, UTexture2D?> _terrainTextures = new();
+    private readonly Dictionary<(UTexture2D Weights, int A, int B, int C, int D), UMaterialInterface> _splats = new();
     private readonly Dictionary<byte[], UTexture2D> _weightMaps = new(new WeightComparer());
     public int WeightsReused { get; private set; }
     private readonly Dictionary<string, TreeBatch> _treeBatches = new(StringComparer.OrdinalIgnoreCase);
     private UProceduralMeshComponent? _trees;
     private int _treeSection;
-    private UProceduralMeshComponent? _treeWood;
-    private int _woodSection;
     private Vector3 _shadowRight;
     private Vector3 _shadowUp;
     private Vector3 _directRay;
@@ -45,8 +44,53 @@ internal sealed class Pal5SceneView : IDisposable
     private Vector3 _rigidAmbient;
     private Vector3 _sceneFill;
     private float _directStrength;
-    private UProceduralMeshComponent? _terrain;
-    private UProceduralMeshComponent? _objects;
+    // UE culls an entire procedural component, not its individual sections.
+    // Keep nearby geometry together without introducing an actor per patch.
+    private enum Layer { Terrain, Object, Wood, Overlay }
+
+    private sealed class Tile(UProceduralMeshComponent mesh)
+    {
+        public readonly UProceduralMeshComponent Mesh = mesh;
+        public int Sections;
+        public int Vertices;
+    }
+
+    private readonly Dictionary<(Layer Layer, int X, int Z), Tile> _tiles = new();
+    private readonly Queue<Tile> _pendingTiles = new();
+
+    private Tile GetTile(Layer layer, float x, float z)
+    {
+        const float size = 4 * Pal5TerrainFile.PatchWorldSize;
+        var key = (layer, (int)MathF.Floor(x / size), (int)MathF.Floor(z / size));
+        if (_tiles.TryGetValue(key, out var tile)) return tile;
+
+        var component = _owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
+        component.CastShadow = layer is Layer.Object or Layer.Overlay;
+        // Appending sections to a visible PMC rebuilds the proxy for every
+        // previously submitted section at the end of each build frame.
+        component.SetVisibility(false);
+        _components.Add(component);
+        tile = new Tile(component);
+        _tiles.Add(key, tile);
+        _pendingTiles.Enqueue(tile);
+        return tile;
+    }
+
+    // No more sections will be appended. Spread render proxy creation across
+    // frames under the loading cover, including large indoor/urban models.
+    private bool ShowTiles()
+    {
+        int vertices = 0, sections = 0;
+        while (_pendingTiles.TryDequeue(out var tile))
+        {
+            tile.Mesh.SetVisibility(true);
+            vertices += tile.Vertices;
+            sections += tile.Sections;
+            if (vertices >= 64000 || sections >= 128) break;
+        }
+        return _pendingTiles.Count == 0;
+    }
+
     private UProceduralMeshComponent? _sky;
     private AActor? _skyActor;
     private readonly List<UProceduralMeshComponent> _grassMeshes = new();
@@ -69,7 +113,8 @@ internal sealed class Pal5SceneView : IDisposable
     /// <summary>Debug toggle for isolating object shadow casters.</summary>
     public void SetObjectShadows(bool enabled)
     {
-        if (_objects != null) _objects.CastShadow = enabled;
+        foreach (var (key, tile) in _tiles)
+            if (key.Layer is Layer.Object or Layer.Overlay) tile.Mesh.CastShadow = enabled;
         SetTreeShadows(enabled);
     }
 
@@ -81,7 +126,8 @@ internal sealed class Pal5SceneView : IDisposable
     /// <summary>Debug toggle for isolating terrain self-shadowing.</summary>
     public void SetTerrainShadows(bool enabled)
     {
-        if (_terrain != null) _terrain.CastShadow = enabled;
+        foreach (var (key, tile) in _tiles)
+            if (key.Layer == Layer.Terrain) tile.Mesh.CastShadow = enabled;
     }
 
     /// <summary>Retail grass has a grass_shadow shader; allow A/B toggling.</summary>
@@ -94,7 +140,53 @@ internal sealed class Pal5SceneView : IDisposable
 
     private enum BuildPhase { Idle, Terrain, Objects, Trees, Grass, Finish }
 
+    // A soft limit. Model reads and whole mesh sections cannot be interrupted.
+    private static bool BudgetSpent(long start) => Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 4.0;
+
     private BuildPhase _buildPhase;
+    private readonly BuildStats _stats = new();
+    public string LoadStats => _stats.Describe() + $" tiles={_tiles.Count}";
+
+    // Count submitted scene geometry, excluding actors. CPU bytes estimate the
+    // PMC section arrays only, before degenerate removal and allocator slack.
+    private sealed class BuildStats
+    {
+        private long _start, _end, _ticks, _peak, _submit, _vertices, _indices;
+        private int _steps;
+        public long ModelTicks, MaxModelTicks;
+
+        public void Reset()
+        {
+            _start = Stopwatch.GetTimestamp();
+            _end = _ticks = _peak = _submit = _vertices = _indices = ModelTicks = MaxModelTicks = _steps = 0;
+        }
+
+        public void Submitted(long start, int vertices, int indices)
+        {
+            _submit += Stopwatch.GetTimestamp() - start;
+            _vertices += vertices;
+            _indices += indices;
+        }
+
+        public void Step(long start)
+        {
+            _end = Stopwatch.GetTimestamp();
+            long elapsed = _end - start;
+            _ticks += elapsed;
+            _peak = Math.Max(_peak, elapsed);
+            _steps++;
+        }
+
+        public string Describe()
+        {
+            static double Ms(long ticks) => ticks * 1000d / Stopwatch.Frequency;
+            long bytes = _vertices * FProcMeshVertex.NativeDataSize + _indices * sizeof(int);
+            return $"steps={_steps} wallMs={Ms(Math.Max(0, _end - _start)):F0} " +
+                   $"activeMs={Ms(_ticks):F1} maxStepMs={Ms(_peak):F1} modelsMs={Ms(ModelTicks):F1} maxModelMs={Ms(MaxModelTicks):F1} " +
+                   $"submitMs={Ms(_submit):F1} verts={_vertices} indices={_indices} pmcMiB={bytes / 1048576d:F1}";
+        }
+    }
+
     // Retail title draw calls are all alpha-blended; keep that policy for the
     // load/jiemian* models so their cloud/scan sheets stay translucent.
     private bool _titleBuild;
@@ -106,8 +198,7 @@ internal sealed class Pal5SceneView : IDisposable
     private int _buildPatchCursor;
     private int _buildNodeCursor;
     private int _buildPartCursor;
-    private int _buildTerrainSection;
-    private int _buildObjectSection;
+    private int _meshPartCursor;
 
     public bool BuildInProgress => _buildPhase != BuildPhase.Idle;
     public float BuildProgress { get; private set; }
@@ -127,6 +218,20 @@ internal sealed class Pal5SceneView : IDisposable
     public IEnumerator<(float Progress, string Detail)> BuildTitle(Pal5GameData data, Pal5Scene envScene)
     {
         Clear();
+        _stats.Reset();
+        using var steps = BuildTitleModels(data, envScene);
+        while (true)
+        {
+            long start = Stopwatch.GetTimestamp();
+            bool more = steps.MoveNext();
+            _stats.Step(start);
+            if (!more) yield break;
+            yield return steps.Current;
+        }
+    }
+
+    private IEnumerator<(float, string)> BuildTitleModels(Pal5GameData data, Pal5Scene envScene)
+    {
         // Let Slate paint the loading screen before decoding the first DFF.
         yield return (0f, "正在准备场景");
         _titleBuild = true;
@@ -142,13 +247,6 @@ internal sealed class Pal5SceneView : IDisposable
         _sceneAmbient = ambient * factor;
         _rigidAmbient = ambient * 0.8f;
         _sceneFill = ambient * (1f - factor);
-
-        _terrain = _owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
-        _terrain.CastShadow = false;
-        _components.Add(_terrain);
-        _objects = _owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
-        _objects.CastShadow = true;
-        _components.Add(_objects);
 
         // Static retail instance table (PAL5_RETAIL_REFERENCE #title-matrices):
         // one 7001 main scene at +100/+200/+300, two 8000 cloud layers
@@ -166,7 +264,6 @@ internal sealed class Pal5SceneView : IDisposable
             (7002, 1f, _ => Vector3.Zero),
             (7003, 1f, _ => Vector3.Zero),
         };
-        int section = 0;
         string skip = Environment.GetEnvironmentVariable("PAL5_TITLE_SKIP") ?? string.Empty;
         for (int index = 0; index < instances.Length; index++)
         {
@@ -197,9 +294,11 @@ internal sealed class Pal5SceneView : IDisposable
                 RotationDegrees = Vector3.Zero,
                 AssetId = assetId,
             };
-            BuildObjectNode(data, node, ref section);
+            while (!BuildObjectNode(data, node, Stopwatch.GetTimestamp()))
+                yield return ((index + 2f) / (instances.Length + 2), "正在准备场景模型");
         }
 
+        while (!ShowTiles()) yield return (0.87f, "正在准备场景模型");
         yield return (0.88f, "正在加载天空");
 
         // The title model carries tree cards (island pines); the staged build
@@ -216,7 +315,6 @@ internal sealed class Pal5SceneView : IDisposable
         yield return (0.95f, "正在准备菜单");
 
         _terrainSections = 0;
-        _objectSections = section;
         BuildProgress = 1f;
         BuildDetail = "完成";
         _buildPhase = BuildPhase.Idle;
@@ -233,6 +331,7 @@ internal sealed class Pal5SceneView : IDisposable
     public void BeginBuild(Pal5GameData data, Pal5Scene scene, float ambientScale = 1f)
     {
         Clear();
+        _stats.Reset();
         _titleBuild = false;
         SceneName = scene.Name;
         _buildData = data;
@@ -289,17 +388,8 @@ internal sealed class Pal5SceneView : IDisposable
             }
         }
 
-        _terrain = _owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
-        _terrain.CastShadow = false;
-        _components.Add(_terrain);
-        _objects = _owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
-        _objects.CastShadow = true;
-        _components.Add(_objects);
-
         _buildPatchCursor = 0;
         _buildNodeCursor = 0;
-        _buildTerrainSection = 0;
-        _buildObjectSection = 0;
         _terrainSections = 0;
         _objectSections = 0;
         _buildPhase = BuildPhase.Terrain;
@@ -308,26 +398,39 @@ internal sealed class Pal5SceneView : IDisposable
     }
 
     /// <summary>Builds at most patchBudget terrain patches and nodeBudget nodes.</summary>
-    public bool StepBuild(int patchBudget, int nodeBudget)
+    public bool StepBuild(int patchBudget = 24, int nodeBudget = 6)
     {
         if (_buildPhase == BuildPhase.Idle) return true;
+        long start = Stopwatch.GetTimestamp();
+        var phase = _buildPhase;
+        bool done = StepPhase(patchBudget, nodeBudget);
+        _stats.Step(start);
+        if (phase != _buildPhase)
+            UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] build {SceneName} {phase}: {LoadStats}");
+        return done;
+    }
+
+    private bool StepPhase(int patchBudget, int nodeBudget)
+    {
         if (_buildPhase == BuildPhase.Terrain)
         {
             int processed = 0;
+            long start = Stopwatch.GetTimestamp();
             while (_buildPatchCursor < _buildPatches.Count && processed < Math.Max(1, patchBudget))
             {
                 (Pal5MapBlock block, Pal5TerrainPatch patch) = _buildPatches[_buildPatchCursor++];
-                BuildTerrainPatch(_buildData!, block, patch, ref _buildTerrainSection);
+                BuildTerrainPatch(_buildData!, block, patch);
                 processed++;
+                if (BudgetSpent(start)) break;
             }
 
-            _terrainSections = _buildTerrainSection;
             BuildProgress = _buildPatches.Count == 0
                 ? 0.65f
                 : 0.65f * _buildPatchCursor / _buildPatches.Count;
             BuildDetail = $"场景网格 {_buildPatchCursor}/{_buildPatches.Count}";
             if (_buildPatchCursor >= _buildPatches.Count)
             {
+                _splats.Clear();
                 _weightMaps.Clear(); // Release CPU keys as soon as terrain uploads finish.
                 _buildPhase = BuildPhase.Objects;
                 BuildDetail = $"场景物件 0/{_buildNodes.Count}";
@@ -340,28 +443,37 @@ internal sealed class Pal5SceneView : IDisposable
         {
             int processed = 0;
             int uploadsBefore = TotalTextures;
+            long start = Stopwatch.GetTimestamp();
             while (_buildNodeCursor < _buildNodes.Count && processed < Math.Max(1, nodeBudget))
             {
                 var node = _buildNodes[_buildNodeCursor];
                 if (!PrepareObjectMaterials(_buildData!, node, uploadsBefore)) break;
-                BuildObjectNode(_buildData!, node, ref _buildObjectSection);
+                if (!BuildObjectNode(_buildData!, node, start)) break;
                 _buildPartCursor = 0;
                 _buildNodeCursor++;
                 processed++;
+                if (BudgetSpent(start)) break;
             }
 
-            _objectSections = _buildObjectSection;
             BuildProgress = _buildNodes.Count == 0
                 ? 0.85f
                 : 0.65f + 0.20f * _buildNodeCursor / _buildNodes.Count;
-            BuildDetail = _buildPartCursor == 0 ? $"场景物件 {_buildNodeCursor}/{_buildNodes.Count}"
-                : $"场景物件 {_buildNodeCursor + 1}/{_buildNodes.Count}  贴图 {_buildPartCursor}";
+            BuildDetail = _meshPartCursor > 0
+                ? $"场景物件 {_buildNodeCursor + 1}/{_buildNodes.Count}  网格 {_meshPartCursor}"
+                : _buildPartCursor > 0
+                    ? $"场景物件 {_buildNodeCursor + 1}/{_buildNodes.Count}  贴图 {_buildPartCursor}"
+                    : $"场景物件 {_buildNodeCursor}/{_buildNodes.Count}";
             if (_buildNodeCursor >= _buildNodes.Count) _buildPhase = BuildPhase.Trees;
             return false;
         }
 
         if (_buildPhase == BuildPhase.Trees)
         {
+            if (!ShowTiles())
+            {
+                BuildDetail = $"正在准备场景网格 {_tiles.Count - _pendingTiles.Count}/{_tiles.Count}";
+                return false;
+            }
             if (_treeBatches.Count > 0)
             {
                 var (atlas, batch) = _treeBatches.First();
@@ -392,8 +504,7 @@ internal sealed class Pal5SceneView : IDisposable
                     break;
                 }
 
-                if (_grassSteps.Current == GrassStep.Upload ||
-                    Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 4.0) break;
+                if (_grassSteps.Current == GrassStep.Upload || BudgetSpent(start)) break;
             }
             _grassBuildFrames++;
             _grassMaxStepMs = Math.Max(_grassMaxStepMs, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
@@ -470,7 +581,7 @@ internal sealed class Pal5SceneView : IDisposable
     }
 
     private void BuildTerrainPatch(Pal5GameData data, Pal5MapBlock block,
-        Pal5TerrainPatch patch, ref int section)
+        Pal5TerrainPatch patch)
     {
         UMaterialInterface? material = null;
         bool usedSplat = false;
@@ -481,9 +592,17 @@ internal sealed class Pal5SceneView : IDisposable
             UTexture2D? weights = GetWeightMap(splatData.Weights);
             if (weights != null)
             {
-                var layers = new UTexture2D?[4];
-                for (int i = 0; i < 4; i++) layers[i] = LoadTerrainTexture(data, splatData.Layers[i]);
-                material = Pal5SurfaceMaterial.CreateTerrainSplat(layers, weights, _sceneAmbient, _sceneFill, _directStrength);
+                // Lighting is fixed per map. UV scale and prelight live in the
+                // vertices, so identical ordered layers and masks share a MID.
+                var ids = splatData.Layers;
+                var key = (weights, ids[0], ids[1], ids[2], ids[3]);
+                if (!_splats.TryGetValue(key, out material))
+                {
+                    var layers = new UTexture2D?[4];
+                    for (int i = 0; i < 4; i++) layers[i] = LoadTerrainTexture(data, ids[i]);
+                    material = Pal5SurfaceMaterial.CreateTerrainSplat(layers, weights, _sceneAmbient, _sceneFill, _directStrength);
+                    if (material != null) _splats.Add(key, material);
+                }
                 usedSplat = material != null;
                 splatLayers = splatData.Layers;
             }
@@ -497,7 +616,7 @@ internal sealed class Pal5SceneView : IDisposable
             Pal5SurfaceMaterial.ApplySceneLight(material, _sceneAmbient, _sceneFill);
         }
 
-        if (section == 0)
+        if (_terrainSections == 0)
         {
             UnrealSharp.Log.UnrealLogger.Log("Pal5",
                 $"[pal5] terrain first patch splat={usedSplat} layers=[{(splatLayers == null ? "" : string.Join(",", splatLayers))}] " +
@@ -563,10 +682,15 @@ internal sealed class Pal5SceneView : IDisposable
             }
 
         }
-        _terrain!.CreateMeshSection(section, vertices, indices, normals, uv, uv1, lighting,
+        var tile = GetTile(Layer.Terrain, patch.MinX, patch.MinZ);
+        int localSection = tile.Sections++;
+        tile.Vertices += vertices.Count;
+        long submit = Stopwatch.GetTimestamp();
+        tile.Mesh.CreateMeshSection(localSection, vertices, indices, normals, uv, uv1, lighting,
             Array.Empty<FVector2D>(), colors, Array.Empty<FProcMeshTangent>(), false, false);
-        _terrain!.SetMaterial(section, material);
-        section++;
+        _stats.Submitted(submit, vertices.Count, indices.Count);
+        tile.Mesh.SetMaterial(localSection, material);
+        _terrainSections++;
     }
 
     /// <summary>Central-difference normal from the patch heightfield (PAL5 Y-up).</summary>
@@ -674,40 +798,41 @@ internal sealed class Pal5SceneView : IDisposable
         return true;
     }
 
-    private void BuildObjectNode(Pal5GameData data, Pal5Node node, ref int section)
+    private bool BuildObjectNode(Pal5GameData data, Pal5Node node, long start)
     {
         Pal5AssetItem? item = data.FindAsset(node.AssetId);
-        if (item == null || !item.FilePath.EndsWith(".dff", StringComparison.OrdinalIgnoreCase)) return;
+        if (item == null || !item.FilePath.EndsWith(".dff", StringComparison.OrdinalIgnoreCase)) return true;
         StaticModel? model = LoadModel(data, node.AssetId, item.NormalizedPath);
-        if (model == null) return;
+        if (model == null) return true;
 
         // NOD scale is relative to the DFF root. Scaling the root itself
         // puts the banks below the waterline on downscaled rock instances.
         Matrix4x4 nodeMatrix = Pal5DffUtil.NodeMatrix(node.Position, node.Scale, node.RotationDegrees, model.Root);
-        UProceduralMeshComponent target = _objects!;
+        bool wood = false;
         if (model.Cards.Count > 0)
         {
             Matrix4x4 rotation = Pal5TreeCard.Rotation(node);
-            AddTreeCards(node, model.Cards, rotation);
+            if (_meshPartCursor == 0) AddTreeCards(node, model.Cards, rotation);
             // Buildings can embed leaves next to walls and waterfalls. Only
             // dedicated vegetation scales its trunk around the crown's root.
             if (item.NormalizedPath.Contains("/zhiwu/", StringComparison.OrdinalIgnoreCase))
             {
                 nodeMatrix = model.Cards[0].TreeTransform(node, rotation);
-                if (_treeWood == null)
-                {
-                    _treeWood = _owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
-                    // Retail draws the leaf clusters alone in the shadow pass.
-                    _treeWood.CastShadow = false;
-                    _components.Add(_treeWood);
-                }
-                target = _treeWood;
+                wood = true;
             }
         }
-        if (model.Rotor is { } rotor) BuildRotor(data, node, item.NormalizedPath, rotor, nodeMatrix);
-        if (model.Spray.Count != 0) BuildSpray(data, node, item.NormalizedPath, model.Spray, nodeMatrix);
-        foreach (StaticSection source in model.Sections)
+
+        // A single DFF may describe a whole street. Resume at a section boundary
+        // without repeating node-level effects or changing section order.
+        if (_meshPartCursor == 0)
         {
+            if (model.Rotor is { } rotor) BuildRotor(data, node, item.NormalizedPath, rotor, nodeMatrix);
+            if (model.Spray.Count != 0) BuildSpray(data, node, item.NormalizedPath, model.Spray, nodeMatrix);
+        }
+        while (_meshPartCursor < model.Sections.Count)
+        {
+            if (_meshPartCursor > 0 && BudgetSpent(start)) return false;
+            StaticSection source = model.Sections[_meshPartCursor++];
             if (source.Triangles.Length == 0) continue;
             // Beam quads are scaled along their own axes before the DFF frame.
             // Keep their frame until instancing instead of baking it into the mesh.
@@ -719,9 +844,14 @@ internal sealed class Pal5SceneView : IDisposable
             var normals = new List<FVector>(source.Positions.Length);
             var uv = new List<FVector2D>(source.Uv.Length);
             var lighting = new List<FVector2D>(source.Positions.Length);
+            // Some DFF frames have a remote pivot. Bin whole sections by
+            // transformed bounds, never by the NOD origin or a single vertex.
+            Vector3 min = new(float.PositiveInfinity), max = new(float.NegativeInfinity);
             for (int i = 0; i < source.Positions.Length; i++)
             {
                 Vector3 p = Vector3.Transform(source.Positions[i], transform);
+                min = Vector3.Min(min, p);
+                max = Vector3.Max(max, p);
                 Vector3 n = Vector3.TransformNormal(source.Normals[i], transform);
                 if (n.LengthSquared() > 1e-8f) n = Vector3.Normalize(n);
                 vertices.Add(Pal5ToUnreal(p.X, p.Y, p.Z));
@@ -740,9 +870,16 @@ internal sealed class Pal5SceneView : IDisposable
                 indices = flipped;
             }
 
-            var (material, scroll) = Material(data, item.NormalizedPath, source,
-                source.BeamFrame.HasValue ? "beam" : null, wood: target == _treeWood);
-            int meshSection = target == _treeWood ? _woodSection++ : section;
+            var (material, scroll, opaque) = Material(data, item.NormalizedPath, source,
+                source.BeamFrame.HasValue ? "beam" : null, wood: wood);
+            // Keep translucent cards in their original order and sorting group.
+            var center = (min + max) * 0.5f;
+            var tile = !_titleBuild && opaque
+                ? GetTile(wood ? Layer.Wood : Layer.Object, center.X, center.Z)
+                : GetTile(wood ? Layer.Wood : Layer.Overlay, 0, 0);
+            int meshSection = tile.Sections++;
+            tile.Vertices += vertices.Count;
+            var target = tile.Mesh;
             List<FProcMeshTangent> tangents = BuildTangents(vertices, normals, uv, indices);
             FVector2D[] flow = [];
             FLinearColor[] colors = [];
@@ -765,11 +902,15 @@ internal sealed class Pal5SceneView : IDisposable
                         source.Alpha.Length == 0 ? 1f : source.Alpha[i] / 255f);
                 }
             }
+            long submit = Stopwatch.GetTimestamp();
             target.CreateMeshSection(meshSection, vertices, indices, normals, uv, flow, lighting,
                 Array.Empty<FVector2D>(), colors, tangents, false, false);
+            _stats.Submitted(submit, vertices.Count, indices.Count);
             target.SetMaterial(meshSection, material);
-            if (target == _objects) section++;
+            if (!wood) _objectSections++;
         }
+        _meshPartCursor = 0;
+        return true;
     }
 
     /// <summary>Bind the disc and the five retail glare textures once per scene.</summary>
@@ -852,8 +993,10 @@ internal sealed class Pal5SceneView : IDisposable
             }
 
             UMaterialInterface material = Material(data, item.NormalizedPath, source, "sky").Material;
+            long submit = Stopwatch.GetTimestamp();
             UPal3DebugOverlay.CreateProceduralSection(_sky, section, vertices, source.Triangles, normals,
                 uv, Array.Empty<FVector2D>(), false);
+            _stats.Submitted(submit, vertices.Count, source.Triangles.Length);
             _sky.SetMaterial(section, material);
             section++;
         }
@@ -898,8 +1041,10 @@ internal sealed class Pal5SceneView : IDisposable
                     vertices.Add(Pal5ToUnreal(transformed.X, transformed.Y, transformed.Z));
                     uv.Add(new FVector2D(position.X * plane.WaveTiling, position.Z * plane.WaveTiling));
                 }
+                long submit = Stopwatch.GetTimestamp();
                 UPal3DebugOverlay.CreateProceduralSection(mesh, section, vertices, source.Triangles,
                     Array.Empty<FVector>(), uv, Array.Empty<FVector2D>(), false);
+                _stats.Submitted(submit, vertices.Count, source.Triangles.Length);
                 mesh.SetMaterial(section++, material);
             }
             count++;
@@ -961,9 +1106,12 @@ internal sealed class Pal5SceneView : IDisposable
                 normals.Add(Pal5ToUnreal(n.X, n.Y, n.Z));
                 uv.Add(new FVector2D(section.Uv[i].X, section.Uv[i].Y));
             }
+            var tangents = BuildTangents(vertices, normals, uv, section.Triangles);
+            long submit = Stopwatch.GetTimestamp();
             mesh.CreateMeshSection(index, vertices, section.Triangles, normals, uv,
                 Array.Empty<FVector2D>(), Array.Empty<FVector2D>(), Array.Empty<FVector2D>(),
-                Array.Empty<FLinearColor>(), BuildTangents(vertices, normals, uv, section.Triangles), false, false);
+                Array.Empty<FLinearColor>(), tangents, false, false);
+            _stats.Submitted(submit, vertices.Count, section.Triangles.Length);
             mesh.SetMaterial(index++, Material(data, path, new StaticSection { Material = section.Material }, rigid: true).Material);
         }
     }
@@ -1018,8 +1166,10 @@ internal sealed class Pal5SceneView : IDisposable
         mesh.CastShadow = false;
         mesh.BoundsScale = 3f;
         mesh.TranslucencySortPriority = 2;
+        long submit = Stopwatch.GetTimestamp();
         mesh.CreateMeshSection(0, vertices, indices, Array.Empty<FVector>(), uv, cycle, sizes, motion,
             colors, Array.Empty<FProcMeshTangent>(), false, false);
+        _stats.Submitted(submit, vertices.Count, indices.Count);
         mesh.SetMaterial(0, material);
         _sprayCount += vertices.Count / 4;
     }
@@ -1145,9 +1295,11 @@ internal sealed class Pal5SceneView : IDisposable
 
                     void AddPass(int pass, UMaterialInterface parent)
                     {
+                        long submit = Stopwatch.GetTimestamp();
                         mesh.CreateMeshSection(pass, section.Vertices, section.Indices, Array.Empty<FVector>(),
                             section.Uv, Array.Empty<FVector2D>(), Array.Empty<FVector2D>(), Array.Empty<FVector2D>(),
                             section.Colors, Array.Empty<FProcMeshTangent>(), false, false);
+                        _stats.Submitted(submit, section.Vertices.Count, section.Indices.Count);
                         mesh.SetMaterial(pass, parent);
                         sectionIndex++;
                     }
@@ -1290,9 +1442,11 @@ internal sealed class Pal5SceneView : IDisposable
             _trees.BoundsScale = 1.25f;
             _components.Add(_trees);
         }
+        long submit = Stopwatch.GetTimestamp();
         _trees.CreateMeshSection(_treeSection, batch.Vertices, batch.Indices, Array.Empty<FVector>(),
             batch.Uv, batch.Corners, batch.Wind, batch.CrownOffsets,
             batch.Colors, Array.Empty<FProcMeshTangent>(), false, false);
+        _stats.Submitted(submit, batch.Vertices.Count, batch.Indices.Count);
         _trees.SetMaterial(_treeSection++, material);
         UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] canopy {atlas}: {batch.Vertices.Count / 5} cards");
 
@@ -1302,6 +1456,18 @@ internal sealed class Pal5SceneView : IDisposable
     private StaticModel? LoadModel(Pal5GameData data, uint assetId, string modelPath)
     {
         if (_models.TryGetValue(assetId, out StaticModel? cached)) return cached;
+        long start = Stopwatch.GetTimestamp();
+        try { return ReadModel(data, assetId, modelPath); }
+        finally
+        {
+            long elapsed = Stopwatch.GetTimestamp() - start;
+            _stats.ModelTicks += elapsed;
+            _stats.MaxModelTicks = Math.Max(_stats.MaxModelTicks, elapsed);
+        }
+    }
+
+    private StaticModel? ReadModel(Pal5GameData data, uint assetId, string modelPath)
+    {
         byte[]? bytes = data.LoadModel(assetId, out _);
         if (bytes == null)
         {
@@ -1539,7 +1705,7 @@ internal sealed class Pal5SceneView : IDisposable
     private Pal5TextureInfo LoadSurfaceTexture(Pal5GameData data, string modelPath, string textureName) =>
         _textures.Get(data, SurfacePath(data, modelPath, textureName));
 
-    private (UMaterialInterface Material, bool Scroll) Material(Pal5GameData data, string modelPath,
+    private (UMaterialInterface Material, bool Scroll, bool Opaque) Material(Pal5GameData data, string modelPath,
         StaticSection section, string? forceVariant = null, bool wood = false, bool rigid = false)
     {
         string textureName = section.Material.TextureName;
@@ -1586,8 +1752,7 @@ internal sealed class Pal5SceneView : IDisposable
                 Environment.GetEnvironmentVariable("PAL5_DISABLE_FOG") != "1")
                 Pal5SurfaceMaterial.ApplyPropFog(material, env, _buildScene.Info.VisLenScale ?? 3600f);
         }
-        _materials[key] = (material, scroll);
-        return (material, scroll);
+        return _materials[key] = (material, scroll, variant is "surface" or "masked");
     }
 
     public void Clear()
@@ -1600,16 +1765,14 @@ internal sealed class Pal5SceneView : IDisposable
         }
 
         _components.Clear();
-        _terrain = null;
-        _objects = null;
+        _tiles.Clear();
+        _pendingTiles.Clear();
         if (_sky is { } sky && sky.IsValid()) sky.DestroyComponent(_skyActor!);
         _sky = null;
         if (_skyActor is { } skyActor && skyActor.IsValid()) skyActor.DestroyActor();
         _skyActor = null;
         _grassMeshes.Clear();
         _trees = null;
-        _treeWood = null;
-        _woodSection = 0;
         _treeSection = 0;
         _treeBatches.Clear();
         _grassSteps?.Dispose();
@@ -1626,8 +1789,7 @@ internal sealed class Pal5SceneView : IDisposable
         _buildPatchCursor = 0;
         _buildNodeCursor = 0;
         _buildPartCursor = 0;
-        _buildTerrainSection = 0;
-        _buildObjectSection = 0;
+        _meshPartCursor = 0;
         BuildProgress = 0f;
         BuildDetail = string.Empty;
         foreach (UTexture2D texture in _ownedTextures)
@@ -1641,6 +1803,7 @@ internal sealed class Pal5SceneView : IDisposable
         _textures.Dispose();
         if (collect) UPal3AssetHelper.RequestTransientAssetCollection();
         _ownedTextures.Clear();
+        _splats.Clear();
         _weightMaps.Clear();
         WeightsReused = 0;
         _terrainTextures.Clear();

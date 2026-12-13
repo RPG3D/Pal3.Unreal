@@ -44,22 +44,22 @@ internal sealed class Pal5LoadingScreen : IDisposable
         {
             texture == null
                 ? new JsonObject { ["type"] = "border", ["anchor"] = "full",
-                    ["color"] = new JsonArray(0.01, 0.02, 0.025, 1) }
+                    ["color"] = new JsonArray(0.82, 0.79, 0.72, 1) }
                 : new JsonObject { ["type"] = "image", ["id"] = "loading_art", ["anchor"] = "full",
                     ["color"] = new JsonArray(1, 1, 1, 1) },
             new JsonObject
             {
                 ["type"] = "text",
                 ["id"] = "loading_status",
-                ["anchor"] = "bottom_center",
-                ["position"] = new JsonArray(0, -24 * scale),
+                ["anchor"] = "bottom_left",
+                ["position"] = new JsonArray(logicalWidth * 0.03f, -24 * scale),
                 ["size"] = new JsonArray(logicalWidth * 0.94f, 44 * scale),
                 ["text"] = "",
                 ["fontSize"] = MathF.Max(16f, 24f * scale),
-                ["align"] = "center",
-                ["color"] = new JsonArray(1, 0.96, 0.84, 1),
-                ["shadowOffset"] = new JsonArray(2, 2),
-                ["shadowColor"] = new JsonArray(0, 0, 0, 1),
+                ["align"] = "left",
+                ["color"] = new JsonArray(0, 0, 0, 1),
+                ["shadowOffset"] = new JsonArray(1, 1),
+                ["shadowColor"] = new JsonArray(1, 1, 1, 0.65),
             },
         };
         string title = data.Config.MapName(scene.MapId) ?? scene.Info?.DisplayName ?? scene.Name;
