@@ -4,6 +4,8 @@
 
 | 待办 | 验收方法 |
 |---|---|
+| 建筑阻挡与滑墙 | [空间查询](../SCENE_RUNTIME.md)已支持 CTR 显式面。先对照原版确认表面类型、通行标志、水面、台阶及上下层，再接入手动移动。用明州街道和苍木山剧情门回归，不改变脚本定位。 |
+| Cell 与 ISM | 先在明州验证同模型、同材质、同旋转缩放的路沿和墙体，检查 UV2、镜像、投影和跨 Cell 可见性。评估共享 Mesh 所有权后再做动态卸载和静态几何 LOD。 |
 | 后续评估 [RealtimeMeshComponent](https://github.com/TriAxis-Games/RealtimeMeshComponent) | 先用明州地形和静态建筑做 PMC/RMC 同机位对照。沿用现有分块，通过通用原生接口批量上传紧凑数据流，检查 CPU 常驻内存、绘制、加载取消和 Android/iOS 打包。确认收益后再决定是否引入依赖。角色蒙皮和特效独立推进。 |
 | 通用运行时资源模块 | [明州网格测量](../SCENE_MESH.md)显示分块能减少绘制，PMC 仍保留 CPU 数组。若引入紧凑静态网格存储，建议届时将 `RuntimeTexture` 统一改名为 `RuntimeAssets`，按资源类型划分 API，同步更新 UE 模块注册、C# Glue、发布清单和测试。 |
 | 移动端 GPU 蒙皮回归 | 参照[明州切换方法](../SCENE_MESH.md#gpu-蒙皮与回归)复测 Android 和 iOS。检查正常受光、投影、刚性挂件、剧情片段回退、切图和内存，确认仙剑四无光照路径不受影响。 |

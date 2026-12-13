@@ -431,6 +431,7 @@ namespace Pal5.Core.Game
                 Choice != null || MoviePlaying || !_players.TryGetValue(1, out var actor)) return null;
             var old = actor.Position;
             var point = new Vector2(old.X, old.Z);
+            float? acceptedHeight = null;
             if (input.LengthSquared() > 0.01f)
             {
                 dt = Math.Clamp(dt, 0, 0.1f);
@@ -444,10 +445,14 @@ namespace Pal5.Core.Game
                     // Provisional terrain slope limit, independent of frame rate.
                     // A missing patch is outside the map, not a floor at zero.
                     if (Scene.TryHeightAt(next.X, next.Y, out var y) &&
-                        Math.Abs(y - old.Y) <= 3f * Vector2.Distance(point, next)) point = next;
+                        Math.Abs(y - old.Y) <= 3f * Vector2.Distance(point, next))
+                    {
+                        point = next;
+                        acceptedHeight = y;
+                    }
                 }
             }
-            actor.Position = new Vector3(point.X, Scene.HeightAt(point.X, point.Y), point.Y);
+            actor.Position = new Vector3(point.X, acceptedHeight ?? Scene.HeightAt(point.X, point.Y), point.Y);
             Vector2 travel = new(point.X - old.X, point.Y - old.Z);
             if (travel.LengthSquared() > 0.000001f)
             {

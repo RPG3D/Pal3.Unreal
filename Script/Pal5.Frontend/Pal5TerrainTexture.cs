@@ -92,10 +92,10 @@ internal static class Pal5TerrainTexture
                 block.Terrain.LayerRepeat, true, false);
         }
 
-        if (block.Ctr != null && Environment.GetEnvironmentVariable("PAL5_CTR_OVERLAY") == "1")
+        if (Environment.GetEnvironmentVariable("PAL5_CTR_OVERLAY") == "1" && block.Ctr is { } ctr)
         {
             // Each 20-unit grid cell covers an 8x8 area in this diagnostic tile.
-            var grid = block.Ctr.BuildGrid();
+            var grid = ctr.BuildGrid();
             var masks = new Dictionary<int, byte[]>();
             int left = (int)((patch.MinX - block.Terrain.Patches[0].MinX) / 20f);
             int top = (int)((patch.MinZ - block.Terrain.Patches[0].MinZ) / 20f);

@@ -28,7 +28,7 @@
       "entryAssembly": "Pal5.Frontend",
       "entryType": "ManagedSharpDemo.Pal5GameModule",
       "platformAllowList": ["Win64", "Mac", "Android", "IOS"],
-      "startupAssemblies": ["Pal5.Core"]
+      "startupAssemblies": ["Pal.SceneRuntime", "Pal5.Core"]
     },
     {
       "id": "pal5q",
@@ -36,7 +36,7 @@
       "entryAssembly": "Pal5.Frontend",
       "entryType": "ManagedSharpDemo.Pal5QGameModule",
       "platformAllowList": ["Win64", "Mac", "Android"],
-      "startupAssemblies": ["Pal5.Core"]
+      "startupAssemblies": ["Pal.SceneRuntime", "Pal5.Core"]
     }
   ]
 }

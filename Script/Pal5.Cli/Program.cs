@@ -33,6 +33,8 @@ namespace Pal5.Cli
                     "info" => Info(data),
                     "map" => Map(data, rest.Skip(1).ToArray()),
                     "check-actors" => CheckActors(data),
+                    "check-spatial" => Pal5SpatialChecks.Run(data),
+                    "trace" => Pal5SpatialChecks.Trace(data, rest.Skip(1).ToArray()),
                     "check-prequel" => CheckPrequel(data),
                     "story" => Story(data, rest.Skip(1).ToArray()),
                     "model" => Model(data, rest.Skip(1).ToArray()),
@@ -65,6 +67,8 @@ namespace Pal5.Cli
                   story [--real-time]           run NewGame -> first cutscene
                   check-prequel                 verify Mingzhou and walk into the street performance
                   check-actors                  opening positions, clips and animation transitions
+                  check-spatial                 validate terrain seams, CTR files and BVH hits
+                  trace <mapId> x y z x2 y2 z2  nearest explicit CTR triangle on a segment
                   model <assetId>               DFF clump/geometry stats
                   anim <modelId> <animId>       ANM duration/track count
                   texture <modelPath> <name>    resolve a DFF texture

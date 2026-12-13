@@ -13,7 +13,8 @@ namespace Pal5.Core.Game
         public int Column { get; init; }
         public Pal5TerrainFile Terrain { get; init; } = null!;
         public Pal5AlpFile? Alpha { get; init; }
-        public Pal5CtrFile? Ctr { get; init; }
+        internal Lazy<Pal5CtrFile?>? CollisionData { get; init; }
+        public Pal5CtrFile? Ctr => CollisionData?.Value;
     }
 
     /// <summary>
@@ -115,13 +116,17 @@ namespace Pal5.Core.Game
                     }
                 }
 
-                Pal5CtrFile? ctr = null;
+                // Keep compressed collision blocks off the normal render path.
                 string ctrPath = $"/Map/{mapName}/{mapName}_{row}_{column}.ctr";
-                if (Vfs.Exists(ctrPath))
+                var collision = new Lazy<Pal5CtrFile?>(() =>
                 {
-                    try { ctr = Pal5CtrFile.Read(Vfs.ReadAllBytes(ctrPath)); }
-                    catch (InvalidDataException) { ctr = null; }
-                }
+                    try { return Vfs.Exists(ctrPath) ? Pal5CtrFile.Read(Vfs.ReadAllBytes(ctrPath)) : null; }
+                    catch (Exception ex) when (ex is InvalidDataException or IOException)
+                    {
+                        Console.WriteLine($"[PAL5] skipped {ctrPath}: {ex.Message}");
+                        return null;
+                    }
+                });
 
                 result.Add(new Pal5MapBlock
                 {
@@ -129,7 +134,7 @@ namespace Pal5.Core.Game
                     Column = column,
                     Terrain = terrain,
                     Alpha = alpha,
-                    Ctr = ctr,
+                    CollisionData = collision,
                 });
             }
 

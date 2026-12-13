@@ -2,6 +2,7 @@
 
 using System.Numerics;
 using System.Diagnostics;
+using Pal.SceneRuntime;
 using Pal4.Core.Formats;
 using Pal5.Core.Formats;
 using Pal5.Core.Game;
@@ -55,13 +56,13 @@ internal sealed class Pal5SceneView : IDisposable
         public int Vertices;
     }
 
-    private readonly Dictionary<(Layer Layer, int X, int Z), Tile> _tiles = new();
+    private readonly Dictionary<(Layer Layer, CellCoord Cell), Tile> _tiles = new();
     private readonly Queue<Tile> _pendingTiles = new();
 
     private Tile GetTile(Layer layer, float x, float z)
     {
         const float size = 4 * Pal5TerrainFile.PatchWorldSize;
-        var key = (layer, (int)MathF.Floor(x / size), (int)MathF.Floor(z / size));
+        var key = (layer, CellCoord.At(x, z, size));
         if (_tiles.TryGetValue(key, out var tile)) return tile;
 
         var component = _owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());

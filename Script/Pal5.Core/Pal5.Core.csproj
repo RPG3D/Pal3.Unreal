@@ -9,6 +9,7 @@
     <RootNamespace>Pal5.Core</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../Pal.SceneRuntime/Pal.SceneRuntime.csproj" />
     <!-- Shared LZO1X decompressor used by PAL5 .alp weight rasters. -->
     <Compile Include="../Pal3.Core/DataReader/Cpk/Lzo/MiniLzo.cs" Link="Archive/MiniLzo.cs" />
     <!-- RenderWare stream / DFF / DDS / ANM readers already proven by the PAL4 port. -->

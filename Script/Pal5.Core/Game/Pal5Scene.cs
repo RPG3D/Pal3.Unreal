@@ -3,6 +3,9 @@ namespace Pal5.Core.Game
     using System;
     using System.Collections.Generic;
     using System.IO;
+    using System.Linq;
+    using System.Numerics;
+    using Pal.SceneRuntime;
     using Pal5.Core.Formats;
 
     /// <summary>Loaded PAL5 map: terrain heightfield, placed objects and atmosphere.</summary>
@@ -11,7 +14,20 @@ namespace Pal5.Core.Game
         internal Pal5IndoorFloor? IndoorFloor { get; private init; }
         public int MapId { get; init; }
         public string Name { get; init; } = string.Empty;
-        public List<Pal5MapBlock> Blocks { get; init; } = new();
+        private readonly PatchGrid<Pal5TerrainPatch>? _terrain;
+        private readonly Lazy<TriangleMesh>? _collision;
+        public IReadOnlyList<Pal5MapBlock> Blocks
+        {
+            get;
+            init
+            {
+                field = value;
+                _terrain = new PatchGrid<Pal5TerrainPatch>(value.SelectMany(b => b.Terrain.Patches),
+                    Pal5TerrainFile.PatchWorldSize, patch => new Vector2(patch.MinX, patch.MinZ));
+                _collision = new Lazy<TriangleMesh>(() => new TriangleMesh(value
+                    .SelectMany(b => b.Ctr?.ExplicitFaces() ?? []).Distinct()));
+            }
+        } = [];
         public Pal5NodFile Nod { get; init; } = new();
         public Pal5EnvFile? Env { get; init; }
         public Pal5PathFile? Paths { get; init; }
@@ -46,6 +62,11 @@ namespace Pal5.Core.Game
 
         public float HeightAt(float x, float z) => TryHeightAt(x, z, out float y) ? y : 0;
 
+        /// <summary>Diagnostic only. Explicit CTR surfaces include water and
+        /// non-blocking geometry. Never treat every hit as a wall.</summary>
+        public TriangleMesh CollisionMesh => _collision?.Value ?? EmptyMesh.Value;
+        private static readonly Lazy<TriangleMesh> EmptyMesh = new(() => new TriangleMesh([]));
+
         public bool TryHeightAt(float x, float z, out float y)
         {
             if (IndoorFloor?.Sample(x, z) is float surface)
@@ -53,17 +74,10 @@ namespace Pal5.Core.Game
                 y = surface;
                 return true;
             }
-            foreach (Pal5MapBlock block in Blocks)
+            if (_terrain?.Find(x, z) is { } patch)
             {
-                foreach (Pal5TerrainPatch patch in block.Terrain.Patches)
-                {
-                    if (x >= patch.MinX && x <= patch.MinX + Pal5TerrainFile.PatchWorldSize &&
-                        z >= patch.MinZ && z <= patch.MinZ + Pal5TerrainFile.PatchWorldSize)
-                    {
-                        y = patch.HeightAt(x, z);
-                        return true;
-                    }
-                }
+                y = patch.HeightAt(x, z);
+                return true;
             }
 
             y = 0f;

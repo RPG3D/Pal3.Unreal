@@ -5,20 +5,28 @@
     using System.IO;
     using System.IO.Compression;
     using System.Numerics;
+    using Pal.SceneRuntime;
 
     /// <summary>
-    /// PAL5 <c>.ctr</c> grass layer. The block stores a depth-5 quadtree of
-    /// grass texture layers; each leaf carries an 8x8 density grid over a
-    /// 160-unit tile. Four neighbouring tiles share a 16x16 cell group
-    /// (20-unit cells); the leaf's g range selects its quadrant in that group.
+    /// Steam v8 collision quadtree. Each leaf has an optional terrain grid
+    /// and a separate indexed triangle list. Surface codes are kept opaque.
     /// </summary>
     public sealed class Pal5CtrFile
     {
         private const uint Magic = 0x0072_7463;
-        private const byte Pad = 0xcd;
+        private const int MaxBodyBytes = 32 * 1024 * 1024;
+        public const int TreeDepth = 5;
+
+        public readonly record struct Triangle(ushort A, ushort B, ushort C, ushort Kind, ushort Tag);
 
         public sealed class Leaf
         {
+            public float MinY { get; init; }
+            public float MaxY { get; init; }
+            public Vector3[] Vertices { get; init; } = [];
+            public Triangle[] Triangles { get; init; } = [];
+
+            // Legacy names used only by the optional CTR visualization.
             public int Tex0 { get; init; } = -1;
             public int Tex1 { get; init; } = -1;
             public int[] G { get; init; } = new int[4];
@@ -30,52 +38,100 @@
         public sealed class Grid
         {
             public byte[] Density { get; init; } = Array.Empty<byte>();
-            /// <summary>Leaf Tex0: tall verge clumps (density 1).</summary>
             public short[] Texture { get; init; } = Array.Empty<short>();
-            /// <summary>Leaf Tex1: fine transition-field grass (density 2).</summary>
             public short[] Texture1 { get; init; } = Array.Empty<short>();
         }
 
         private Grid? _grid;
 
-        public int Depth { get; private set; }
+        public int Depth => TreeDepth;
         public List<Leaf> Leaves { get; } = new();
+
+        // Large triangles may be listed in many leaves. Their actual world
+        // vertices, not the leaf's nominal extent, determine the query bounds.
+        public IEnumerable<Triangle3> ExplicitFaces()
+        {
+            foreach (Leaf leaf in Leaves)
+            foreach (Triangle face in leaf.Triangles)
+            {
+                var v = leaf.Vertices;
+                yield return new Triangle3(v[face.A], v[face.B], v[face.C], face.Kind | ((uint)face.Tag << 16));
+            }
+        }
 
         public static Pal5CtrFile Read(byte[] raw)
         {
             if (raw.Length < 0x10 || BitConverter.ToUInt32(raw, 0) != Magic)
                 throw new InvalidDataException("PAL5 .ctr bad magic");
-            int zlib = FindZlib(raw);
-            if (zlib < 0) throw new InvalidDataException("PAL5 .ctr has no zlib stream");
-            byte[] body;
-            using (var compressed = new MemoryStream(raw, zlib, raw.Length - zlib))
-            using (var inflater = new ZLibStream(compressed, CompressionMode.Decompress))
-            using (var output = new MemoryStream())
-            {
-                inflater.CopyTo(output);
-                body = output.ToArray();
-            }
+            if (BitConverter.ToUInt32(raw, 4) != 8) throw new InvalidDataException("Unsupported PAL5 .ctr version");
+            int compressed = BitConverter.ToInt32(raw, 8);
+            int length = BitConverter.ToInt32(raw, 12);
+            if (compressed != raw.Length - 16 || length is <= 0 or > MaxBodyBytes)
+                throw new InvalidDataException("Invalid PAL5 .ctr size");
+            var body = new byte[length];
+            using var inflater = new ZLibStream(new MemoryStream(raw, 16, compressed), CompressionMode.Decompress);
+            inflater.ReadExactly(body);
+            if (inflater.ReadByte() >= 0) throw new InvalidDataException("Excess PAL5 .ctr data");
 
             var file = new Pal5CtrFile();
-            for (int depth = 1; depth <= 8; depth++)
-            {
-                var parser = new TreeParser(body, depth);
-                parser.Node(0, 0, 0);
-                if (parser.Ok && Align4(parser.Position) >= DataEnd(body))
-                {
-                    file.Depth = depth;
-                    file.Leaves.AddRange(parser.Leaves);
-                    return file;
-                }
-            }
-
-            throw new InvalidDataException("PAL5 .ctr tree depth could not be determined");
+            using var reader = new BinaryReader(new MemoryStream(body, writable: false));
+            file.ReadNode(reader, 0, 0, 0);
+            // The decompressed buffer includes a large unused allocation.
+            if (body.AsSpan((int)reader.BaseStream.Position).ContainsAnyExcept((byte)0xcd))
+                throw new InvalidDataException("Unexpected PAL5 .ctr trailing data");
+            return file;
         }
 
-        /// <summary>
-        /// Builds 256x256 block grids (20-unit cells) with the first grass
-        /// texture and density byte per cell; empty cells have density 0.
-        /// </summary>
+        private void ReadNode(BinaryReader reader, int depth, uint x, uint z)
+        {
+            float min = reader.ReadSingle(), max = reader.ReadSingle();
+            if (depth < TreeDepth)
+            {
+                for (uint child = 0; child < 4; child++)
+                    ReadNode(reader, depth + 1, x * 2 + (child & 1), z * 2 + (child >> 1));
+                return;
+            }
+
+            int a = reader.ReadInt32(), b = reader.ReadInt32();
+            int terrain = reader.ReadInt32();
+            int[] range = [reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32()];
+            int vertices = reader.ReadInt32(), total = reader.ReadInt32();
+            // Up to 8x8 terrain quads, two triangles per byte, then explicit
+            // vertices and 12-byte face records indexed within this leaf.
+            if (terrain is not (0 or 128) || vertices < 0 || total < terrain ||
+                (vertices + (long)total - terrain) * 12 + terrain / 2 > reader.BaseStream.Length - reader.BaseStream.Position)
+                throw new InvalidDataException("Invalid PAL5 .ctr leaf size");
+            if (terrain == 0 && total == 0 && vertices == 0) return;
+            if (terrain != 0 && (range[0] is < 0 or > 8 || range[1] is < 0 or > 8 ||
+                                 range[2] != range[0] + 7 || range[3] != range[1] + 7))
+                throw new InvalidDataException("Invalid PAL5 .ctr terrain range");
+            var grid = reader.ReadBytes(terrain / 2);
+            var points = new Vector3[vertices];
+            for (int i = 0; i < points.Length; i++)
+            {
+                var point = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+                if (!float.IsFinite(point.X) || !float.IsFinite(point.Y) || !float.IsFinite(point.Z))
+                    throw new InvalidDataException("Invalid PAL5 .ctr vertex");
+                points[i] = point;
+            }
+
+            var faces = new Triangle[total - terrain];
+            for (int i = 0; i < faces.Length; i++)
+            {
+                ushort v0 = reader.ReadUInt16(), v1 = reader.ReadUInt16(), v2 = reader.ReadUInt16();
+                reader.ReadUInt16(); // 0xcdcd alignment
+                if (v0 >= vertices || v1 >= vertices || v2 >= vertices)
+                    throw new InvalidDataException("Invalid PAL5 .ctr triangle index");
+                faces[i] = new(v0, v1, v2, reader.ReadUInt16(), reader.ReadUInt16());
+            }
+            Leaves.Add(new Leaf
+            {
+                TileX = x, TileZ = z, MinY = min, MaxY = max, Vertices = points, Triangles = faces,
+                Tex0 = a, Tex1 = b, G = range, Density = grid,
+            });
+        }
+
+        /// <summary>Legacy diagnostic overlay. Does not determine walkability.</summary>
         public Grid BuildGrid()
         {
             if (_grid != null) return _grid;
@@ -112,113 +168,6 @@
 
             _grid = new Grid { Density = density, Texture = texture, Texture1 = texture1 };
             return _grid;
-        }
-
-        private static int FindZlib(byte[] raw)
-        {
-            for (int i = 0x10; i + 1 < raw.Length; i++)
-                if (raw[i] == 0x78 && raw[i + 1] == 0x9c) return i;
-            return -1;
-        }
-
-        private static int DataEnd(byte[] body)
-        {
-            for (int i = body.Length - 1; i >= 0; i--)
-                if (body[i] != Pad) return i + 1;
-            return 0;
-        }
-
-        private static int Align4(int value) => (value + 3) & ~3;
-
-        private sealed class TreeParser
-        {
-            private readonly byte[] _body;
-            private readonly int _depth;
-            private int _position;
-            public bool Ok = true;
-            public List<Leaf> Leaves { get; } = new();
-            public int Position => _position;
-
-            public TreeParser(byte[] body, int depth)
-            {
-                _body = body;
-                _depth = depth;
-            }
-
-            public void Node(int depth, uint tileX, uint tileZ)
-            {
-                if (Need(8) < 0) return;
-                if (depth < _depth)
-                {
-                    for (uint child = 0; child < 4; child++)
-                    {
-                        Node(depth + 1, tileX * 2 + (child & 1), tileZ * 2 + ((child >> 1) & 1));
-                        if (!Ok) return;
-                    }
-
-                    return;
-                }
-
-                Leaf(tileX, tileZ);
-            }
-
-            private void Leaf(uint tileX, uint tileZ)
-            {
-                int offset = Need(36);
-                if (offset < 0) return;
-                int tex0 = I32(offset);
-                int tex1 = I32(offset + 4);
-                int colorLength = I32(offset + 8);
-                int[] g =
-                [
-                    I32(offset + 12), I32(offset + 16), I32(offset + 20), I32(offset + 24),
-                ];
-                int vertexCount = I32(offset + 28);
-                int indexCount = I32(offset + 32);
-                if (colorLength is < 0 or > 1 << 16 || vertexCount is < 0 or > 1 << 20 ||
-                    indexCount is < 0 or > 1 << 20)
-                {
-                    Ok = false;
-                    return;
-                }
-
-                byte[] density = Array.Empty<byte>();
-                if (colorLength > 0)
-                {
-                    int densityOffset = Need(colorLength / 2);
-                    if (densityOffset < 0) return;
-                    density = new byte[colorLength / 2];
-                    Array.Copy(_body, densityOffset, density, 0, density.Length);
-                }
-
-                if (vertexCount > 0 && Need(vertexCount * 12) < 0) return;
-                if (indexCount > colorLength && Need((indexCount - colorLength) * 12) < 0) return;
-                if (density.Length == 0) return;
-                Leaves.Add(new Leaf
-                {
-                    Tex0 = tex0,
-                    Tex1 = tex1,
-                    G = g,
-                    Density = density,
-                    TileX = tileX,
-                    TileZ = tileZ,
-                });
-            }
-
-            private int Need(int count)
-            {
-                if (!Ok || _position + count > _body.Length)
-                {
-                    Ok = false;
-                    return -1;
-                }
-
-                int offset = _position;
-                _position += count;
-                return offset;
-            }
-
-            private int I32(int offset) => BitConverter.ToInt32(_body, offset);
         }
     }
 }

@@ -113,6 +113,7 @@ Content/ParagonShinbi/
 /Script/Properties/launchSettings.json
 /Script/GameHost.Contracts/Properties/launchSettings.json
 /Script/GameHost/Properties/launchSettings.json
+/Script/Pal.SceneRuntime/Properties/launchSettings.json
 /Script/Pal3.Frontend/Properties/launchSettings.json
 /Script/Pal4.Cli/Properties/launchSettings.json
 /Script/Pal4.Core/Properties/launchSettings.json

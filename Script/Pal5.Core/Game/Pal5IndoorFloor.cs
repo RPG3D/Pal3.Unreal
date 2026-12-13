@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+using Pal.SceneRuntime;
 using Pal4.Core.Formats;
 using Pal5.Core.Formats;
 
@@ -12,11 +13,26 @@ using Pal5.Core.Formats;
 internal sealed class Pal5IndoorFloor
 {
     private readonly record struct Face(Vector3 Origin, Vector3 B, Vector3 C, float InverseArea);
-    private readonly List<Face> _faces = new();
+    private readonly Face[] _faces;
+    private readonly StaticBvh _index;
+    private const float Epsilon = 0.00001f;
+
+    private Pal5IndoorFloor(List<Face> faces)
+    {
+        _faces = faces.ToArray();
+        _index = new StaticBvh(_faces.Select(face =>
+        {
+            var box = Bounds3.Between(face.Origin, face.Origin + face.B).Include(face.Origin + face.C);
+            // The original barycentric test accepts points just outside an edge.
+            // Expand in world space so the BVH never clips that tolerance.
+            var margin = 3 * Epsilon * (Vector3.Abs(face.B) + Vector3.Abs(face.C)) + new Vector3(0.001f);
+            return new Bounds3(box.Min - margin, box.Max + margin);
+        }).ToArray());
+    }
 
     public static Pal5IndoorFloor? Load(Pal5GameData data, Pal5NodFile nodes)
     {
-        var floor = new Pal5IndoorFloor();
+        var faces = new List<Face>();
         foreach (var node in nodes.Nodes)
         {
             string? path = data.FindAsset(node.AssetId)?.NormalizedPath;
@@ -45,7 +61,7 @@ internal sealed class Pal5IndoorFloor
                         var normal = Vector3.Cross(b, c);
                         // Reject vertical walls, steep sides and downward-facing undersides.
                         if (normal.Y <= 0.001f || normal.Y * normal.Y < 0.5f * normal.LengthSquared()) continue;
-                        floor._faces.Add(new Face(a, b, c, -1f / normal.Y));
+                        faces.Add(new Face(a, b, c, -1f / normal.Y));
                     }
                 }
             }
@@ -54,19 +70,21 @@ internal sealed class Pal5IndoorFloor
                 Console.WriteLine($"[PAL5] skipped indoor hull {node.AssetId}: {error.Message}");
             }
         }
-        return floor._faces.Count > 0 ? floor : null;
+        return faces.Count > 0 ? new Pal5IndoorFloor(faces) : null;
     }
 
     public float? Sample(float x, float z)
     {
         // A bed or a raised platform may overlap a lower floor at the same XZ.
         float? height = null;
-        foreach (var face in _faces)
+        var column = new Bounds3(new(x, float.MinValue, z), new(x, float.MaxValue, z));
+        foreach (int index in _index.Query(column))
         {
+            ref readonly var face = ref _faces[index];
             float dx = x - face.Origin.X, dz = z - face.Origin.Z;
             float u = (dx * face.C.Z - dz * face.C.X) * face.InverseArea;
             float v = (dz * face.B.X - dx * face.B.Z) * face.InverseArea;
-            if (u < -0.00001f || v < -0.00001f || u + v > 1.00001f) continue;
+            if (u < -Epsilon || v < -Epsilon || u + v > 1 + Epsilon) continue;
             float y = face.Origin.Y + face.B.Y * u + face.C.Y * v;
             if (float.IsFinite(y) && (!height.HasValue || y > height.Value)) height = y;
         }
