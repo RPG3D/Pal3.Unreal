@@ -60,7 +60,7 @@
     /// <summary>
     /// PAL5 <c>.mp</c> terrain: GameBox container (magic 0x0001e240) with a
     /// zlib body of row-major, variable-length patch records in the Steam
-    /// version-20 maps.
+    /// version-20 and version-21 maps.
     /// </summary>
     public sealed class Pal5TerrainFile
     {
@@ -69,7 +69,6 @@
         public const float PatchWorldSize = 320f;
         public const float CellWorldSize = PatchWorldSize / 16f;
 
-        private const int SteamVersion = 20;
         private const int PatchGridEdgeOffset = 28;
         private const int LayerRepeatOffset = 52;
         private const int CompressedLengthOffset = 56;
@@ -92,7 +91,7 @@
             uint magic = BinaryPrimitives.ReadUInt32LittleEndian(raw);
             if (magic != GameBoxMagic) throw new InvalidDataException($"PAL5 .mp bad magic 0x{magic:x8}");
             int version = IntAt(raw, 1);
-            if (version != SteamVersion)
+            if (version is not (20 or 21))
                 throw new InvalidDataException($"Unsupported PAL5 .mp version {version}");
 
             int gridEdge = IntAt(raw, PatchGridEdgeOffset / 4);

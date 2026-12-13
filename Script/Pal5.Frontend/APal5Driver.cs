@@ -107,14 +107,6 @@ public partial class APal5Driver : AActor
         base.BeginPlay();
         // Keep the capture hotkey available when the world clock is stopped.
         TickableWhenPaused = true;
-        try
-        {
-            StartStory(ResolveDataPath());
-        }
-        catch (Exception error)
-        {
-            UnrealSharp.Log.UnrealLogger.LogError("Pal5", $"[pal5] startup failed: {error}");
-        }
     }
 
     public override void Tick(float deltaTime)
@@ -212,16 +204,10 @@ public partial class APal5Driver : AActor
         base.EndPlay(endPlayReason);
     }
 
-    public void StartStory(string? dataPath)
+    internal void StartStory(Pal5GameData data)
     {
-        if (string.IsNullOrWhiteSpace(dataPath))
-        {
-            throw new DirectoryNotFoundException(
-                "PAL5 data directory is not configured. Set PAL5_DATA or the pal5 DataPath in GameHost.");
-        }
-
         DisposeSession();
-        _data = Pal5GameData.Load(dataPath);
+        _data = data;
         _audio = new Pal5AudioPlayback(_data);
         _movies = new Pal5MoviePlayback(_data);
         _context = new Pal5ScriptContext(_data);
@@ -259,23 +245,13 @@ public partial class APal5Driver : AActor
         _started = true;
         // Automation (PAL5_AUTO_STORY=0) drives scripts directly and must not
         // block on the interactive title menu.
-        if (_autoStory)
+        if (_autoStory && data.Profile.HasTitleScene)
         {
             // Retail title is the dedicated Model/load scene. The menu is created when the
             // staged scene build finishes (StepTitleLoading).
             StartTitleScene();
         }
         UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] story started from {_data.Vfs.Root}");
-    }
-
-    private static string? ResolveDataPath()
-    {
-        string? path = Environment.GetEnvironmentVariable("PAL5_DATA");
-        if (!string.IsNullOrWhiteSpace(path)) return path;
-        string? configured = GameHostServices.DataPaths?.Get("pal5");
-        if (!string.IsNullOrWhiteSpace(configured)) return configured;
-        const string steam = @"E:\Program Files (x86)\Steam\steamapps\common\Chinese Paladin 5";
-        return Directory.Exists(Path.Combine(steam, "Config", "Data")) ? steam : null;
     }
 
     private void SpawnCamera()
@@ -362,7 +338,7 @@ public partial class APal5Driver : AActor
                             ["anchor"] = "bottom_right",
                             ["position"] = new JsonArray(-40 * s, -40 * s),
                             ["size"] = new JsonArray(230 * s, 74 * s),
-                            ["text"] = "继续 ▶",
+                            ["text"] = "继续",
                             ["fontSize"] = 28 * s,
                             ["align"] = "center",
                             ["color"] = new JsonArray(0.95, 0.88, 0.68, 1),
@@ -935,9 +911,12 @@ public partial class APal5Driver : AActor
                     speaker = _data?.Config.NpcName(npc.NpcId) ?? string.Empty;
                 }
 
+                bool portrait = SyncPortrait(dialog);
+                _dialogWidget.SetElementRenderTranslation("speaker", new FVector2D(portrait ? 0 : -352, 0));
                 _dialogWidget.SetElementText("speaker", speaker);
-                _dialogWidget.SetElementText("text", dialog.VisibleText);
-                SyncPortrait(dialog);
+                _dialogWidget.SetElementVisible("text", portrait);
+                _dialogWidget.SetElementVisible("line_without_portrait", !portrait);
+                _dialogWidget.SetElementText(portrait ? "text" : "line_without_portrait", dialog.VisibleText);
             }
         }
 
@@ -1071,11 +1050,13 @@ public partial class APal5Driver : AActor
         UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] filter {id} {image.Width}x{image.Height}");
     }
 
-    private void SyncPortrait(Pal5DialogState dialog)
+    private bool SyncPortrait(Pal5DialogState dialog)
     {
-        if (_dialogWidget == null || _data == null) return;
+        if (_dialogWidget == null || _data == null) return false;
         string? sheet = null;
-        if (dialog.Speaker is int handle && _context!.Npcs.TryGetValue(handle, out Pal5NpcState? npc))
+        // The prequel uses different speaker IDs and expression sheets.
+        if (_data.Profile == Pal5Profile.Original && dialog.Speaker is int handle &&
+            _context!.Npcs.TryGetValue(handle, out Pal5NpcState? npc))
         {
             sheet = npc.ModelId switch
             {
@@ -1093,7 +1074,7 @@ public partial class APal5Driver : AActor
         {
             _dialogWidget.SetElementVisible("portrait_left", false);
             _dialogWidget.SetElementVisible("portrait_right", false);
-            return;
+            return false;
         }
 
         const int columns = 5;
@@ -1104,6 +1085,7 @@ public partial class APal5Driver : AActor
         _dialogWidget.SetElementVisible(dialog.Side == 0 ? "portrait_right" : "portrait_left", false);
         _dialogWidget.SetElementVisible(id, true);
         _dialogWidget.SetElementImage(id, texture!, u0, v0, u0 + 1f / columns, v0 + 0.25f);
+        return true;
     }
 
     private bool TryLoadPortrait(string sheet, out UTexture2D? texture)
@@ -1491,9 +1473,9 @@ public partial class APal5Driver : AActor
     private bool TickPlayerControl(float dt)
     {
         var pc = UGameplayStatics.GetPlayerController(0);
-        bool enabled = _context is { Finished: true, PlayerControlled: true, Trail: { } trail,
+        bool enabled = _context is { Finished: true, PlayerControlled: true, StoryTrigger: uint trigger,
             Dialog: null, Choice: null, MoviePlaying: false } && _director?.Error == null &&
-            !_startedStoryScripts.Contains(trail.Script) && !_autoDialog;
+            !_startedStoryScripts.Contains(trigger) && !_autoDialog;
         var stick = pc == null || (!enabled && !_manualRoad) ? default : _stick.Tick(pc, enabled, false).Movement;
         _manualRoad = enabled;
         if (!enabled)
@@ -1554,18 +1536,12 @@ public partial class APal5Driver : AActor
 
         // Auto-dialog and chapters without manual movement keep the
         // existing story-only continuation (including skipped battles).
-        uint flag = (uint)_context.FlagGet(5001);
         if (_nextStoryScript == null)
         {
-            // Mainline cutscenes are numbered m001_1 .. and their script id is
-            // 7000 + the checkpoint flag (m001_1=7001, m002_1=7007, ...).
-            // When a cutscene ends, start the next mainline script if that id
-            // exists; gameplay/battle scripts are filtered out. This is the
-            // story-only equivalent of the map EVT trigger.
-            if (Pal5StoryFlow.Next(_data, _director, (int)flag) is uint scriptId &&
+            if (Pal5StoryFlow.Next(_data, _director, _context.StoryProgress) is uint scriptId &&
                 _startedStoryScripts.Add(scriptId))
             {
-                Pal5StoryFlow.SatisfyGate(_data, _context, scriptId);
+                if (_context.StoryTrigger != scriptId) Pal5StoryFlow.SatisfyGate(_data, _context, scriptId);
                 _nextStoryScript = scriptId;
                 _nextStoryDelay = 2f;
             }
@@ -1575,7 +1551,8 @@ public partial class APal5Driver : AActor
         _nextStoryDelay -= deltaTime;
         if (_nextStoryDelay > 0f) return;
         _nextStoryScript = null;
-        if (Pal5MapResolver.Resolve(_data, next, _context.Scene?.MapId ?? 0) is int storyMap && _context.Scene?.MapId != storyMap)
+        if (_context.StoryTrigger != next &&
+            Pal5MapResolver.Resolve(_data, next, _context.Scene?.MapId ?? 0) is int storyMap && _context.Scene?.MapId != storyMap)
         {
             _context.MapChange(0, storyMap);
             UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] map {storyMap} selected for story {next}");
@@ -1829,7 +1806,7 @@ public partial class APal5Driver : AActor
                $"npcs={_context.Npcs.Count} dialog='{dialog}' fad={_context.FadeAlpha:0.00} " +
                $"eye={_context.CameraEye.X:0},{_context.CameraEye.Y:0},{_context.CameraEye.Z:0} " +
                $"look={_context.CameraLook.X:0},{_context.CameraLook.Y:0},{_context.CameraLook.Z:0} " +
-               $"flag5001={_context.FlagGet(5001):0} finished={_context.Finished} " +
+               $"flag{_context.Data.Profile.StoryFlag}={_context.StoryProgress} finished={_context.Finished} " +
                $"lastmsg='{_context.LastMessage}' filter={_context.FilterTextureId} " +
                $"control={(_manualRoad ? 1 : 0)} {player} loading={(_sceneLoading || _dismissSceneCover || _titleBuild != null ? 1 : 0)} {CaptureStatus()}";
     }

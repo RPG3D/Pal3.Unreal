@@ -43,9 +43,15 @@ namespace Pal5.Core.Game
             };
         }
 
-        public float HeightAt(float x, float z)
+        public float HeightAt(float x, float z) => TryHeightAt(x, z, out float y) ? y : 0;
+
+        public bool TryHeightAt(float x, float z, out float y)
         {
-            if (IndoorFloor?.Sample(x, z) is float surface) return surface;
+            if (IndoorFloor?.Sample(x, z) is float surface)
+            {
+                y = surface;
+                return true;
+            }
             foreach (Pal5MapBlock block in Blocks)
             {
                 foreach (Pal5TerrainPatch patch in block.Terrain.Patches)
@@ -53,12 +59,14 @@ namespace Pal5.Core.Game
                     if (x >= patch.MinX && x <= patch.MinX + Pal5TerrainFile.PatchWorldSize &&
                         z >= patch.MinZ && z <= patch.MinZ + Pal5TerrainFile.PatchWorldSize)
                     {
-                        return patch.HeightAt(x, z);
+                        y = patch.HeightAt(x, z);
+                        return true;
                     }
                 }
             }
 
-            return 0f;
+            y = 0f;
+            return false;
         }
 
         public int PatchCount

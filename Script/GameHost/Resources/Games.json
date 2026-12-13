@@ -29,6 +29,14 @@
       "entryType": "ManagedSharpDemo.Pal5GameModule",
       "platformAllowList": ["Win64", "Mac", "Android", "IOS"],
       "startupAssemblies": ["Pal5.Core"]
+    },
+    {
+      "id": "pal5q",
+      "title": "仙剑奇侠传五前传",
+      "entryAssembly": "Pal5.Frontend",
+      "entryType": "ManagedSharpDemo.Pal5QGameModule",
+      "platformAllowList": ["Win64", "Mac"],
+      "startupAssemblies": ["Pal5.Core"]
     }
   ]
 }

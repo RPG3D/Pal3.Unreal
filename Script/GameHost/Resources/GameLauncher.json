@@ -5,7 +5,7 @@
   },
   "gameItemGap": 12,
   "columns": 2,
-  "fullRowGames": ["pal4", "pal5"],
+  "fullRowGames": ["pal4"],
   "root": { "type": "canvas", "children": [
     { "type": "border", "anchor": "center", "size": [960, 700], "color": [0.04, 0.06, 0.10, 0.98],
       "child": { "type": "canvas", "children": [

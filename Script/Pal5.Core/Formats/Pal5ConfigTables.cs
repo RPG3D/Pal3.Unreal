@@ -76,7 +76,10 @@ namespace Pal5.Core.Formats
             {
                 string attrs = row.Groups["attrs"].Value;
                 if (!TryAttribute(NumberRegex, attrs, out int id)) continue;
-                float Scale(Regex key) => TryAttribute(key, attrs, out int value) && value > 0 ? value / 100f : 1f;
+                // Retail percentages include fractional values (e.g. 26.46).
+                float Scale(Regex key) => TryAttribute(key, attrs, out string raw) &&
+                    float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) &&
+                    float.IsFinite(value) && value > 0 ? value / 100f : 1f;
                 NpcScales[id] = new Vector3(Scale(ScaleX), Scale(ScaleY), Scale(ScaleZ));
                 if (TryAttribute(NpcIdleRegex, attrs, out int idle)) NpcIdleAnimations[id] = idle;
                 if (TryAttribute(NpcModelRegex, attrs, out int model)) NpcModels[id] = model;

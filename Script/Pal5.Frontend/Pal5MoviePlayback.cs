@@ -21,7 +21,7 @@ internal sealed class Pal5MoviePlayback : IDisposable
     {
         _data = data;
         _cacheDirectory = Path.Combine(
-            UnrealSharp.SharpDemo.UProjectFileLibrary.SavedDirectory, "Movies", "PAL5");
+            UnrealSharp.SharpDemo.UProjectFileLibrary.SavedDirectory, "Movies", data.Profile.GameId.ToUpperInvariant());
         Directory.CreateDirectory(_cacheDirectory);
     }
 

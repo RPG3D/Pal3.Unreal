@@ -21,6 +21,8 @@ public static class SteamGameInstallations
             "pal3" => ("1536070", "PAL3"),
             "pal3a" => ("1536080", "PAL3A"),
             "pal4" => ("681820", "Chinese Paladin 4"),
+            "pal5" => ("681830", "Chinese Paladin 5"),
+            "pal5q" => ("681840", "Chinese Paladin 5 Prequel"),
             _ => (string.Empty, string.Empty),
         };
         if (appId.Length == 0) return null;

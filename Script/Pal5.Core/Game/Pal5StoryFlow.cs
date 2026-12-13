@@ -57,6 +57,9 @@ namespace Pal5.Core.Game
 
         public static uint? Next(Pal5GameData data, Pal5LuaDirector director, int flag5001)
         {
+            // Prequel chapter flags do not encode script IDs. Only advance
+            // automatically where a verified map event supplies the script.
+            if (data.Profile == Pal5Profile.Prequel) return director.Context.StoryTrigger;
             var executed = director.ExecutedScripts;
             List<OrderedScript> ordered = Ordered(data);
 
@@ -148,7 +151,7 @@ namespace Pal5.Core.Game
 
             code = string.Join('\n', lines);
             Match gate = GateRegex.Match(code);
-            if (!gate.Success || !int.TryParse(gate.Groups[1].Value, out int flagId) || flagId == 5001)
+            if (!gate.Success || !int.TryParse(gate.Groups[1].Value, out int flagId) || flagId == data.Profile.StoryFlag)
                 return;
             if (context.FlagGet(flagId) != 0) return;
 

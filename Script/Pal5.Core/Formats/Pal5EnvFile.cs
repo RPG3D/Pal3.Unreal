@@ -7,7 +7,7 @@ namespace Pal5.Core.Formats
     using System.Numerics;
 
     public sealed record Pal5WaterPlane(Vector3 Position, Vector3 RotationDegrees, Vector3 Scale,
-        Vector3 Color, float WaveScroll, float WaveTiling, Vector3 WaveColor, float TransScale, float Crest);
+        Vector3 Color, float WaveScroll, float WaveTiling, Vector3 WaveColor, float TransScale, float Crest, uint ModelId);
 
     /// <summary>
     /// PAL5 <c>Map/&lt;map&gt;/envinfo.env</c>: ambient + sun colour, fog
@@ -64,12 +64,12 @@ namespace Pal5.Core.Formats
             uint version = BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(4));
             float elevation = F(0x1c) is >= 0 and <= 90 ? F(0x1c) : 45f;
             int trailer = 8 + (version >= 14 ? 16 : 0) + (version >= 15 ? 8 : 0) + (version >= 16 ? 4 : 0);
-            int shadow = version is >= 13 and <= 20 && raw.Length >= GameBoxHeader + FixedHeaderLength + trailer
+            int shadow = version is >= 13 and <= 21 && raw.Length >= GameBoxHeader + FixedHeaderLength + trailer
                 ? BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(raw.Length - trailer + 4))
                 : -1;
             // Sky placement uses the signed height after the shadow parameters.
             // Leave older or shortened trailers on the original origin fallback.
-            int? height = version is 19 or 20 && raw.Length >= GameBoxHeader + FixedHeaderLength + trailer
+            int? height = version is 19 or 20 or 21 && raw.Length >= GameBoxHeader + FixedHeaderLength + trailer
                 ? BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(raw.Length - 4)) : null;
             return new Pal5EnvFile
             {
@@ -91,7 +91,7 @@ namespace Pal5.Core.Formats
         private static Pal5WaterPlane[] ReadWaterPlanes(byte[] raw)
         {
             uint version = BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(4));
-            if (version < 12) return [];
+            if (version is < 12 or > 21) return [];
 
             // Three optional environment groups precede the water list.
             int offset = GameBoxHeader + FixedHeaderLength;
@@ -109,22 +109,20 @@ namespace Pal5.Core.Formats
             uint waterCount = BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(offset));
             offset += 4;
             const int baseRecordSize = 108;
-            int recordSize = baseRecordSize + (version >= 17 ? 4 : 0) + (version >= 18 ? 4 : 0);
-            if (waterCount > (raw.Length - offset) / baseRecordSize) return [];
+            // v21 inserts a model ID before the crest and adds 20 bytes
+            // after the v20 fields. All 46 water-bearing v21 maps end
+            // with the same 36-byte environment trailer as v20.
+            int recordSize = version switch { 21 => 140, >= 18 => 116, 17 => 112, _ => baseRecordSize };
+            if (waterCount > (raw.Length - offset) / recordSize) return [];
             var planes = new List<Pal5WaterPlane>((int)waterCount);
             var seen = new HashSet<uint>();
-            for (int i = 0; i < waterCount && offset + baseRecordSize <= raw.Length; i++)
+            for (int i = 0; i < waterCount; i++, offset += recordSize)
             {
                 uint id = BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(offset));
-                if (!seen.Add(id))
-                {
-                    // The retail loader retains the first surface with an ID.
-                    offset += baseRecordSize;
-                    continue;
-                }
+                if (!seen.Add(id)) continue;
 
                 Vector3 scale = VectorAt(offset + 72);
-                if (offset + recordSize > raw.Length || !float.IsFinite(scale.X + scale.Y + scale.Z) ||
+                if (!float.IsFinite(scale.X + scale.Y + scale.Z) ||
                     scale.X == 0f || scale.Z == 0f) break;
                 Vector3 position = VectorAt(offset + 48);
                 Vector3 rotation = VectorAt(offset + 60);
@@ -134,12 +132,12 @@ namespace Pal5.Core.Formats
                 float tiling = FloatAt(offset + 20);
                 Vector3 wave = VectorAt(offset + 4);
                 float transScale = FloatAt(offset + 24);
-                float crest = version >= 17 ? FloatAt(offset + 108) : 0f;
+                uint modelId = version == 21 ? BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(offset + 108)) : 29001u;
+                float crest = version >= 17 ? FloatAt(offset + (version == 21 ? 112 : 108)) : 0f;
                 if (!float.IsFinite(position.X + position.Y + position.Z + rotation.X + rotation.Y + rotation.Z +
                                     color.X + color.Y + color.Z + scroll + tiling +
                                       wave.X + wave.Y + wave.Z + transScale + crest)) break;
-                planes.Add(new Pal5WaterPlane(position, rotation, scale, color, scroll, tiling, wave, transScale, crest));
-                offset += recordSize;
+                planes.Add(new Pal5WaterPlane(position, rotation, scale, color, scroll, tiling, wave, transScale, crest, modelId));
             }
 
             return planes.ToArray();

@@ -58,15 +58,15 @@ var simulator=ManagedBuildPlan.Create(root,"IOS",new Dictionary<string,string>{{
 Check(simulator.RuntimeIdentifier=="iossimulator-arm64", "simulator architecture is modeled without starting a simulator");
 string catalog = File.ReadAllText(Path.Combine(root, GameCatalogReader.DefaultPath));
 var windowsGames = GameCatalogReader.ReadGames(catalog, "Win64");
-Check(windowsGames.Select(game => game.Id).SequenceEqual(["pal3", "pal3a", "pal4"]), "Win64 catalog exposes all three games");
+Check(windowsGames.Select(game => game.Id).SequenceEqual(["pal3", "pal3a", "pal4", "pal5", "pal5q"]), "Win64 catalog includes the prequel");
 Check(GameCatalogReader.ReadGames(catalog, "Windows").Select(game => game.Id)
     .SequenceEqual(windowsGames.Select(game => game.Id)), "Windows runtime and Win64 publisher use the same catalog");
-Check(GameCatalogReader.ReadGames(catalog, "Mac").Select(game => game.Id).SequenceEqual(["pal3", "pal3a", "pal4"]),
-    "Mac desktop catalog exposes all three games");
+Check(GameCatalogReader.ReadGames(catalog, "Mac").Select(game => game.Id).SequenceEqual(windowsGames.Select(game => game.Id)),
+    "Mac and Windows share the desktop catalog");
 foreach (string platform in new[] { "Android", "IOS" })
 {
-    Check(GameCatalogReader.ReadGames(catalog, platform).Select(game => game.Id).SequenceEqual(["pal3", "pal3a", "pal4"]),
-        platform + " catalog exposes all three games");
+    Check(GameCatalogReader.ReadGames(catalog, platform).Select(game => game.Id).SequenceEqual(["pal3", "pal3a", "pal4", "pal5"]),
+        platform + " catalog exposes the four mobile games");
 }
 
 string pathsIni = Path.Combine(fixture, "GamePaths.ini");
@@ -107,6 +107,14 @@ Check(SteamGameInstallations.Find("pal4", [steamRoot], rootPath => File.Exists(P
     "Steam resolves a custom install folder in a separate modern library");
 Check(SteamGameInstallations.Find("pal3", [steamRoot], rootPath => File.Exists(Path.Combine(rootPath, "basedata", "basedata.cpk"))) == pal3Install,
     "Steam resolves the default folder in a legacy library");
+foreach (var (id, appId) in new[] { ("pal5", "681830"), ("pal5q", "681840") })
+{
+    File.WriteAllText(Path.Combine(alternateApps, $"appmanifest_{appId}.acf"),
+        $"\"AppState\" {{ \"installdir\" \"Test {id}\" }}");
+    string install = Path.Combine(alternateApps, "common", "Test " + id);
+    Directory.CreateDirectory(install);
+    Check(SteamGameInstallations.Find(id, [steamRoot], Directory.Exists) == install, "Steam distinguishes " + id);
+}
 File.WriteAllText(Path.Combine(alternateApps, "appmanifest_1536080.acf"),
     "\"AppState\" { \"installdir\" \"../Renamed PAL4\" }");
 Check(SteamGameInstallations.Find("pal3a", [steamRoot],
@@ -121,16 +129,16 @@ void WriteManifest(string directory, bool collectible, IEnumerable<string> names
 {
     string directory = Path.Combine(fixture, name);
     Directory.CreateDirectory(directory);
-    var entryTypes = games.ToDictionary(game => game.EntryAssembly, game => game.EntryType);
+    var entryTypes = games.ToLookup(game => game.EntryAssembly, game => game.EntryType);
     string[] names = games.SelectMany(game => game.StartupAssemblies)
-        .Concat(["GameHost.Contracts", "GameHost", "ManagedSharpDemo"]).Concat(entryTypes.Keys).ToArray();
+        .Concat(["GameHost.Contracts", "GameHost", "ManagedSharpDemo"]).Concat(entryTypes.Select(g => g.Key)).Distinct().ToArray();
     foreach (string assembly in names)
     {
         string declarations = "public class Entry {}";
-        if (entryTypes.TryGetValue(assembly, out string? entryType))
+        foreach (string entryType in entryTypes[assembly].Distinct())
         {
             int separator = entryType.LastIndexOf('.');
-            declarations = $"namespace {entryType[..separator]}; public class {entryType[(separator + 1)..]} {{}}";
+            declarations += $"namespace {entryType[..separator]} {{ public class {entryType[(separator + 1)..]} {{}} }}";
         }
         File.WriteAllBytes(Path.Combine(directory, assembly + ".dll"), Compile(assembly, declarations));
     }
@@ -157,7 +165,7 @@ Check(File.ReadAllText(Path.Combine(deployed, "SharpDemo.dll")) == "owned glue" 
 Check(File.ReadAllText(Path.Combine(deployed, "RuntimeDependency.dll")) == "new dependency",
     "staged user deployment includes dependencies that are not startup modules");
 ManagedPackage.Verify(package, true, windowsGames);
-Check(true, "Win64 editor verifies all three games in the ordinary startup manifest");
+Check(true, "Win64 editor verifies two game entries sharing one frontend assembly");
 WriteManifest(package, false, names);
 Reject(() => ManagedPackage.Verify(package, true, windowsGames), "editor package cannot silently disable upstream unload/reload");
 foreach (string omitted in new[] { "Pal3A.Frontend", "Pal4.Frontend", "Pal4.Core" })

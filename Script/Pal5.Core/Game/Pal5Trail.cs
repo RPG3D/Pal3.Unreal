@@ -9,18 +9,12 @@ public sealed class Pal5Trail
 {
     private readonly Vector2[] _points;
     private readonly float[] _distance;
-    private readonly Vector2 _center;
-    private readonly float _radius;
     private float _along;
     private float _side;
-    public uint Script { get; }
     public Vector2 Forward { get; private set; }
 
-    public Pal5Trail(Pal5Scene scene, Vector3[] path, Vector3 spawn, Vector2 center, float radius, uint script)
+    public Pal5Trail(Pal5Scene scene, Vector3[] path, Vector3 spawn)
     {
-        Script = script;
-        _center = center;
-        _radius = radius;
         _points = SampleRoad(scene, path);
         _distance = new float[_points.Length];
         Vector2 start = new(spawn.X, spawn.Z);
@@ -99,6 +93,4 @@ public sealed class Pal5Trail
         Forward = Direction();
         return At(_along) + Right * _side;
     }
-
-    public bool InRange(Vector2 point) => Vector2.DistanceSquared(point, _center) <= _radius * _radius;
 }

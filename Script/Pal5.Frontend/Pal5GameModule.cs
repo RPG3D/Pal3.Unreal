@@ -1,4 +1,5 @@
 using GameHost.Contracts;
+using Pal5.Core.Game;
 using UnrealSharp;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
@@ -6,13 +7,16 @@ using UnrealSharp.Engine;
 namespace ManagedSharpDemo;
 
 /// <summary>UE-facing PAL5 session: spawns the managed driver actor.</summary>
-public sealed class Pal5GameModule : IGameModule
+public sealed class Pal5GameModule() : Pal5Module(Pal5Profile.Original);
+public sealed class Pal5QGameModule() : Pal5Module(Pal5Profile.Prequel);
+
+public abstract class Pal5Module(Pal5Profile profile) : IGameModule
 {
-    public string GameId => "pal5";
+    public string GameId => profile.GameId;
 
-    public IGameSession CreateSession() => new Pal5Session();
+    public IGameSession CreateSession() => new Pal5Session(profile);
 
-    private sealed class Pal5Session : IGameSession
+    private sealed class Pal5Session(Pal5Profile profile) : IGameSession
     {
         private APal5Driver? _driver;
 
@@ -20,10 +24,22 @@ public sealed class Pal5GameModule : IGameModule
 
         public void Start()
         {
+            string id = profile.GameId;
+            string variable = id.ToUpperInvariant() + "_DATA";
+            string? path = Environment.GetEnvironmentVariable(variable);
+            if (string.IsNullOrWhiteSpace(path)) path = GameHostServices.DataPaths?.Get(id);
+            if (string.IsNullOrWhiteSpace(path))
+                path = SteamGameInstallations.Find(id, root => File.Exists(Path.Combine(root, "Config", "Data", "MapInfo.ini")));
+            if (string.IsNullOrWhiteSpace(path))
+                throw new DirectoryNotFoundException($"Set {variable} or configure [{id}] DataPath in GameHost/GamePaths.ini.");
+            var data = Pal5GameData.Load(path);
+            if (data.Profile != profile)
+                throw new InvalidDataException($"Expected {id} data but found {data.Profile.GameId} at {path}.");
             _driver = UGameplayStatics.SpawnActor(
                 actorType: new TSubclassOf<APal5Driver>(typeof(APal5Driver)),
                 spawnMethod: ESpawnActorCollisionHandlingMethod.AlwaysSpawn)
                 ?? throw new InvalidOperationException("Could not create the PAL5 session driver.");
+            _driver.StartStory(data);
         }
 
         public string ExecuteCommand(string command, string argument) =>

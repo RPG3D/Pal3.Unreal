@@ -30,11 +30,13 @@ namespace Pal5.Core.Game
             "ArmsP5\\", "BattleP5\\", "UI\\", "Npc\\",
         ];
 
-        private Pal5GameData(Pal5Vfs vfs)
+        private Pal5GameData(Pal5Vfs vfs, Pal5Profile profile)
         {
             Vfs = vfs;
+            Profile = profile;
         }
 
+        public Pal5Profile Profile { get; }
         private Pal5Flash? _flash;
         public Pal5Flash Flash => _flash ??= new Pal5Flash(Vfs);
         public Pal5Vfs Vfs { get; }
@@ -47,11 +49,13 @@ namespace Pal5.Core.Game
         public static Pal5GameData Load(string path)
         {
             var vfs = Pal5Vfs.Locate(path);
-            var data = new Pal5GameData(vfs)
+            var maps = Pal5MapCatalog.Load(vfs);
+            var profile = maps.Find("mingzhou") != null ? Pal5Profile.Prequel : Pal5Profile.Original;
+            var data = new Pal5GameData(vfs, profile)
             {
                 RoleIndex = Pal5RoleIndex.Load(vfs),
                 Scripts = Pal5ScriptIndex.Load(vfs),
-                Maps = Pal5MapCatalog.Load(vfs),
+                Maps = maps,
                 Config = Pal5ConfigTables.Load(vfs),
                 UvList = Pal5UvList.Load(vfs),
             };
@@ -307,14 +311,21 @@ namespace Pal5.Core.Game
             return Vfs.Exists(path) ? Vfs.ReadAllBytes(path) : null;
         }
 
+        private string UiPath(string filename)
+        {
+            if (Profile == Pal5Profile.Prequel && Vfs.Exists("/Texture/UI/UIP5W/" + filename))
+                return "/Texture/UI/UIP5W/" + filename;
+            return "/Texture/UI/UIP5/" + filename;
+        }
+
         public DdsImage? LoadOverlayImage(int overlayId)
         {
             if (overlayId <= 0) return null;
             foreach (string name in new[] { overlayId + "@", overlayId.ToString() })
             {
-                string dds = $"/Texture/UI/UIP5/{name}.dds";
+                string dds = UiPath(name + ".dds");
                 if (Vfs.Exists(dds)) return DdsReader.Read(Vfs.ReadAllBytes(dds));
-                string tga = $"/Texture/UI/UIP5/{name}.tga";
+                string tga = UiPath(name + ".tga");
                 if (Vfs.Exists(tga)) return Pal5Tga.Read(Vfs.ReadAllBytes(tga));
             }
 
@@ -329,7 +340,7 @@ namespace Pal5.Core.Game
             {
                 foreach (string extension in new[] { ".dds", ".tga" })
                 {
-                    string path = $"/Texture/UI/UIP5/{candidate}{extension}";
+                    string path = UiPath(candidate + extension);
                     if (!Vfs.Exists(path)) continue;
                     byte[] raw = Vfs.ReadAllBytes(path);
                     try
@@ -354,7 +365,7 @@ namespace Pal5.Core.Game
 
         public byte[]? LoadUiImage(string name)
         {
-            string path = $"/Texture/UI/UIP5/{name}.dds";
+            string path = UiPath(name + ".dds");
             if (Vfs.Exists(path)) return Vfs.ReadAllBytes(path);
             // Title logo/button effect sheets (EXJ_BTJM_*) live outside UIP5.
             path = $"/Texture/Effect/Screen/{name}.dds";

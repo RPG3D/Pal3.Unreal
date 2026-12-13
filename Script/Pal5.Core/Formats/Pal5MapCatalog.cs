@@ -20,6 +20,7 @@ namespace Pal5.Core.Formats
         // Retail map theme; the title screen also plays the shushan entry (15).
         public string? DisplayName { get; init; }
         public int? MusicId { get; init; }
+        public uint ScriptId { get; init; }
     }
 
     /// <summary>
@@ -55,6 +56,7 @@ namespace Pal5.Core.Formats
             float? scatterExposure = null;
             int? useFog = null, skyRot = null;
             int? musicId = null;
+            uint scriptId = 0;
             float[]? volumeFog = null;
             var center = (X: 2560f, Z: 2560f);
 
@@ -84,6 +86,7 @@ namespace Pal5.Core.Formats
                         VisLenScale = visLenScale,
                         DisplayName = displayName,
                         MusicId = musicId,
+                        ScriptId = scriptId,
                     };
                     _byId[mapId] = info;
                     _byName[name!] = info;
@@ -96,6 +99,7 @@ namespace Pal5.Core.Formats
                 scatterExposure = null;
                 useFog = skyRot = null;
                 musicId = null;
+                scriptId = 0;
                 volumeFog = null;
                 center = (2560f, 2560f);
             }
@@ -162,6 +166,9 @@ namespace Pal5.Core.Formats
                         break;
                     case "VisLenScale":
                         if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out float vl)) visLenScale = vl;
+                        break;
+                    case "scriptID":
+                        uint.TryParse(value, out scriptId);
                         break;
                     case "MusicId":
                         if (int.TryParse(value, out int mid)) musicId = mid;

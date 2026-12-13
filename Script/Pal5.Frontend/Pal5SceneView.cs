@@ -796,10 +796,6 @@ internal sealed class Pal5SceneView : IDisposable
     private int BuildWaterPlanes(Pal5GameData data, Pal5Scene scene)
     {
         if (scene.Env?.WaterPlanes is not { Length: > 0 } planes) return 0;
-        const uint waterAssetId = 29001;
-        if (data.FindAsset(waterAssetId) is not { } asset ||
-            LoadModel(data, waterAssetId, asset.NormalizedPath) is not { Sections.Count: > 0 } model)
-            return 0;
 
         UTexture2D? waves = null;
         const string texturePath = "/Texture/shader/wavesbump0.tga";
@@ -820,6 +816,9 @@ internal sealed class Pal5SceneView : IDisposable
         int count = 0;
         foreach (Pal5WaterPlane plane in planes)
         {
+            if (data.FindAsset(plane.ModelId) is not { } asset ||
+                LoadModel(data, plane.ModelId, asset.NormalizedPath) is not { Sections.Count: > 0 } model)
+                continue;
             Matrix4x4 transform = Pal5DffUtil.NodeMatrix(plane.Position, plane.Scale, plane.RotationDegrees);
             UMaterialInterface? material = Pal5SurfaceMaterial.CreateWaterPlane(plane, waves);
             if (material == null) continue;

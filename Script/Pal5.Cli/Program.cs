@@ -33,6 +33,7 @@ namespace Pal5.Cli
                     "info" => Info(data),
                     "map" => Map(data, rest.Skip(1).ToArray()),
                     "check-actors" => CheckActors(data),
+                    "check-prequel" => CheckPrequel(data),
                     "story" => Story(data, rest.Skip(1).ToArray()),
                     "model" => Model(data, rest.Skip(1).ToArray()),
                     "anim" => Anim(data, rest.Skip(1).ToArray()),
@@ -62,6 +63,7 @@ namespace Pal5.Cli
                   info                          config/table/script counts
                   map <id|name>                 terrain blocks, patches, nod, env
                   story [--real-time]           run NewGame -> first cutscene
+                  check-prequel                 verify Mingzhou and walk into the street performance
                   check-actors                  opening positions, clips and animation transitions
                   model <assetId>               DFF clump/geometry stats
                   anim <modelId> <animId>       ANM duration/track count
@@ -352,6 +354,72 @@ namespace Pal5.Cli
             return 0;
         }
 
+        private static int CheckPrequel(string path)
+        {
+            static void Check(bool ok, string message)
+            {
+                if (!ok) throw new InvalidDataException("PAL5Q: " + message);
+            }
+            var data = Pal5GameData.Load(path);
+            Check(data.Profile == Pal5Profile.Prequel, "expected prequel data");
+            var context = new Pal5ScriptContext(data);
+            var visits = new List<int>();
+            context.SceneChanged += () =>
+            {
+                var scene = context.Scene!;
+                Check(scene.PatchCount > 0, $"empty terrain in {scene.Name}");
+                visits.Add(scene.MapId);
+            };
+            using var director = new Pal5LuaDirector(context, fastForward: true);
+            director.RunToCompletion(6000);
+            Check(visits.SequenceEqual([112, 1065]), "opening maps: " + string.Join(",", visits));
+            Check(director.ExecutedScripts.Contains(10822) && context.Npcs.ContainsKey(414), "map initialization");
+            Check(Math.Abs(context.Npcs[427].Scale.X - 0.2646f) < 0.00001f, "fractional NPC scale");
+            Check(context.DialogsShown == 32 && context.FlagGet(6001) == 12 && context.QuestId == 501 &&
+                context.StoryTrigger == 7003 && context.Players[1].Visible, "Mingzhou handoff");
+            Check(context.MovePlayer(default, 0.033f) == null, "premature story trigger");
+            uint? script = null;
+            for (int i = 0; i < 120 && script == null; ++i)
+                script = context.MovePlayer(System.Numerics.Vector2.UnitY, 1f / 30);
+            Check(script == 7003 && director.StartScript(script.Value), $"street performance trigger at {context.Players[1].Position}");
+            context.PlayerStop();
+            context.PlayerControl(0);
+            director.RunToCompletion(6000);
+            Check(context.FlagGet(6001) == 13 && context.QuestId == 502 && context.DialogsShown > 32,
+                $"street performance, quest={context.QuestId} dialogs={context.DialogsShown}");
+            Check(context.StoryTrigger == 12010, "return to the Xiahou residence");
+            // Timed speech must release control even without a click.
+            for (int i = 0; i < 90; ++i) director.Update(1f / 30);
+            Check(context.Dialog == null, "timed dialogue stayed open");
+            // The camera faces -X after m001_3. Follow the terrain around
+            // the cliff, then enter the gate through ordinary movement.
+            script = null;
+            foreach (var (x, z) in new[] { (5040, 3080), (3840, 2900), (2380, 4720), (2160, 5280) })
+            {
+                for (int i = 0; i < 600 && script == null; ++i)
+                {
+                    var pos = context.Players[1].Position;
+                    var axis = new System.Numerics.Vector2(pos.Z - z, pos.X - x);
+                    if (axis.Length() <= 0.1f) break;
+                    script = context.MovePlayer(axis / 5.5f, 1f / 30);
+                    if (axis.Length() < 0.6f) break;
+                    Check(context.Players[1].Position != pos, $"blocked at {pos}");
+                }
+            }
+            Check(script == 12010 && director.StartScript(script.Value), $"residence gate at {context.Players[1].Position}");
+            context.PlayerStop();
+            context.PlayerControl(0);
+            director.RunToCompletion(6000);
+            Check(visits.SequenceEqual([112, 1065, 1066]) && director.ExecutedScripts.Contains(10823) &&
+                director.ExecutedScripts.Contains(7004) && context.StoryProgress == 14 && context.QuestId == 503,
+                $"residence map={context.Scene?.Name} quest={context.QuestId}");
+            Check(context.Scene?.Env?.WaterPlanes is { Length: 4 } planes &&
+                planes[0].ModelId == 29002 && Math.Abs(planes[1].Position.X - 3089.885f) < 0.01f &&
+                planes.All(plane => data.FindAsset(plane.ModelId) != null), "v21 residence water records");
+            Console.WriteLine($"PAL5Q opening passed: maps={string.Join(",", visits)} dialogs={context.DialogsShown} quest={context.QuestId}");
+            return 0;
+        }
+
         private static int Story(string path, string[] args)
         {
             bool realTime = args.Contains("--real-time");
@@ -375,7 +443,7 @@ namespace Pal5.Cli
 
             Console.WriteLine($"story finished: {director.Finished} in {timer.Elapsed.TotalSeconds:0.0}s, resumes={director.ResumeCount}, yields={director.YieldCount}");
             Console.WriteLine($"scene={context.Scene?.Name} map={context.Scene?.MapId} npcs={context.Npcs.Count} players={context.Players.Count} dialogs={context.DialogsShown}");
-            Console.WriteLine($"flag 5001={context.FlagGet(5001)} music={context.MusicId} wide={context.WideScreen} fade={context.FadeAlpha:0.00} quest={context.QuestId}");
+            Console.WriteLine($"flag {data.Profile.StoryFlag}={context.FlagGet(data.Profile.StoryFlag)} music={context.MusicId} wide={context.WideScreen} fade={context.FadeAlpha:0.00} quest={context.QuestId}");
             Console.WriteLine($"camera eye={context.CameraEye} look={context.CameraLook}");
             Console.WriteLine($"npcs: {string.Join(", ", context.Npcs.Values.Take(12).Select(n => $"{n.Handle}:{n.ModelId}@{n.Position.X:0},{n.Position.Z:0}"))}");
             return director.Finished && director.Error == null ? 0 : 2;

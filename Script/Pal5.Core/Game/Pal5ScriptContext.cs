@@ -50,6 +50,7 @@ namespace Pal5.Core.Game
         public int Expression { get; init; }
         public float FontSize { get; init; } = 18f;
         public bool IsMessage { get; init; }
+        public float Duration { get; init; }
     }
 
     public sealed class Pal5ChoiceState
@@ -192,10 +193,10 @@ namespace Pal5.Core.Game
             UpdateNpcs(motionSeconds);
             UpdatePlayers(motionSeconds);
 
-            if (Dialog != null && AutoAdvanceDialogs)
+            if (Dialog != null && (AutoAdvanceDialogs || Dialog.Duration > 0))
             {
                 _dialogTimer += deltaSeconds;
-                if (_dialogTimer >= 0.15f) CloseDialog();
+                if (_dialogTimer >= (AutoAdvanceDialogs ? 0.15f : Dialog.Duration)) CloseDialog();
             }
         }
 
@@ -241,14 +242,10 @@ namespace Pal5.Core.Game
 
         public void Print(string text) => Console.WriteLine($"[PAL5 script] {text}");
 
-        /// <summary>
-        /// The opening script calls <c>BeginScene(51)</c> before switching to
-        /// map 24. Like OpenPAL3, only use it as the initial bootstrap; the
-        /// following <c>map.ChangeNoScript(1, 24)</c> loads the real map.
-        /// </summary>
+        // BeginScene enters cutscene mode. Both games select the actual
+        // destination in a subsequent map.Change[NoScript] call.
         public void BeginScene(double sceneId)
         {
-            if (Scene == null) LoadScene(24);
         }
 
         public void EndScene(double sceneId)
@@ -404,26 +401,52 @@ namespace Pal5.Core.Game
 
         public bool PlayerControlled { get; private set; }
         public Pal5Trail? Trail { get; private set; }
+        public uint? StoryTrigger { get; private set; }
+        private Vector2 _walkForward;
 
         public void PlayerControl(double on)
         {
             PlayerControlled = on != 0;
             Trail = null;
-            if (PlayerControlled && Scene?.MapId == 14 && FlagGet(5001) == 2 && Scene.Paths != null &&
-                _players.TryGetValue(1, out var player) && _events.TryGetValue(7002, out var gate) &&
-                Scene.Paths.Tracks.TryGetValue("path1", out var path) && path.Points.Length >= 2)
-                Trail = new Pal5Trail(Scene, path.Points, player.Position, gate.Center, gate.Radius, 7002);
+            StoryTrigger = null;
+            var profile = Data.Profile;
+            if (!PlayerControlled || Scene == null || !_players.TryGetValue(1, out var player)) return;
+            var route = profile.Route(Scene.Name, StoryProgress);
+            if (!_events.ContainsKey(route.Script)) return;
+            if (route.Trail != null)
+            {
+                if (Scene.Paths == null || !Scene.Paths.Tracks.TryGetValue(route.Trail, out var path) ||
+                    path.Points.Length < 2) return;
+                Trail = new Pal5Trail(Scene, path.Points, player.Position);
+            }
+            _walkForward = NormalizeFacing(CameraLook.X - CameraEye.X, CameraLook.Z - CameraEye.Z);
+            StoryTrigger = route.Script;
         }
 
         // Return a script only on entering its registered radius. Movement
         // remains in the core so CLI, RC, touch and keyboard share the same steps.
         public uint? MovePlayer(Vector2 input, float dt)
         {
-            if (!PlayerControlled || Trail == null || Scene == null || !Finished || Dialog != null ||
+            if (!PlayerControlled || StoryTrigger is not uint script || Scene == null || !Finished || Dialog != null ||
                 Choice != null || MoviePlaying || !_players.TryGetValue(1, out var actor)) return null;
             var old = actor.Position;
-            var point = input.LengthSquared() > 0.01f
-                ? Trail.Step(input, Math.Clamp(dt, 0, 0.1f)) : new Vector2(old.X, old.Z);
+            var point = new Vector2(old.X, old.Z);
+            if (input.LengthSquared() > 0.01f)
+            {
+                dt = Math.Clamp(dt, 0, 0.1f);
+                if (Trail != null) point = Trail.Step(input, dt);
+                else
+                {
+                    // Local exploration around the handoff, without a path rail.
+                    if (input.LengthSquared() > 1) input = Vector2.Normalize(input);
+                    var right = new Vector2(-_walkForward.Y, _walkForward.X);
+                    var next = point + (_walkForward * input.Y + right * input.X) * (165 * dt);
+                    // Provisional terrain slope limit, independent of frame rate.
+                    // A missing patch is outside the map, not a floor at zero.
+                    if (Scene.TryHeightAt(next.X, next.Y, out var y) &&
+                        Math.Abs(y - old.Y) <= 3f * Vector2.Distance(point, next)) point = next;
+                }
+            }
             actor.Position = new Vector3(point.X, Scene.HeightAt(point.X, point.Y), point.Y);
             Vector2 travel = new(point.X - old.X, point.Y - old.Z);
             if (travel.LengthSquared() > 0.000001f)
@@ -436,12 +459,14 @@ namespace Pal5.Core.Game
             else if (actor.MovingAnimation) PlayerStop();
 
             var focus = actor.Position + Vector3.UnitY * 45f;
-            var forward = Trail.Forward;
+            var forward = Trail?.Forward ?? _walkForward;
             var eye = focus + new Vector3(-forward.X * 235, 115, -forward.Y * 235);
             // Keep the follow camera out of the sloping terrain.
             eye.Y = Math.Max(eye.Y, Scene.HeightAt(eye.X, eye.Z) + 55);
             SetCameraPose(eye, focus + new Vector3(forward.X * 45, 0, forward.Y * 45));
-            return Trail.InRange(point) ? Trail.Script : null;
+            foreach (var gate in _events[script])
+                if (Vector2.DistanceSquared(point, gate.Center) <= gate.Radius * gate.Radius) return script;
+            return null;
         }
 
         public double PlayerIsInTeam(double modelId) => 1;
@@ -870,7 +895,8 @@ namespace Pal5.Core.Game
 
         // ---- ui -----------------------------------------------------
 
-        public void UiDialog(double stringId, double soundId, double side, double speaker, double expression, double arg6)
+        public void UiDialog(double stringId, double soundId, double side, double speaker, double expression, double arg6,
+            double duration = 0)
         {
             int id = (int)stringId;
             string text = Data.Config.String(id) ?? id.ToString();
@@ -882,15 +908,12 @@ namespace Pal5.Core.Game
                 Side = side != 0 ? 1 : 0,
                 Expression = Math.Max(0, (int)expression),
                 FontSize = DialogFontSize,
+                Duration = (float)duration,
             };
             DialogsShown++;
             _dialogTimer = 0f;
             VoiceRequested?.Invoke(id);
         }
-
-        public void UiDialogT(double stringId, double soundId, double side, double speaker,
-            double expression, double arg6, double arg7) =>
-            UiDialog(stringId, soundId, side, speaker, expression, arg6);
 
         public void UiPopo(double stringId, double mode, double speaker, double expression)
         {
@@ -999,13 +1022,16 @@ namespace Pal5.Core.Game
 
         // ---- map ----------------------------------------------------
 
+        public int StoryProgress => (int)FlagGet(Data.Profile.StoryFlag);
+        internal uint MapScript => Scene?.Info is { } info && Data.Profile.Initializes(info.Name, StoryProgress)
+            ? info.ScriptId : 0;
+
         public void MapChangeNoScript(double variant, double mapId) => LoadScene((int)mapId);
 
         public void MapChange(double variant, double mapId)
         {
-            LoadScene((int)mapId);
-            SceneVersion++;
-            SceneChanged?.Invoke();
+            if (Scene?.MapId != (int)mapId) LoadScene((int)mapId);
+            else NotifySceneChanged();
         }
 
         public double MapGetCurrentMapId() => Scene?.MapId ?? 0;
@@ -1024,24 +1050,31 @@ namespace Pal5.Core.Game
             WeatherRevision++;
         }
 
-        private readonly Dictionary<uint, (Vector2 Center, float Radius)> _events = new();
+        private readonly Dictionary<uint, List<(Vector2 Center, float Radius)>> _events = new();
 
         public void MapAddEvent(double x, double z, double radius, double script)
         {
-            if (radius > 0 && script > 0)
-                _events[(uint)script] = (new Vector2((float)x, (float)z), (float)radius);
+            if (radius <= 0 || script <= 0) return;
+            if (!_events.TryGetValue((uint)script, out var gates)) _events[(uint)script] = gates = new();
+            gates.Add((new Vector2((float)x, (float)z), (float)radius));
         }
 
         private void LoadScene(int mapId)
         {
-            if (Scene != null && Scene.MapId == mapId) return;
+            if (Scene?.MapId == mapId) return;
             Scene = Pal5Scene.Load(Data, mapId);
             NameSeId = 0;
             _events.Clear();
             Trail = null;
-            if (mapId == 14 && FlagGet(5001) == 1) _npcs.Clear();
+            StoryTrigger = null;
+            if (MapScript != 0) _npcs.Clear();
             WeatherType = 0;
             WeatherRevision++;
+            NotifySceneChanged();
+        }
+
+        private void NotifySceneChanged()
+        {
             SceneVersion++;
             SceneChanged?.Invoke();
         }

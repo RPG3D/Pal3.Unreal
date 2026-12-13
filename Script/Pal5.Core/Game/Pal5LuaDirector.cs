@@ -50,6 +50,14 @@ namespace Pal5.Core.Game
               while __pal5_dialog_open() == 1 do coroutine.yield(0.05) end
             end
 
+            -- Timed speech allows stage directions to continue. Consecutive
+            -- timed lines must not overwrite one another in a single tick.
+            local timedDialog = ui.Dialog_t
+            function ui.Dialog_t(...)
+              while __pal5_timed_dialog() == 1 do coroutine.yield(0.05) end
+              timedDialog(...)
+            end
+
             local raw_pal5_choose = ui.DialogChoose
             function ui.DialogChoose(...)
               raw_pal5_choose(...)
@@ -84,8 +92,6 @@ namespace Pal5.Core.Game
               while __pal5_movie_playing() == 1 do coroutine.yield(0.05) end
             end
 
-            -- Opening mountain pass. Install the retail NPCs and triggers
-            -- before the main script advances the chapter flag.
             -- Yield before the next same-resume camera, audio or scene effect.
             -- The frontend resumes only after building the destination scene.
             local changeNoScript = map.ChangeNoScript
@@ -98,9 +104,8 @@ namespace Pal5.Core.Game
             function map.Change(variant, id)
               changeMap(variant, id)
               coroutine.yield(0)
-              if id == 14 and flag.GetValue(5001) == 1 then
-                global.CallScript(1112)
-              end
+              local setup = __pal5_map_script()
+              if setup > 0 then global.CallScript(setup) end
             end
 
             function __pal5_main()
@@ -457,7 +462,7 @@ namespace Pal5.Core.Game
             Register("ui", "CloseStartMenu", _ => Context.UiCloseStartMenu());
             Register("ui", "AddQuest", a => Context.UiAddQuest(a.Number(0)));
             Register("ui", "MirrorPic", _ => { });
-            Register("ui", "Dialog_t", a => Context.UiDialogT(
+            Register("ui", "Dialog_t", a => Context.UiDialog(
                 a.Number(0), a.Number(1), a.Number(2), a.Number(3), a.Number(4), a.Number(5), a.Number(6)));
             Register("ui", "Popo", a => Context.UiPopo(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
             Register("ui", "Popo_Auto", a => Context.UiPopo(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
@@ -489,6 +494,7 @@ namespace Pal5.Core.Game
             Register("map", "SetGrassColor", _ => { });
 
             LuaTable env = _script.Environment;
+            env["__pal5_map_script"] = Number(_ => Context.MapScript);
             env["__pal5_load"] = new LuaFunction((ctx, _) =>
             {
                 uint id = (uint)ctx.GetArgument<double>(0);
@@ -510,6 +516,7 @@ namespace Pal5.Core.Game
                 return new(ctx.Return());
             });
             env["__pal5_dialog_open"] = Number(_ => Context.IsDialogOpen ? 1 : 0);
+            env["__pal5_timed_dialog"] = Number(_ => Context.Dialog is { Duration: > 0 } ? 1 : 0);
             env["__pal5_choice_open"] = Number(_ => Context.IsChoiceOpen ? 1 : 0);
             env["__pal5_movie_playing"] = Number(_ => Context.MoviePlaying ? 1 : 0);
             env["__pal5_npc_at"] = Number(a =>

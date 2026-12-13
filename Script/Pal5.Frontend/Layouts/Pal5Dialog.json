@@ -67,6 +67,17 @@
               ]
             },
             {
+              "type": "text",
+              "id": "line_without_portrait",
+              "text": "",
+              "fontSize": 24,
+              "align": "left",
+              "wrap": true,
+              "color": [0.96, 0.94, 0.88, 1],
+              "position": [48, 66],
+              "size": [930, 136]
+            },
+            {
               "type": "button",
               "id": "dialog_advance_area",
               "text": "",
