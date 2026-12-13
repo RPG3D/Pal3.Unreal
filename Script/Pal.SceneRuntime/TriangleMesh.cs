@@ -26,7 +26,7 @@ public readonly record struct Triangle3(Vector3 A, Vector3 B, Vector3 C, uint Su
 
 public readonly record struct SegmentHit(float Fraction, Vector3 Position, Vector3 Normal, uint Surface);
 
-public sealed class TriangleMesh
+public sealed partial class TriangleMesh
 {
     private readonly Triangle3[] _faces;
     private readonly StaticBvh _tree;
@@ -38,7 +38,7 @@ public sealed class TriangleMesh
         _tree = new StaticBvh(_faces.Select(f => f.Bounds).ToArray());
     }
 
-    public bool Trace(Vector3 from, Vector3 to, out SegmentHit hit)
+    public bool Trace(Vector3 from, Vector3 to, out SegmentHit hit, Predicate<Triangle3>? accept = null)
     {
         hit = default;
         Vector3 delta = to - from;
@@ -48,7 +48,8 @@ public sealed class TriangleMesh
         foreach (int i in _tree.Query(box))
         {
             ref readonly var face = ref _faces[i];
-            if (!face.Bounds.Overlaps(box) || !face.Intersect(from, delta, out float t)) continue;
+            if (!face.Bounds.Overlaps(box) || !face.Intersect(from, delta, out float t) ||
+                (accept != null && !accept(face))) continue;
             // Resolve co-planar hits in source order, independent of BVH sorting.
             if (t < best || (t == best && i < nearest))
             {

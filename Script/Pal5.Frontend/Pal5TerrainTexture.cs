@@ -1,6 +1,6 @@
 ﻿namespace ManagedSharpDemo;
 
-using UnrealSharp.RuntimeTexture;
+using UnrealSharp.RuntimeAssets;
 using UnrealSharp.Engine;
 using Pal5.Core.Formats;
 using Pal5.Core.Game;
@@ -94,20 +94,22 @@ internal static class Pal5TerrainTexture
 
         if (Environment.GetEnvironmentVariable("PAL5_CTR_OVERLAY") == "1" && block.Ctr is { } ctr)
         {
-            // Each 20-unit grid cell covers an 8x8 area in this diagnostic tile.
-            var grid = ctr.BuildGrid();
+            // A CTR surface code identifies a material, not a texture.
+            // Show the first matching layer from this patch's actual palette.
+            var grid = ctr.SurfaceGrid();
             var masks = new Dictionary<int, byte[]>();
-            int left = (int)((patch.MinX - block.Terrain.Patches[0].MinX) / 20f);
-            int top = (int)((patch.MinZ - block.Terrain.Patches[0].MinZ) / 20f);
             for (int y = 0; y < 16; y++)
             for (int x = 0; x < 16; x++)
             {
-                if ((uint)(x + left) >= 256 || (uint)(y + top) >= 256) continue;
-                int cell = (y + top) * 256 + x + left;
-                if (cell >= grid.Density.Length || grid.Density[cell] == 0 || grid.Texture[cell] < 0) continue;
-                int id = grid.Texture[cell];
-                if (!masks.TryGetValue(id, out var mask)) masks[id] = mask = new byte[256];
-                mask[y * 16 + x] = grid.Density[cell] switch { 1 => 158, 2 => 71, _ => 20 };
+                byte code = grid[(patch.BlockRow * 16 + y) * 256 + patch.BlockColumn * 16 + x];
+                if (code == 0) continue;
+                foreach (int id in layers)
+                {
+                    if (id < 0 || data.Config.TerrainMaterial(id) != code) continue;
+                    if (!masks.TryGetValue(id, out var mask)) masks[id] = mask = new byte[256];
+                    mask[y * 16 + x] = 158;
+                    break;
+                }
             }
             foreach (var (id, mask) in masks)
                 if (data.TerrainTexturePath(id) is string path)

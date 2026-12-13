@@ -26,8 +26,10 @@ internal static class Pal5SpatialChecks
     public static int Run(string path)
     {
         CheckIndex();
+        CheckWallSlide();
         Pal5GameData data = Pal5GameData.Load(path);
         int blocks = 0, old = 0, records = 0, samples = 0;
+        int singleMaterial = 0, matching = 0;
         foreach (string file in Directory.EnumerateFiles(Path.Combine(data.Vfs.Root, "Map"), "*",
                      SearchOption.AllDirectories))
         {
@@ -36,6 +38,28 @@ internal static class Pal5SpatialChecks
             if (raw.Length >= 16 && BitConverter.ToUInt32(raw, 4) == 7) { old++; continue; }
             var ctr = Pal5CtrFile.Read(raw);
             records += ctr.Leaves.Sum(leaf => leaf.Triangles.Length);
+            var terrain = Pal5TerrainFile.Read(File.ReadAllBytes(Path.ChangeExtension(file, ".mp")));
+            var grid = ctr.SurfaceGrid();
+            foreach (var leaf in ctr.Leaves)
+            {
+                if (leaf.SurfaceCodes.Length == 0) continue;
+                var patch = terrain.Patches[leaf.PatchRow * 16 + leaf.PatchColumn];
+                int code = -1;
+                foreach (int id in patch.TextureTable)
+                {
+                    if (id < 0) continue;
+                    int material = data.Config.TerrainMaterial(id);
+                    if (material < 0 || code >= 0 && code != material) { code = -1; break; }
+                    code = material;
+                }
+                if (code < 0) continue;
+                singleMaterial++;
+                int offset = (int)(leaf.TileZ * 8 * 256 + leaf.TileX * 8);
+                bool matches = true;
+                for (int row = 0; row < 8; ++row)
+                    matches &= !grid.Slice(offset + row * 256, 8).ContainsAnyExcept((byte)code);
+                if (matches) matching++;
+            }
             blocks++;
         }
         Check(blocks > 0 && records > 0, "missing CTR data");
@@ -69,6 +93,7 @@ internal static class Pal5SpatialChecks
             var faces = scene.Blocks.SelectMany(b => b.Ctr!.ExplicitFaces()).Distinct().ToArray();
             var mesh = scene.CollisionMesh;
             Check(mesh.Count == faces.Length && faces.Length > 0, $"map {id} face count");
+            if (id == 1065) CheckStreet(scene);
             if (id == 101)
             {
                 // Independent coordinates from the indoor DFF regression.
@@ -98,8 +123,58 @@ internal static class Pal5SpatialChecks
             Check(hits > 0, $"map {id} no hits");
             Console.WriteLine($"{id} {scene.Name} patches={patches.Length} uniqueFaces={faces.Length} probesHit={hits}");
         }
+        Console.WriteLine($"CTR single-material leaf agreement: {matching}/{singleMaterial}");
         Console.WriteLine($"Spatial checks passed: v8={blocks} v7Skipped={old} faceRecords={records} terrainSamples={samples}");
         return 0;
+    }
+
+    private static void CheckWallSlide()
+    {
+        static Triangle3[] Panel(Vector3 a, Vector3 b, float height)
+        {
+            Vector3 up = Vector3.UnitY * height;
+            return [new(a, b, a + up), new(b, b + up, a + up)];
+        }
+        var wall = Panel(new(0, 0, -50), new(0, 0, 50), 60);
+        var mesh = new TriangleMesh(wall);
+        Vector2 Move(Vector2 p, Vector2 delta) => mesh.Slide(p, delta, 9, 10, 42, _ => true);
+        var front = Move(new(-20, 0), new(100, 0));
+        Check(front.X is > -9.1f and <= -9, "thin wall sweep");
+        Check(Move(new(20, 0), new(-100, 0)).X >= 9, "two-sided wall");
+        Check(Move(front, new(5, 0)) == front, "resting contact");
+        Check(Move(new(-5, 0), new(-10, 0)).X == -15, "escape overlap");
+        Check(Move(new(-5, 0), new(10, 0)).X <= -5, "do not deepen overlap");
+        var slide = Move(new(-20, -20), new(40, 40));
+        Check(slide.X <= -9 && slide.Y > 19.9f, "slide across triangle seam");
+        Check(Move(new(-20, 58), new(23, 0)).X < 3, "rounded wall end");
+        Check(Move(new(-20, 60), new(40, 0)).X == 20, "pass beyond wall end");
+        mesh = new TriangleMesh(wall.Concat(Panel(new(-50, 0, 0), new(0, 0, 0), 60)));
+        var corner = Move(new(-25, -25), new(60, 60));
+        Check(corner.X <= -9 && corner.Y <= -9, "inside corner");
+        mesh = new TriangleMesh(Panel(new(0, 0, -50), new(0, 0, 50), 8)
+            .Concat(Panel(new(0, 45, -50), new(0, 45, 50), 60)));
+        Check(Move(new(-20, 0), new(40, 0)).X == 20, "step and overhead clearance");
+    }
+
+    private static void CheckStreet(Pal5Scene scene)
+    {
+        // jz_mingzhou_qiang01, a real building barrier on the former shortcut.
+        var start = new Vector3(5100, 330, 3450);
+        Check(scene.CollisionMesh.Trace(start + Vector3.UnitY * 25, new(5100, 355, 3300), out var wall)
+            && (wall.Surface & 65535) == 4, "Mingzhou wall fixture");
+        foreach (int hz in new[] { 10, 30, 60, 90, 120 })
+        {
+            Vector3 p = start;
+            for (int i = 0; i < hz; i++) p = scene.MoveAndSlide(p, new Vector2(-30, -100) / hz);
+            Check(Math.Abs(p.Z - wall.Position.Z - 9) < 0.1f && Math.Abs(p.X - 5070) < 0.2f,
+                $"Mingzhou slide at {hz} Hz: {p}");
+            // The first stair rises above an MP patch which stays flat at 330.
+            p = new Vector3(5080, 330, 3650);
+            for (int i = 0; i < 2 * hz; i++) p = scene.MoveAndSlide(p, new Vector2(-120, 0) / hz);
+            Check(Math.Abs(p.X - 4840) < 0.2f && Math.Abs(p.Y - 425) < 2, $"upstairs {hz} Hz: {p}");
+            for (int i = 0; i < 2 * hz; i++) p = scene.MoveAndSlide(p, new Vector2(120, 0) / hz);
+            Check(Vector3.Distance(p, new(5080, 330, 3650)) < 0.3f, $"downstairs {hz} Hz: {p}");
+        }
     }
 
     private static void CheckIndex()

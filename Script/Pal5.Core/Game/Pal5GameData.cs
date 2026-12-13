@@ -24,15 +24,12 @@ namespace Pal5.Core.Game
     /// </summary>
     public sealed class Pal5GameData
     {
-        private static readonly string[] TextureRoots =
-        [
-            "NpcP5\\", "MonsterP5\\", "Effect\\", "BuildingP5\\",
-            "ArmsP5\\", "BattleP5\\", "UI\\", "Npc\\",
-        ];
+        private readonly Lazy<TextureIndex> _textures;
 
         private Pal5GameData(Pal5Vfs vfs, Pal5Profile profile)
         {
             Vfs = vfs;
+            _textures = new Lazy<TextureIndex>(() => new TextureIndex(vfs));
             Profile = profile;
         }
 
@@ -204,47 +201,49 @@ namespace Pal5.Core.Game
         public string? ResolveTexturePath(string modelPath, string textureName)
         {
             if (textureName.Length == 0) return null;
-            foreach (string candidate in TextureCandidates(modelPath, textureName))
-            {
-                string path = "/Texture/" + candidate;
-                if (Vfs.Exists(path)) return path;
-            }
-
-            // Some retail models reference textures from a sibling folder with
-            // a different spelling (e.g. Model/MonsterP5/.../morongfuren.dff ->
-            // Texture/MonsterP5/.../murongfuren/*.dds). Fall back to a
-            // case-insensitive basename index under Texture/.
-            return FindTextureByName(textureName);
+            return _textures.Value.Resolve(TextureCandidates(modelPath, textureName), textureName);
         }
+
+        // The UE loading screen warms this on a worker. CLI users pay only
+        // when they actually request textures. Lazy publishes a complete index.
+        public int PrepareTextureIndex() => _textures.Value.Count;
 
         public byte[]? LoadTexture(string modelPath, string textureName) =>
             ResolveTexturePath(modelPath, textureName) is string path ? Vfs.ReadAllBytes(path) : null;
 
-        private Dictionary<string, string>? _textureByName;
-
-        private string? FindTextureByName(string textureName)
+        // A snapshot of one read-only installation. Do not share it across
+        // sessions: the two games have overlapping names and different files.
+        private sealed class TextureIndex
         {
-            if (_textureByName == null)
+            private readonly Dictionary<string, string> _paths = new(StringComparer.OrdinalIgnoreCase);
+            private readonly Dictionary<string, string> _byName = new(StringComparer.OrdinalIgnoreCase);
+            public int Count => _paths.Count;
+
+            public TextureIndex(Pal5Vfs vfs)
             {
-                _textureByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                string root = Path.Combine(Vfs.Root, "Texture");
-                if (Directory.Exists(root))
+                string root = vfs.Resolve("/Texture");
+                if (!Directory.Exists(root)) return;
+                foreach (string file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
                 {
-                    foreach (string file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
-                    {
-                        if (!string.Equals(Path.GetExtension(file), ".dds", StringComparison.OrdinalIgnoreCase))
-                            continue;
-                        string name = Path.GetFileNameWithoutExtension(file);
-                        if (!_textureByName.ContainsKey(name))
-                        {
-                            _textureByName[name] = "/" +
-                                Path.GetRelativePath(Vfs.Root, file).Replace('\\', '/');
-                        }
-                    }
+                    if (!file.EndsWith(".dds", StringComparison.OrdinalIgnoreCase)) continue;
+                    string path = "/" + Path.GetRelativePath(vfs.Root, file).Replace('\\', '/');
+                    string relative = file[(root.Length + 1)..].Replace('\\', '/');
+                    _paths.TryAdd(relative, path);
+                    // Match the old basename fallback, including the first
+                    // enumerated file when a model has no local match. Some
+                    // retail folders differ in spelling (morongfuren/murongfuren).
+                    _byName.TryAdd(Path.GetFileNameWithoutExtension(file), path);
                 }
             }
 
-            return _textureByName.TryGetValue(textureName, out string? path) ? path : null;
+            public string? Resolve(List<string> candidates, string name)
+            {
+                // A missing optional normal must not trigger a case-insensitive
+                // directory walk for each candidate in every material.
+                foreach (string candidate in candidates)
+                    if (_paths.TryGetValue(candidate.TrimStart('/'), out string? path)) return path;
+                return _byName.GetValueOrDefault(name);
+            }
         }
 
         public string TextureCandidatesFirst(string modelPath, string textureName) =>

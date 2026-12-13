@@ -20,8 +20,8 @@
     <Reference Include="RuntimeSkinRenderer">
       <HintPath>../../Binaries/Managed/net10.0/RuntimeSkinRenderer.dll</HintPath>
     </Reference>
-    <Reference Include="RuntimeTexture">
-      <HintPath>../../Binaries/Managed/net10.0/RuntimeTexture.dll</HintPath>
+    <Reference Include="RuntimeAssets">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeAssets.dll</HintPath>
     </Reference>
     <Reference Include="SharpDemo">
       <HintPath>../../Binaries/Managed/net10.0/SharpDemo.dll</HintPath>

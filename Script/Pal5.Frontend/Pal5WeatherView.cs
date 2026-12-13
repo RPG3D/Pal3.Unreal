@@ -5,7 +5,7 @@ using Pal5.Core.Game;
 using UnrealSharp;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
-using UnrealSharp.ProceduralMeshComponent;
+using UnrealSharp.RuntimeAssets;
 using UnrealSharp.SharpDemo;
 
 /// <summary>
@@ -27,7 +27,8 @@ internal sealed class Pal5WeatherView : IDisposable
     private const int MaxDrops = 800;
     private readonly AActor _owner;
     private readonly List<Drop> _drops = new();
-    private UProceduralMeshComponent? _mesh;
+    private UStaticMeshComponent? _mesh;
+    private readonly List<FTransform> _transforms = new();
     private UTexture2D? _texture;
     private UMaterialInterface? _material;
     private int _type;
@@ -44,15 +45,15 @@ internal sealed class Pal5WeatherView : IDisposable
             Rebuild(context.WeatherType, context.WeatherCount);
             _lastUpdate = -1f;
         }
-        if (_mesh == null || _type <= 0 || _drops.Count == 0) return;
+        if (_material == null || _type <= 0 || _drops.Count == 0) return;
         if (time - _lastUpdate < 1f / 30f) return;
         float dt = _lastUpdate < 0f ? 1f / 30f : Math.Min(time - _lastUpdate, 0.1f);
         _lastUpdate = time;
         Vector3 direction = look - eye;
         Vector3 forward = direction.LengthSquared() > 1e-8f ? Vector3.Normalize(direction) : Vector3.UnitZ;
-        Vector3 horizontal = Vector3.Cross(Vector3.UnitY, forward);
-        Vector3 right = horizontal.LengthSquared() > 1e-8f ? Vector3.Normalize(horizontal) : Vector3.UnitX;
-        Vector3 up = new(0f, 1f, 0f);
+        var yaw = Pal5SceneView.Pal5Yaw(forward.X, forward.Z) * MathF.PI / 360f;
+        var rotation = new FQuat(0, 0, MathF.Sin(yaw), MathF.Cos(yaw));
+        _transforms.Clear();
 
         foreach (Drop drop in _drops)
         {
@@ -80,52 +81,35 @@ internal sealed class Pal5WeatherView : IDisposable
                 drop.X = (drop.Phase * 431f % 2400f) - 1200f;
                 drop.Z = (drop.Phase * 613f % 2400f) - 1200f;
             }
-        }
 
-        var positions = new List<FVector>(_drops.Count * 4);
-        var normals = new List<FVector>(_drops.Count * 4);
-        var uvs = new List<FVector2D>(_drops.Count * 4);
-        FVector normal = Pal5SceneView.Pal5ToUnreal(-forward.X, -forward.Y, -forward.Z);
-        foreach (Drop drop in _drops)
-        {
             Vector3 center = eye + new Vector3(drop.X, drop.Y, drop.Z);
-            if (_type == 1)
-            {
-                Vector3 side = right * 2.2f;
-                Vector3 top = up * 90f;
-                AddQuad(positions, normals, uvs, normal,
-                    Pal5SceneView.Pal5ToUnreal(center.X - side.X, center.Y, center.Z - side.Z),
-                    Pal5SceneView.Pal5ToUnreal(center.X + side.X, center.Y, center.Z + side.Z),
-                    Pal5SceneView.Pal5ToUnreal(center.X - side.X + top.X, center.Y + top.Y, center.Z - side.Z + top.Z),
-                    Pal5SceneView.Pal5ToUnreal(center.X + side.X + top.X, center.Y + top.Y, center.Z + side.Z + top.Z));
-            }
-            else
-            {
-                float size = _type == 2 ? 9f : 13f;
-                Vector3 side = right * size;
-                Vector3 top = up * size;
-                AddQuad(positions, normals, uvs, normal,
-                    Pal5SceneView.Pal5ToUnreal(center.X - side.X - top.X, center.Y - top.Y, center.Z - side.Z - top.Z),
-                    Pal5SceneView.Pal5ToUnreal(center.X + side.X - top.X, center.Y - top.Y, center.Z + side.Z - top.Z),
-                    Pal5SceneView.Pal5ToUnreal(center.X - side.X + top.X, center.Y + top.Y, center.Z - side.Z + top.Z),
-                    Pal5SceneView.Pal5ToUnreal(center.X + side.X + top.X, center.Y + top.Y, center.Z + side.Z + top.Z));
-            }
+            _transforms.Add(new FTransform(rotation, Pal5SceneView.Pal5ToUnreal(center.X, center.Y, center.Z)));
         }
 
-        _mesh.UpdateMeshSection(0, positions, normals, uvs, Array.Empty<FVector2D>(),
-            Array.Empty<FVector2D>(), Array.Empty<FVector2D>(), Array.Empty<FLinearColor>(),
-            Array.Empty<FProcMeshTangent>());
-    }
-
-    private static void AddQuad(List<FVector> positions, List<FVector> normals,
-        List<FVector2D> uvs, FVector normal, FVector a, FVector b, FVector c, FVector d)
-    {
-        positions.Add(a); positions.Add(b); positions.Add(c); positions.Add(d);
-        for (int i = 0; i < 4; i++) normals.Add(normal);
-        uvs.Add(new FVector2D(0f, 1f));
-        uvs.Add(new FVector2D(1f, 1f));
-        uvs.Add(new FVector2D(0f, 0f));
-        uvs.Add(new FVector2D(1f, 0f));
+        if (_mesh is UInstancedStaticMeshComponent instances)
+            instances.BatchUpdateInstancesTransforms(0, _transforms, false, true, true);
+        else if (_mesh != null)
+            _mesh.SetRelativeTransform(_transforms[0], false, out _, true);
+        else
+        {
+            // Local -Y is PAL camera right. Only the transforms move after creation.
+            double size = _type switch { 1 => 2.2, 2 => 9, _ => 13 };
+            double bottom = _type == 1 ? 0 : -size, top = _type == 1 ? 90 : size;
+            var quad = URuntimeStaticMeshLibrary.BuildStaticMesh(
+                new FVector[] { new(0, size, bottom), new(0, -size, bottom), new(0, size, top), new(0, -size, top) },
+                new[] { 0, 2, 1, 1, 2, 3 },
+                Enumerable.Repeat(new FVector(-1, 0, 0), 4).ToArray(),
+                Enumerable.Repeat(new FVector4(0, -1, 0, -1), 4).ToArray(),
+                new FVector2D[] { new(0, 1), new(1, 1), new(0, 0), new(1, 0) },
+                Array.Empty<FVector2D>(), Array.Empty<FVector2D>(), Array.Empty<FVector2D>(),
+                Array.Empty<FColor>(), new[] { 6 }, new[] { _material });
+            if (quad != null) _mesh = URuntimeStaticMeshLibrary.AttachStaticMesh(_owner, quad, _transforms, false);
+            if (_mesh == null)
+            {
+                UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", "[pal5] cannot create weather mesh");
+                DisposeMesh();
+            }
+        }
     }
 
     private void Rebuild(int type, int count)
@@ -138,7 +122,8 @@ internal sealed class Pal5WeatherView : IDisposable
         int dropCount = Environment.GetEnvironmentVariable("PAL5_WEATHER_COUNT") is string countText &&
                  int.TryParse(countText, out int configured)
             ? Math.Clamp(configured, 16, MaxDrops)
-            : count;
+            : Math.Clamp(count, 0, MaxDrops);
+        if (dropCount == 0) return;
         for (int i = 0; i < dropCount; i++)
         {
             float t = i * 0.618034f;
@@ -154,29 +139,6 @@ internal sealed class Pal5WeatherView : IDisposable
         _texture = UPal3AssetHelper.CreateMippedTextureFromRgba(64, 64, BuildTexture(_type));
         if (_texture == null) return;
         _material = Pal5SurfaceMaterial.Create("translucent", _texture);
-        _mesh = _owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
-        _mesh.CastShadow = false;
-        var positions = new List<FVector>(_drops.Count * 4);
-        var normals = new List<FVector>(_drops.Count * 4);
-        var uvs = new List<FVector2D>(_drops.Count * 4);
-        var indices = new List<int>(_drops.Count * 6);
-        for (int i = 0; i < _drops.Count; i++)
-        {
-            int v = i * 4;
-            for (int j = 0; j < 4; j++)
-            {
-                positions.Add(default);
-                normals.Add(default);
-                uvs.Add(new FVector2D(j is 0 or 2 ? 0f : 1f, j < 2 ? 1f : 0f));
-            }
-
-            indices.Add(v); indices.Add(v + 2); indices.Add(v + 1);
-            indices.Add(v + 1); indices.Add(v + 2); indices.Add(v + 3);
-        }
-
-        UPal3DebugOverlay.CreateProceduralSection(_mesh, 0, positions, indices, normals, uvs,
-            Array.Empty<FVector2D>(), false);
-        _mesh.SetMaterial(0, _material);
         UnrealSharp.Log.UnrealLogger.Log("Pal5",
             $"[pal5] weather type={_type} drops={_drops.Count}");
     }

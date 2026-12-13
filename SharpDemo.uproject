@@ -28,7 +28,7 @@
 			"LoadingPhase": "Default"
 		},
 		{
-			"Name": "RuntimeTexture",
+			"Name": "RuntimeAssets",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"
 		},

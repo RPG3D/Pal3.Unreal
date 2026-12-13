@@ -27,11 +27,15 @@ dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- --data "E
 dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- check-actors
 ```
 
-当前验证范围止于回府后接到前往正厅的任务。移动只使用地形高度和坡度限制，建筑碰撞、对白头像和 iOS 入口尚未接入。
+当前验证范围止于回府后接到前往正厅的任务。手动移动已接入[建筑阻挡、滑墙和楼梯采高](SCENE_RUNTIME.md)。对白头像和前传 iOS 入口尚未接入。
 
-## 运行时贴图
+## 运行时资源
 
-本传和前传共用 [RuntimeTexture](../../Source/RuntimeTexture/Public/RuntimeTextureLibrary.h)。C# 负责解析 VFS 路径、选择材质和控制资源生命周期。UE 原生模块负责读文件、解码 DDS/TGA、裁切图集、分析透明度、生成 mip 和上传纹理。CLI 保留独立的托管读取器。
+[场景静态网格](SCENE_MESH.md#运行时静态网格)从用户安装目录读取 DFF，构建 UE 原生静态网格和实例。GameHost 提供 `meshcheck` 和 `ctr-probe` 两个验证命令。
+
+### 贴图
+
+本传和前传共用 [RuntimeAssets 的贴图接口](../../Source/RuntimeAssets/Public/RuntimeTextureLibrary.h)。C# 负责解析 VFS 路径、选择材质和控制资源生命周期。UE 原生模块负责读文件、解码 DDS/TGA、裁切图集、分析透明度、生成 mip 和上传纹理。CLI 保留独立的托管读取器。
 
 - 在游戏线程调用 `URuntimeTextureLibrary.LoadDDS(path, options, out info)` 获取 `UTexture2D`。用 `UsesAlphaCutout` 和 `UsesAlphaBlend` 选材质，`VisibleWidth` 用于地名动效。法线和线性数据可设 `EncodeLinear`，遮罩可设 `BlackMask`。
 - [Pal5DdsBatch](../../Script/Pal5.Frontend/Pal5NativeTexture.cs) 为场景和角色分别保留至多两个待处理请求。工作线程读取并准备图像，游戏线程轮询 `FinishLoadDDS`。返回 `ready=true` 时句柄失效，包括读取失败。切图时取消未完成请求，解绑后释放每张成功加载的纹理一次。

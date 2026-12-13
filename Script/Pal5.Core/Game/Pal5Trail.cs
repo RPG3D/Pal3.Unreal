@@ -4,7 +4,7 @@ using System;
 using System.Numerics;
 
 /// <summary>Playable corridor along an authored ground path. Distances are
-/// in map units. Lateral limits are provisional until collision is decoded.</summary>
+/// in map units. The corridor guides movement, while the scene resolves walls.</summary>
 public sealed class Pal5Trail
 {
     private readonly Vector2[] _points;
@@ -84,13 +84,28 @@ public sealed class Pal5Trail
         return delta.LengthSquared() > 0.001f ? Vector2.Normalize(delta) : Vector2.UnitY;
     }
 
-    public Vector2 Step(Vector2 input, float dt)
+    public Vector3 Step(Pal5Scene scene, Vector3 from, Vector2 input, float dt)
     {
         if (input.LengthSquared() > 1) input = Vector2.Normalize(input);
         Vector2 step = input * (165 * dt);
+        float previous = _along;
         _along = Math.Clamp(_along + step.Y, 0, _distance[^1]);
-        _side = Math.Clamp(_side + step.X, -55, 55);
         Forward = Direction();
-        return At(_along) + Right * _side;
+        float side = Math.Clamp(_side + step.X, -55, 55);
+        var target = At(_along) + Right * side;
+        var start = new Vector2(from.X, from.Z);
+        var moved = scene.MoveAndSlide(from, target - start);
+        var actual = new Vector2(moved.X, moved.Z);
+        if (Vector2.DistanceSquared(target, actual) > 0.0001f)
+        {
+            // A blocked player cannot advance the camera rail through the wall.
+            float fraction = Math.Clamp(Vector2.Dot(actual - start, target - start) /
+                Vector2.DistanceSquared(start, target), 0, 1);
+            _along = previous + (_along - previous) * fraction;
+            Forward = Direction();
+            side = Math.Clamp(Vector2.Dot(actual - At(_along), Right), -55, 55);
+        }
+        _side = side;
+        return moved;
     }
 }

@@ -1,9 +1,10 @@
 namespace ManagedSharpDemo;
 
+using System.Diagnostics;
 using Pal5.Core.Game;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
-using UnrealSharp.RuntimeTexture;
+using UnrealSharp.RuntimeAssets;
 
 /// <summary>The VFS resolves names and casing. Only paths, options, metadata
 /// and UE references cross the managed boundary for file textures.</summary>
@@ -14,8 +15,11 @@ internal static class Pal5NativeTexture
     {
         info = default;
         if (path == null) return null;
-        string resolved = data.Vfs.Resolve(path);
-        return path.EndsWith(".tga", StringComparison.OrdinalIgnoreCase)
+        string resolved;
+        using (Pal5LoadProfile.Measure("Pal5.Load.Resolve", path)) resolved = data.Vfs.Resolve(path);
+        bool tga = path.EndsWith(".tga", StringComparison.OrdinalIgnoreCase);
+        using var measure = Pal5LoadProfile.Measure(tga ? "Pal5.Load.TgaSync" : "Pal5.Load.DdsSync", path);
+        return tga
             ? URuntimeTextureLibrary.LoadTGA(resolved, options, out info)
             : URuntimeTextureLibrary.LoadDDS(resolved, options, out info);
     }
@@ -34,7 +38,7 @@ internal static class Pal5NativeTexture
 /// Only the caller's existing upload budget can turn them into UTextures.</summary>
 internal sealed class Pal5DdsBatch(Pal5DdsBatch? scene = null) : IDisposable
 {
-    private readonly Dictionary<string, int> _pending = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (int Handle, long Start)> _pending = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Pal5TextureInfo> _loaded = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<UTexture2D> _owned = new();
     public int Count => _owned.Count;
@@ -50,15 +54,21 @@ internal sealed class Pal5DdsBatch(Pal5DdsBatch? scene = null) : IDisposable
     public void Prefetch(Pal5GameData data, string? path)
     {
         if (path == null || Pending >= 2 || TryGet(path, out _) || _pending.ContainsKey(path)) return;
-        int handle = URuntimeTextureLibrary.BeginLoadDDS(data.Vfs.Resolve(path), new() { AllowCompressed = true });
-        if (handle != 0) _pending.Add(path, handle);
+        string resolved;
+        using (Pal5LoadProfile.Measure("Pal5.Load.Resolve", path)) resolved = data.Vfs.Resolve(path);
+        using var measure = Pal5LoadProfile.Measure("Pal5.Load.DdsBegin", path);
+        long start = Stopwatch.GetTimestamp();
+        int handle = URuntimeTextureLibrary.BeginLoadDDS(resolved, new() { AllowCompressed = true });
+        if (handle != 0) _pending.Add(path, (handle, start));
     }
 
     public bool Ready(string? path)
     {
-        if (path == null || !_pending.TryGetValue(path, out int handle)) return true;
-        var texture = URuntimeTextureLibrary.FinishLoadDDS(handle, out bool ready, out var info);
+        if (path == null || !_pending.TryGetValue(path, out var request)) return true;
+        using var measure = Pal5LoadProfile.Measure("Pal5.Load.DdsPoll", path);
+        var texture = URuntimeTextureLibrary.FinishLoadDDS(request.Handle, out bool ready, out var info);
         if (!ready) return false;
+        Pal5LoadProfile.RecordLatency("Pal5.Load.DdsLatency", path, request.Start);
         _pending.Remove(path);
         Store(path, texture, info);
         return true;
@@ -69,7 +79,7 @@ internal sealed class Pal5DdsBatch(Pal5DdsBatch? scene = null) : IDisposable
         if (path == null) return default;
         if (TryGet(path, out var cached)) return cached;
         // A synchronous request (e.g. a scripted spawn) can overtake a prefetch.
-        if (_pending.Remove(path, out int handle)) URuntimeTextureLibrary.CancelLoadDDS(handle);
+        if (_pending.Remove(path, out var request)) URuntimeTextureLibrary.CancelLoadDDS(request.Handle);
         var texture = Pal5NativeTexture.Load(data, path, out var info, new() { AllowCompressed = true });
         return Store(path, texture, info);
     }
@@ -87,7 +97,7 @@ internal sealed class Pal5DdsBatch(Pal5DdsBatch? scene = null) : IDisposable
 
     public void Dispose()
     {
-        foreach (int handle in _pending.Values) URuntimeTextureLibrary.CancelLoadDDS(handle);
+        foreach (var request in _pending.Values) URuntimeTextureLibrary.CancelLoadDDS(request.Handle);
         _pending.Clear();
         foreach (var texture in _owned) URuntimeTextureLibrary.ReleaseTexture(texture);
         _owned.Clear();

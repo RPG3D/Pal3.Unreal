@@ -16,9 +16,15 @@ internal sealed class Pal5TextureCache(Pal5DdsBatch scene) : IDisposable
     public int Count => _textures.Count;
     public int Compressed => _textures.Compressed;
 
+    private static string? ActorPath(Pal5GameData data, string modelPath, string name)
+    {
+        using var measure = Pal5LoadProfile.Measure("Pal5.Load.ActorPath", name);
+        return data.ResolveTexturePath(modelPath, name);
+    }
+
     public bool Prepare(Pal5GameData data, string modelPath, string name)
     {
-        var path = data.ResolveTexturePath(modelPath, name);
+        var path = ActorPath(data, modelPath, name);
         _textures.Prefetch(data, path);
         return _textures.Ready(path);
     }
@@ -32,7 +38,7 @@ internal sealed class Pal5TextureCache(Pal5DdsBatch scene) : IDisposable
         if (_materials.TryGetValue(key, out UMaterialInterface? cached) && cached.IsValid()) return cached;
 
         Pal5TextureInfo info = material.TextureName.Length > 0
-            ? _textures.Get(data, data.ResolveTexturePath(modelPath, material.TextureName))
+            ? _textures.Get(data, ActorPath(data, modelPath, material.TextureName))
             : default;
         if (variant == "surface")
         {

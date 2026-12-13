@@ -7,7 +7,7 @@ using Pal5.Core.Formats;
 using Pal5.Core.Game;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
-using UnrealSharp.ProceduralMeshComponent;
+using UnrealSharp.RuntimeAssets;
 using UnrealSharp.SharpDemo;
 using UnrealSharp.RuntimeSkinRenderer;
 
@@ -84,7 +84,7 @@ internal sealed class Pal5ActorView : IDisposable
     private readonly Pal5TextureCache _textures;
     private readonly Pal5GameData _data;
     private readonly Pal5SkinCache _skins;
-    private UProceduralMeshComponent? _mesh;
+    private readonly List<UMeshComponent> _cpu = new();
     private URuntimeSkinComponent? _gpu;
     private Pal5SkinCache.Skin? _skin;
     private bool _triedBind;
@@ -102,6 +102,7 @@ internal sealed class Pal5ActorView : IDisposable
     public Pal5ActorView(AActor owner, Pal5ActorMesh model, Pal5TextureCache textures, Pal5GameData data, Pal5SkinCache skins)
     {
         _owner = owner;
+        if (owner.RootComponent == null) owner.AddComponentByClass<USceneComponent>(false, new FTransform());
         _model = model;
         _textures = textures;
         _data = data;
@@ -150,9 +151,7 @@ internal sealed class Pal5ActorView : IDisposable
 
     private void EnsureCpuMesh()
     {
-        if (_mesh != null) return;
-        _mesh = _owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
-        _mesh.CastShadow = true;
+        if (_cpu.Count != 0) return;
         for (int index = 0; index < _model.Sections.Count; index++)
         {
             Pal5ActorSection section = _model.Sections[index];
@@ -168,17 +167,22 @@ internal sealed class Pal5ActorView : IDisposable
                 normals[i] = Pal5SceneView.Pal5ToUnreal(n.X, n.Y, n.Z);
             }
 
-            UPal3DebugOverlay.CreateProceduralSection(_mesh, index, positions, section.Triangles, normals,
-                uv, Array.Empty<FVector2D>(), false);
-            _mesh.SetMaterial(index, _textures.Material(_data, _model.Path, section.Material));
+            var part = URuntimeStaticMeshLibrary.AttachDeformingMesh(_owner, positions, section.Triangles,
+                normals, uv, _textures.Material(_data, _model.Path, section.Material));
+            _cpu.Add(part ?? throw new InvalidDataException($"Invalid deforming mesh {_model.Path} section {index}"));
         }
+    }
+
+    private void SetCpuVisible(bool visible)
+    {
+        foreach (var part in _cpu) part.SetVisibility(visible);
     }
 
     public void SetVisible(bool visible)
     {
         if (_disposed || _visible == visible) return;
         if (_gpuActive) _gpu!.SetVisibility(visible);
-        else _mesh?.SetVisibility(visible);
+        else SetCpuVisible(visible);
         _visible = visible;
     }
 
@@ -193,7 +197,7 @@ internal sealed class Pal5ActorView : IDisposable
             _gpu!.SetSkinPose(clipId, actor.AnimationTime, true);
             if (!_gpuActive)
             {
-                _mesh?.SetVisibility(false);
+                SetCpuVisible(false);
                 _gpu.SetVisibility(true);
                 _gpuActive = true;
             }
@@ -204,7 +208,7 @@ internal sealed class Pal5ActorView : IDisposable
             if (_gpuActive)
             {
                 _gpu!.SetVisibility(false);
-                _mesh!.SetVisibility(true);
+                SetCpuVisible(true);
                 _gpuActive = false;
             }
             var clip = actor.Animation >= 0 ? loadClip(ModelId, actor.Animation, _model.BoneCount) : null;
@@ -249,7 +253,8 @@ internal sealed class Pal5ActorView : IDisposable
         if (!sampled) stats.Reused++;
         for (int section = 0; section < positions.Length; section++)
         {
-            UPal3DebugOverlay.UpdateProceduralVertices(_mesh!, section, positions[section]);
+            if (!URuntimeStaticMeshLibrary.UpdateDeformingMesh(_cpu[section], positions[section]))
+                throw new InvalidDataException($"Cannot update {_model.Path} section {section}");
             stats.Vertices += positions[section].Length;
         }
         stats.Sections += positions.Length;
@@ -263,6 +268,7 @@ internal sealed class Pal5ActorView : IDisposable
         if (_disposed) return;
         _disposed = true;
         if (_gpu != null && _gpu.IsValid()) _gpu.DestroyComponent(_owner);
-        if (_mesh != null && _mesh.IsValid()) _mesh.DestroyComponent(_owner);
+        foreach (var part in _cpu) if (part.IsValid()) part.DestroyComponent(_owner);
+        _cpu.Clear();
     }
 }

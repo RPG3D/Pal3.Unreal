@@ -54,6 +54,7 @@ public partial class APal5Driver : AActor
     private float _remoteSeconds;
     private bool _manualRoad;
     private IEnumerator<(float Progress, string Detail)>? _titleBuild;
+    private string? _titleIndexStats;
     private Vector3 _titleEye;
     private Vector3 _titleForward = -Vector3.UnitZ;
     private float _titleFov;
@@ -214,6 +215,7 @@ public partial class APal5Driver : AActor
             {
                 _loading?.Dispose();
                 _loading = null;
+                _sceneView?.Profile.Log(_sceneView.SceneName);
                 _dismissSceneCover = false;
             }
         }
@@ -438,6 +440,7 @@ public partial class APal5Driver : AActor
 
         _loading?.Dispose();
         _loading = Pal5LoadingScreen.Create(_data, scene);
+        _titleIndexStats = null;
         _sceneView.BeginBuild(_data, scene, ambientScale);
         _hudMapName = _data.Config.MapName(scene.MapId) ?? scene.Info?.DisplayName ?? scene.Name;
         _hudMapTimer = 6f;
@@ -576,10 +579,14 @@ public partial class APal5Driver : AActor
     private bool SyncViews<T>(IReadOnlyDictionary<int, T> actors, Dictionary<int, ActorEntry> views, bool staged = false)
         where T : Pal5ActorState
     {
+        using var active = staged && _sceneView != null ? _sceneView.Profile.Activate() : default;
+        using var measure = Pal5LoadProfile.Measure("Pal5.Load.Actors");
         // Limit both new textures and mesh creation. Many NPCs share a
         // model; a texture budget alone would still spawn a crowd in one tick.
-        int textureLimit = staged ? _textures!.Count + 2 : int.MaxValue;
-        int remaining = staged ? 4 : int.MaxValue;
+        long start = staged ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        int textureLimit = staged ? _textures!.Count + Pal5SceneView.UploadBudget : int.MaxValue;
+        const int actorLimit = 8;
+        int remaining = staged ? actorLimit : int.MaxValue;
         foreach (var (key, entry) in views)
         {
             // Scripts can destroy and recreate one handle between render ticks.
@@ -597,6 +604,7 @@ public partial class APal5Driver : AActor
             }
 
             if (staged && entry?.View.Ready == true) continue;
+            if (staged && remaining < actorLimit && Pal5SceneView.BudgetSpent(start)) return false;
             if (entry == null)
             {
                 if (_failedModels.Contains((uint)actor.ModelId)) continue;
@@ -774,9 +782,8 @@ public partial class APal5Driver : AActor
 
             _loading?.Dispose();
             _loading = Pal5LoadingScreen.Create(_data, scene);
-            _titleBuild = _titleDirector == null
-                ? _sceneView.BuildTitle(_data, scene)
-                : BuildTitleMap(_data, scene, _sceneView);
+            _titleIndexStats = null;
+            _titleBuild = BuildTitleMap(_data, scene, _sceneView);
             ConfigureScatter(scene);
 
             Vector3 sum = Vector3.Zero;
@@ -809,6 +816,22 @@ public partial class APal5Driver : AActor
 
     private IEnumerator<(float, string)> BuildTitleMap(Pal5GameData data, Pal5Scene scene, Pal5SceneView view)
     {
+        // Only managed file names are read on this worker. No UE references
+        // or scene callbacks survive cancellation of this iterator.
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        var index = Task.Run(data.PrepareTextureIndex);
+        while (!index.IsCompleted) yield return (0f, "正在索引贴图");
+        int count = index.GetAwaiter().GetResult();
+        double ms = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        _titleIndexStats = $"Pal5.Load.TextureIndex files={count} elapsedMs={ms:F1}";
+        UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] {_titleIndexStats}");
+
+        if (_titleDirector == null)
+        {
+            using var steps = view.BuildTitle(data, scene);
+            while (steps.MoveNext()) yield return steps.Current;
+            yield break;
+        }
         view.BeginBuild(data, scene, ConfigureSurfaceAmbient(scene));
         while (!view.StepBuild()) yield return (view.BuildProgress * 0.9f, view.BuildDetail);
         if (_titleDirector == null) yield break;
@@ -933,6 +956,7 @@ public partial class APal5Driver : AActor
         _titleBuild = null;
         _loading?.Dispose();
         _loading = null;
+        _sceneView?.Profile.Log(_sceneView.SceneName);
         _titleMenu = Pal5TitleMenu.Create(_data);
         UnrealSharp.Log.UnrealLogger.Log("Pal5", "[pal5] title scene ready");
     }
@@ -1739,6 +1763,18 @@ public partial class APal5Driver : AActor
                            $"skinMiB={_skins.Bytes / 1048576d:F1} {_actorStats}";
                 case "loadstats":
                     return _sceneView?.LoadStats ?? "no scene";
+                case "load-profile":
+                    if (_sceneView == null) return "no scene";
+                    if (argument is "on" or "off") _sceneView.Profile.TraceEnabled = argument == "on";
+                    return $"trace={_sceneView.Profile.TraceEnabled}\n" +
+                           (_titleIndexStats == null ? "" : _titleIndexStats + "\n") +
+                           string.Join("\n", _sceneView.Profile.Describe());
+                case "meshcheck":
+                    return _sceneView?.CheckStaticMeshes() ?? "no scene";
+                case "ctr-probe":
+                    var probeScene = (_titleDirector?.Context ?? _context)?.Scene;
+                    return probeScene == null || _sceneView == null || _sceneView.BuildInProgress
+                        ? "scene not ready" : _sceneView.ProbeCollision(probeScene, argument);
                 case "memory":
                     return $"map={(_titleDirector?.Context ?? _context)?.Scene?.MapId} " +
                            $"phase={_sceneView?.BuildDetail} surface={_sceneView?.SurfaceTextureCount} " +

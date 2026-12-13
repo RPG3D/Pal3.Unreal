@@ -9,7 +9,7 @@ class UTexture2D;
 /** Optional CPU compositing for clients with procedural masks. Holds decoded
  * sources only for the duration of a batch. All methods run on the game thread. */
 UCLASS(BlueprintType)
-class RUNTIMETEXTURE_API URuntimeTextureMixer : public UObject
+class RUNTIMEASSETS_API URuntimeTextureMixer : public UObject
 {
 	GENERATED_BODY()
 public:
@@ -38,7 +38,7 @@ private:
 };
 
 USTRUCT(BlueprintType)
-struct RUNTIMETEXTURE_API FRuntimeTextureOptions
+struct RUNTIMEASSETS_API FRuntimeTextureOptions
 {
 	GENERATED_BODY()
 
@@ -57,7 +57,7 @@ struct RUNTIMETEXTURE_API FRuntimeTextureOptions
 };
 
 USTRUCT(BlueprintType)
-struct RUNTIMETEXTURE_API FRuntimeTextureInfo
+struct RUNTIMEASSETS_API FRuntimeTextureInfo
 {
 	GENERATED_BODY()
 
@@ -85,7 +85,7 @@ struct RUNTIMETEXTURE_API FRuntimeTextureInfo
 /** Each successful load transfers one retained texture to the caller.
  * Release it after detaching its widgets and mesh components. */
 UCLASS()
-class RUNTIMETEXTURE_API URuntimeTextureLibrary : public UBlueprintFunctionLibrary
+class RUNTIMEASSETS_API URuntimeTextureLibrary : public UBlueprintFunctionLibrary
 {
 	GENERATED_BODY()
 public:

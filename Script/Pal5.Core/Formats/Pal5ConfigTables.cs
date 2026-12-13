@@ -65,6 +65,9 @@ namespace Pal5.Core.Formats
 
         public string? MapName(int mapId) => MapNames.TryGetValue(mapId, out string? name) ? name : null;
 
+        private readonly Dictionary<int, int> _terrainMaterials = new();
+        public int TerrainMaterial(int textureId) => _terrainMaterials.GetValueOrDefault(textureId, -1);
+
         public string? TerrainTexture(int textureId) =>
             textureId >= 0 && textureId < TerrainTextureNames.Count ? TerrainTextureNames[textureId] : null;
 
@@ -159,7 +162,7 @@ namespace Pal5.Core.Formats
             if (!vfs.Exists(path)) return;
             string text = Pal5Gbk.Decode(vfs.ReadAllBytes(path));
             string section = string.Empty;
-            int? textureId = null;
+            int? textureId = null, materialId = null;
             foreach (string rawLine in text.Split('\n'))
             {
                 string line = rawLine.Trim().TrimEnd('\r');
@@ -168,28 +171,30 @@ namespace Pal5.Core.Formats
                 {
                     if (section.Length > 0 && textureId is int previous)
                     {
-                        AddTerrainTexture(section, previous);
+                        AddTerrainTexture(section, previous, materialId);
                     }
 
                     section = line[1..^1].Trim();
-                    textureId = null;
+                    textureId = materialId = null;
                     continue;
                 }
 
                 int equals = line.IndexOf('=');
                 if (equals <= 0) continue;
-                if (line[..equals].Trim() == "TextureID" &&
-                    int.TryParse(line[(equals + 1)..].Trim(), out int parsed))
+                if (!int.TryParse(line[(equals + 1)..].Trim(), out int parsed)) continue;
+                switch (line[..equals].Trim())
                 {
-                    textureId = parsed;
+                    case "TextureID": textureId = parsed; break;
+                    case "MaterialID": materialId = parsed; break;
                 }
             }
 
-            if (section.Length > 0 && textureId is int last) AddTerrainTexture(section, last);
+            if (section.Length > 0 && textureId is int last) AddTerrainTexture(section, last, materialId);
         }
 
-        private void AddTerrainTexture(string name, int textureId)
+        private void AddTerrainTexture(string name, int textureId, int? materialId)
         {
+            if (materialId.HasValue) _terrainMaterials[textureId] = materialId.Value;
             TerrainTextureIds[name] = textureId;
             while (TerrainTextureNames.Count <= textureId) TerrainTextureNames.Add(string.Empty);
             TerrainTextureNames[textureId] = name;

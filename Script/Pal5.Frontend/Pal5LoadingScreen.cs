@@ -1,7 +1,7 @@
 namespace ManagedSharpDemo;
 
 using System.Text.Json.Nodes;
-using UnrealSharp.RuntimeTexture;
+using UnrealSharp.RuntimeAssets;
 using Pal5.Core.Game;
 using UnrealSharp;
 using UnrealSharp.CoreUObject;

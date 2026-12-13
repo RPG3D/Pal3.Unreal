@@ -26,24 +26,15 @@
             public Vector3[] Vertices { get; init; } = [];
             public Triangle[] Triangles { get; init; } = [];
 
-            // Legacy names used only by the optional CTR visualization.
-            public int Tex0 { get; init; } = -1;
-            public int Tex1 { get; init; } = -1;
-            public int[] G { get; init; } = new int[4];
-            public byte[] Density { get; init; } = Array.Empty<byte>();
+            // One byte per 20-unit terrain quad, in a quadrant of a 16x16 patch.
+            public int PatchColumn { get; init; }
+            public int PatchRow { get; init; }
+            public byte[] SurfaceCodes { get; init; } = [];
             public uint TileX { get; init; }
             public uint TileZ { get; init; }
         }
 
-        public sealed class Grid
-        {
-            public byte[] Density { get; init; } = Array.Empty<byte>();
-            public short[] Texture { get; init; } = Array.Empty<short>();
-            public short[] Texture1 { get; init; } = Array.Empty<short>();
-        }
-
-        private Grid? _grid;
-
+        private byte[]? _surfaceGrid;
         public int Depth => TreeDepth;
         public List<Leaf> Leaves { get; } = new();
 
@@ -92,9 +83,10 @@
                 return;
             }
 
-            int a = reader.ReadInt32(), b = reader.ReadInt32();
+            int column = reader.ReadInt32(), row = reader.ReadInt32();
             int terrain = reader.ReadInt32();
-            int[] range = [reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32()];
+            int x0 = reader.ReadInt32(), z0 = reader.ReadInt32();
+            int x1 = reader.ReadInt32(), z1 = reader.ReadInt32();
             int vertices = reader.ReadInt32(), total = reader.ReadInt32();
             // Up to 8x8 terrain quads, two triangles per byte, then explicit
             // vertices and 12-byte face records indexed within this leaf.
@@ -102,8 +94,8 @@
                 (vertices + (long)total - terrain) * 12 + terrain / 2 > reader.BaseStream.Length - reader.BaseStream.Position)
                 throw new InvalidDataException("Invalid PAL5 .ctr leaf size");
             if (terrain == 0 && total == 0 && vertices == 0) return;
-            if (terrain != 0 && (range[0] is < 0 or > 8 || range[1] is < 0 or > 8 ||
-                                 range[2] != range[0] + 7 || range[3] != range[1] + 7))
+            if (terrain != 0 && (column != x / 2 || row != z / 2 ||
+                x0 != 8 * (x % 2) || z0 != 8 * (z % 2) || x1 != x0 + 7 || z1 != z0 + 7))
                 throw new InvalidDataException("Invalid PAL5 .ctr terrain range");
             var grid = reader.ReadBytes(terrain / 2);
             var points = new Vector3[vertices];
@@ -127,47 +119,23 @@
             Leaves.Add(new Leaf
             {
                 TileX = x, TileZ = z, MinY = min, MaxY = max, Vertices = points, Triangles = faces,
-                Tex0 = a, Tex1 = b, G = range, Density = grid,
+                PatchColumn = column, PatchRow = row, SurfaceCodes = grid,
             });
         }
 
-        /// <summary>Legacy diagnostic overlay. Does not determine walkability.</summary>
-        public Grid BuildGrid()
+        /// <summary>Block-local surface codes. Zero indicates an empty cell.</summary>
+        public ReadOnlySpan<byte> SurfaceGrid()
         {
-            if (_grid != null) return _grid;
-            var density = new byte[256 * 256];
-            var texture = new short[256 * 256];
-            var texture1 = new short[256 * 256];
-            Array.Fill(texture, (short)-1);
-            Array.Fill(texture1, (short)-1);
+            if (_surfaceGrid != null) return _surfaceGrid;
+            var grid = new byte[256 * 256];
             foreach (Leaf leaf in Leaves)
             {
-                if (leaf.Density.Length == 0 || leaf.Tex0 < 0) continue;
-                int cols = leaf.G[2] - leaf.G[0] + 1;
-                int rows = leaf.G[3] - leaf.G[1] + 1;
-                if (cols <= 0 || rows <= 0) continue;
-                int groupX = (int)(leaf.TileX >> 1) * 16;
-                int groupZ = (int)(leaf.TileZ >> 1) * 16;
-                for (int row = 0; row < rows; row++)
-                {
-                    int gz = groupZ + leaf.G[1] + row;
-                    if ((uint)gz >= 256) continue;
-                    for (int col = 0; col < cols; col++)
-                    {
-                        int gx = groupX + leaf.G[0] + col;
-                        if ((uint)gx >= 256) continue;
-                        int source = row * cols + col;
-                        if (source >= leaf.Density.Length) continue;
-                        int target = gz * 256 + gx;
-                        density[target] = leaf.Density[source];
-                        texture[target] = (short)leaf.Tex0;
-                        texture1[target] = (short)leaf.Tex1;
-                    }
-                }
+                if (leaf.SurfaceCodes.Length == 0) continue;
+                int offset = (int)(leaf.TileZ * 8 * 256 + leaf.TileX * 8);
+                for (int row = 0; row < 8; row++)
+                    leaf.SurfaceCodes.AsSpan(8 * row, 8).CopyTo(grid.AsSpan(offset + 256 * row));
             }
-
-            _grid = new Grid { Density = density, Texture = texture, Texture1 = texture1 };
-            return _grid;
+            return _surfaceGrid = grid;
         }
     }
 }

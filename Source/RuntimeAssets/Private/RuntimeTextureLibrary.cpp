@@ -112,7 +112,7 @@ namespace RuntimeTexture
 	};
 }
 
-IMPLEMENT_MODULE(RuntimeTexture::FModule, RuntimeTexture)
+IMPLEMENT_MODULE(RuntimeTexture::FModule, RuntimeAssets)
 
 UTexture2D* URuntimeTextureLibrary::LoadDDS(const FString& Path, FRuntimeTextureOptions Options, FRuntimeTextureInfo& Info)
 {

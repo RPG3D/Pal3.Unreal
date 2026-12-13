@@ -420,6 +420,8 @@ namespace Pal5.Core.Game
                 Trail = new Pal5Trail(Scene, path.Points, player.Position);
             }
             _walkForward = NormalizeFacing(CameraLook.X - CameraEye.X, CameraLook.Z - CameraEye.Z);
+            // Resolve static geometry at handoff, before the first input.
+            _ = Scene.CollisionMesh;
             StoryTrigger = route.Script;
         }
 
@@ -430,29 +432,20 @@ namespace Pal5.Core.Game
             if (!PlayerControlled || StoryTrigger is not uint script || Scene == null || !Finished || Dialog != null ||
                 Choice != null || MoviePlaying || !_players.TryGetValue(1, out var actor)) return null;
             var old = actor.Position;
-            var point = new Vector2(old.X, old.Z);
-            float? acceptedHeight = null;
             if (input.LengthSquared() > 0.01f)
             {
                 dt = Math.Clamp(dt, 0, 0.1f);
-                if (Trail != null) point = Trail.Step(input, dt);
+                if (Trail != null) actor.Position = Trail.Step(Scene, old, input, dt);
                 else
                 {
                     // Local exploration around the handoff, without a path rail.
                     if (input.LengthSquared() > 1) input = Vector2.Normalize(input);
                     var right = new Vector2(-_walkForward.Y, _walkForward.X);
-                    var next = point + (_walkForward * input.Y + right * input.X) * (165 * dt);
-                    // Provisional terrain slope limit, independent of frame rate.
-                    // A missing patch is outside the map, not a floor at zero.
-                    if (Scene.TryHeightAt(next.X, next.Y, out var y) &&
-                        Math.Abs(y - old.Y) <= 3f * Vector2.Distance(point, next))
-                    {
-                        point = next;
-                        acceptedHeight = y;
-                    }
+                    var delta = (_walkForward * input.Y + right * input.X) * (165 * dt);
+                    actor.Position = Scene.MoveAndSlide(old, delta);
                 }
             }
-            actor.Position = new Vector3(point.X, acceptedHeight ?? Scene.HeightAt(point.X, point.Y), point.Y);
+            var point = new Vector2(actor.Position.X, actor.Position.Z);
             Vector2 travel = new(point.X - old.X, point.Y - old.Z);
             if (travel.LengthSquared() > 0.000001f)
             {

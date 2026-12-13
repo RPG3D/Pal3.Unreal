@@ -33,6 +33,7 @@ namespace Pal5.Cli
                     "info" => Info(data),
                     "map" => Map(data, rest.Skip(1).ToArray()),
                     "check-actors" => CheckActors(data),
+                    "check-textures" => CheckTextures(data),
                     "check-spatial" => Pal5SpatialChecks.Run(data),
                     "trace" => Pal5SpatialChecks.Trace(data, rest.Skip(1).ToArray()),
                     "check-prequel" => CheckPrequel(data),
@@ -67,6 +68,7 @@ namespace Pal5.Cli
                   story [--real-time]           run NewGame -> first cutscene
                   check-prequel                 verify Mingzhou and walk into the street performance
                   check-actors                  opening positions, clips and animation transitions
+                  check-textures                verify DDS paths, case and ambiguous fallbacks
                   check-spatial                 validate terrain seams, CTR files and BVH hits
                   trace <mapId> x y z x2 y2 z2  nearest explicit CTR triangle on a segment
                   model <assetId>               DFF clump/geometry stats
@@ -435,20 +437,29 @@ namespace Pal5.Cli
             // Timed speech must release control even without a click.
             for (int i = 0; i < 90; ++i) director.Update(1f / 30);
             Check(context.Dialog == null, "timed dialogue stayed open");
-            // The camera faces -X after m001_3. Follow the terrain around
-            // the cliff, then enter the gate through ordinary movement.
+            // The camera faces -X after m001_3. The former shortcut crossed
+            // a wall. Climb the two-part stair, then follow the upper streets.
             script = null;
-            foreach (var (x, z) in new[] { (5040, 3080), (3840, 2900), (2380, 4720), (2160, 5280) })
+            foreach (var (x, z) in new[]
+            {
+                (5036, 3692), (4836, 3692), (4816, 3912), (4396, 4292), (4096, 4292),
+                (4016, 4072), (4016, 3992), (3916, 3952), (3716, 3952), (3476, 4312),
+                (2456, 4392), (2416, 4432), (2296, 4772), (2256, 5032), (2156, 5252)
+            })
             {
                 for (int i = 0; i < 600 && script == null; ++i)
                 {
                     var pos = context.Players[1].Position;
                     var axis = new System.Numerics.Vector2(pos.Z - z, pos.X - x);
-                    if (axis.Length() <= 0.1f) break;
+                    if (axis.Length() < 0.6f) break; // Below the movement dead zone.
                     script = context.MovePlayer(axis / 5.5f, 1f / 30);
-                    if (axis.Length() < 0.6f) break;
                     Check(context.Players[1].Position != pos, $"blocked at {pos}");
                 }
+                var reached = context.Players[1].Position;
+                Check(script.HasValue || Math.Abs(reached.X - x) < 0.6f && Math.Abs(reached.Z - z) < 0.6f,
+                    $"missed waypoint ({x},{z}) at {reached}");
+                if (z == 3912) Check(Math.Abs(reached.Y - 502) < 3, $"stair support {reached}");
+                if (script.HasValue) break;
             }
             Check(script == 12010 && director.StartScript(script.Value), $"residence gate at {context.Players[1].Position}");
             context.PlayerStop();
@@ -599,6 +610,41 @@ namespace Pal5.Cli
 
             Pal4.Core.Formats.Pal4Animation animation = Pal4.Core.Formats.Pal4Animation.Read(bytes);
             Console.WriteLine($"anim {animId} {animPath}: duration={animation.Duration:0.000}s tracks={animation.Tracks.Count}");
+            return 0;
+        }
+
+        private static int CheckTextures(string root)
+        {
+            var data = Pal5GameData.Load(root);
+            string folder = data.Vfs.Resolve("/Texture");
+            var files = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
+                .Where(f => f.EndsWith(".dds", StringComparison.OrdinalIgnoreCase))
+                .Select(f => Path.GetRelativePath(folder, f).Replace('\\', '/')).ToArray();
+            int count = data.PrepareTextureIndex();
+            if (count == 0) throw new InvalidDataException("Empty DDS index");
+            var byName = files.GroupBy(f => Path.GetFileNameWithoutExtension(f), StringComparer.OrdinalIgnoreCase);
+            int ambiguous = 0;
+            foreach (var group in byName)
+            {
+                foreach (string file in group)
+                {
+                    int slash = file.LastIndexOf('/');
+                    if (slash < 0) continue;
+                    string model = "Model/" + file[..slash] + "/test.dff";
+                    string? actual = data.ResolveTexturePath(model, group.Key.ToUpperInvariant());
+                    if (!string.Equals(actual, "/Texture/" + file, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException($"Wrong local texture for {file}: {actual}");
+                }
+
+                string? fallback = data.ResolveTexturePath("Model/__missing__/test.dff", group.Key);
+                bool unique = group.Count() == 1;
+                if (!unique) ambiguous++;
+                if (fallback != "/Texture/" + group.First())
+                    throw new InvalidDataException($"Invalid global fallback for {group.Key}: {fallback}");
+            }
+            if (data.ResolveTexturePath("BuildingP5W/jianzhu/test.dff", "__missing_normal_NRM") != null)
+                throw new InvalidDataException("Missing normal returned a texture");
+            Console.WriteLine($"Texture checks passed: files={files.Length} paths={count} ambiguous={ambiguous}");
             return 0;
         }
 
