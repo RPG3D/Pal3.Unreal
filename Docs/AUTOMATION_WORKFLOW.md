@@ -158,6 +158,24 @@ PAL4 已有独立进程 runner、93 步前段用例和 981 步从 NewGame 到琼
 
 本轮临时采集/解析脚本、原始 trace、response 文件和导出 CSV 位于 `Saved/Review/RhiFix-20261205/Insights/`，尚未作为可移植工具收拢进 `tools/`。其 `capture.py` 中的本机路径/序列号与固定 trace 文件名需要参数化，正式工具还应补上命令错误判定、截止时间和只停止本次采集的归属保护。已获得的结论见 [PAL4 Android 性能记录](PAL4/PAL4_ANDROID_RHI_2026-12-05.md)。
 
+### Android Mono 托管调用栈
+
+需要 Android 非 Shipping Mono 包，包含 UnrealSharp 的 `-MonoProfile` 入口与 `libmono-component-diagnostics_tracing.so`。主机安装 Android platform-tools 和 .NET 10 诊断工具。以下示例使用项目私有工具目录。
+
+```powershell
+dotnet tool install dotnet-dsrouter --tool-path Saved/MonoTools --version 10.0.750501
+dotnet tool install dotnet-trace --tool-path Saved/MonoTools --version 10.0.750501
+adb devices -l
+python tools/mono-profile.py --serial <设备序列号> --tools Saved/MonoTools --seconds 60 --automation
+```
+
+[采集脚本](../tools/mono-profile.py) 从已停止的应用开始，遇到现有游戏进程会退出。采集中可手动操作，或指定 `--automation` 后从另一个终端使用 GameHost 命令。时间到后采集脚本会停止本次启动的进程，移除临时端口文件和本次 adb reverse 映射。先保存游戏，不要在真实游玩过程中运行。基线和复测都要检查 Saved/Paks，记录包版本和同一场景的开始与结束条件。
+
+- 默认输出到 `Saved/MonoProfiles/<时间>`。保留 `mono.nettrace`、`inclusive.txt`、`exclusive.txt`、`mono.speedscope.json` 和 `router.log`。默认采集配置为 `dotnet-sampled-thread-time,dotnet-common`。可用 `dotnet-trace list-profiles` 查看本机可用配置。采样会扰动执行时间，特别是频繁访问文件系统时。性能对比另跑关闭采样的相同路线。
+- 先用 inclusive 热点找上层调用链，再看 exclusive 排名和 Speedscope 时间线。采样占比按经过时间估计，包含阻塞，父子占比不能相加。普通方法的精确次数、峰值和耗时需要单独计时或通过 Unreal Insights 事件统计。异常事件计数包含被捕获的异常。
+- 标准 [EventPipe](https://learn.microsoft.com/en-us/dotnet/core/diagnostics/eventpipe) 诊断通道只用于可信设备。脚本启动主机回环上的 [dotnet-dsrouter](https://learn.microsoft.com/en-us/dotnet/core/diagnostics/dotnet-dsrouter)，通过 adb reverse 转发给 [dotnet-trace](https://learn.microsoft.com/en-us/dotnet/core/diagnostics/dotnet-trace)。宿主只在启动参数和应用 Saved/Profiling/MonoProfile.port 同时存在时设置 `DOTNET_DiagnosticPorts`，使用 connect、nosuspend。手机不监听端口，不修改系统属性。
+- 若拔线或主机被强制终止，确认旧会话已结束后检查对应设备的 `adb reverse --list` 和端口文件，按 `router.log` 中的端口仅清理该次映射及文件。采集文件可能包含路径、方法名和异常信息，分享前检查内容。
+
 ## 待办：手机进程的托管远程状态读取
 
 2026-12-05 按用户要求先记录研究，不继续接调试器，优先处理性能。目标是通过托管调试或 C# 运行时查询 API 读取手机进程对象，不使用 native debugger。
