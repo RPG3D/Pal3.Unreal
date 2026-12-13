@@ -11,6 +11,9 @@ public sealed class Pal5Profile
         TitleMap = 29,
         FallbackTitleMusic = (46, "map/046.mp3"),
         MapEntries = { ("kuangfengshanlu", 1) },
+        // Only enable exits between playable maps. Lua owns the trigger
+        // geometry, travel restrictions, destination and spawn transform.
+        Exits = { ["kuangfengzhai"] = 30001, ["test_kuangfenghoushan"] = 30002 },
         Routes = { [("kuangfengshanlu", 2)] = (7002, "path1") },
     };
 
@@ -35,6 +38,8 @@ public sealed class Pal5Profile
     private HashSet<(string Map, int Flag)> MapEntries { get; } = new();
     private Dictionary<(string Map, int Flag), (uint Script, string? Trail)> Routes { get; } = new();
 
-    internal bool Initializes(string map, int flag) => MapEntries.Contains((map, flag));
+    private Dictionary<string, uint> Exits { get; } = new();
+    internal uint Exit(string map) => Exits.GetValueOrDefault(map);
+    internal bool Initializes(string map, int flag) => Exits.ContainsKey(map) || MapEntries.Contains((map, flag));
     internal (uint Script, string? Trail) Route(string map, int flag) => Routes.GetValueOrDefault((map, flag));
 }

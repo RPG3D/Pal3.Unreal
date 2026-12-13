@@ -264,7 +264,8 @@ public partial class APal5Driver : AActor
             System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture,
             out _autoDialogSeconds);
         _autoDialog = Environment.GetEnvironmentVariable("PAL5_AUTO_DIALOG") == "1";
-        _autoStory = Environment.GetEnvironmentVariable("PAL5_AUTO_STORY") != "0";
+        string? storyMode = Environment.GetEnvironmentVariable("PAL5_AUTO_STORY");
+        _autoStory = storyMode == "1";
         ResetExposure();
         _startedStoryScripts.Add(1);
         _startedStoryScripts.Add(7001);
@@ -275,7 +276,7 @@ public partial class APal5Driver : AActor
         _started = true;
         // Automation (PAL5_AUTO_STORY=0) drives scripts directly and must not
         // block on the interactive title menu.
-        if (_autoStory)
+        if (storyMode != "0")
         {
             StartTitleScene();
         }
@@ -1440,7 +1441,7 @@ public partial class APal5Driver : AActor
     {
         if (_pauseMenu != null || _audio == null) return;
         _pauseMenu = Pal5PauseMenu.Create(_audio.MusicGain, _audio.VoiceGain,
-            UWidgetLayoutLibrary.ViewportSize.X);
+            UWidgetLayoutLibrary.ViewportSize.X, _autoStory);
     }
 
     private void ClosePause()
@@ -1463,6 +1464,10 @@ public partial class APal5Driver : AActor
         switch (action)
         {
             case Pal5PauseMenu.Resume:
+                ClosePause();
+                return;
+            case Pal5PauseMenu.AutoStory:
+                SetAutoStory(!_autoStory);
                 ClosePause();
                 return;
             case Pal5PauseMenu.OpenSettings:
@@ -1597,10 +1602,9 @@ public partial class APal5Driver : AActor
     private bool TickPlayerControl(float dt)
     {
         var pc = UGameplayStatics.GetPlayerController(0);
-        bool enabled = _context is { Finished: true, PlayerControlled: true, StoryTrigger: uint trigger,
-            Dialog: null, Choice: null, MoviePlaying: false } && _director?.Error == null &&
-            !_startedStoryScripts.Contains(trigger) && !_autoDialog;
-        var stick = pc == null || (!enabled && !_manualRoad) ? default : _stick.Tick(pc, enabled, false).Movement;
+        bool enabled = !_autoStory && _context is { CanExplore: true } && _director?.Error == null;
+        bool freeCamera = enabled && _context!.Trail == null;
+        var stick = pc == null || (!enabled && !_manualRoad) ? default : _stick.Tick(pc, enabled, freeCamera);
         _manualRoad = enabled;
         if (!enabled)
         {
@@ -1608,9 +1612,15 @@ public partial class APal5Driver : AActor
             return false;
         }
 
-        Vector2 axis = stick;
+        Vector2 axis = stick.Movement;
         if (pc != null)
         {
+            if (freeCamera)
+            {
+                float keyboard = (pc.IsInputKeyDown(Keys.R) ? 1 : 0) - (pc.IsInputKeyDown(Keys.Q) ? 1 : 0);
+                float turn = keyboard * 120 + (MathF.Abs(stick.CameraX) < 0.2f ? 0 : stick.CameraX * 200);
+                if (turn != 0) _context!.TurnCamera(turn * (MathF.PI / 180) * dt);
+            }
             axis.X += (pc.IsInputKeyDown(Keys.D) ? 1 : 0) - (pc.IsInputKeyDown(Keys.A) ? 1 : 0);
             axis.Y += (pc.IsInputKeyDown(Keys.W) ? 1 : 0) - (pc.IsInputKeyDown(Keys.S) ? 1 : 0);
         }
@@ -1623,8 +1633,7 @@ public partial class APal5Driver : AActor
         if (_context!.MovePlayer(axis, dt) is uint script && _director!.StartScript(script))
         {
             _context.PlayerStop();
-            _context.PlayerControl(0);
-            _startedStoryScripts.Add(script);
+            if (script == _context.StoryTrigger) _startedStoryScripts.Add(script);
             _nextStoryScript = null;
             _remoteSeconds = 0;
             _manualRoad = false;
@@ -1649,6 +1658,13 @@ public partial class APal5Driver : AActor
         return "ok";
     }
 
+    private void SetAutoStory(bool enabled)
+    {
+        _autoStory = enabled;
+        _nextStoryScript = null;
+        if (enabled && _manualRoad) _context?.PlayerStop();
+    }
+
     private void AdvanceStory(float deltaTime)
     {
         if (!_autoStory || _director == null || _director.Error != null || _context == null || _data == null) return;
@@ -1658,14 +1674,13 @@ public partial class APal5Driver : AActor
             return;
         }
 
-        // Auto-dialog and chapters without manual movement keep the
-        // existing story-only continuation (including skipped battles).
+        // Debug only. Do not consume an event or alter flags during the
+        // delay: the player can turn off automatic progression at any time.
         if (_nextStoryScript == null)
         {
             if (Pal5StoryFlow.Next(_data, _director, _context.StoryProgress) is uint scriptId &&
-                _startedStoryScripts.Add(scriptId))
+                !_startedStoryScripts.Contains(scriptId))
             {
-                if (_context.StoryTrigger != scriptId) Pal5StoryFlow.SatisfyGate(_data, _context, scriptId);
                 _nextStoryScript = scriptId;
                 _nextStoryDelay = 2f;
             }
@@ -1675,6 +1690,11 @@ public partial class APal5Driver : AActor
         _nextStoryDelay -= deltaTime;
         if (_nextStoryDelay > 0f) return;
         _nextStoryScript = null;
+        // Follow a registered map exit before falling back to guessing the
+        // destination from cutscene camera heights. Try each exit only once.
+        if (_context.CanExplore && _context.StoryTrigger == null && _context.ExitTrigger is uint exit &&
+            _startedStoryScripts.Add(exit) && _director.StartScript(exit)) return;
+        if (_context.StoryTrigger != next) Pal5StoryFlow.SatisfyGate(_data, _context, next);
         if (_context.StoryTrigger != next &&
             Pal5MapResolver.Resolve(_data, next, _context.Scene?.MapId ?? 0) is int storyMap && _context.Scene?.MapId != storyMap)
         {
@@ -1683,7 +1703,10 @@ public partial class APal5Driver : AActor
         }
 
         if (_director.StartScript(next))
+        {
+            _startedStoryScripts.Add(next);
             UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] story script {next} started");
+        }
     }
 
     private void ApplyFog(Pal5EnvFile? env, Pal5MapInfo? info = null)
@@ -1788,6 +1811,12 @@ public partial class APal5Driver : AActor
                 case "advance":
                     _context?.AdvanceDialog();
                     return "ok";
+                case "auto-story":
+                    if (argument is "on" or "off" or "1" or "0") SetAutoStory(argument is "on" or "1");
+                    return $"auto-story={_autoStory}";
+                case "item-count":
+                    return _context != null && int.TryParse(argument, out int item)
+                        ? $"count={_context.PlayerGetItemCount(item)}" : "usage: item-count id";
                 case "auto":
                     _autoDialog = argument is "1" or "on" or "true";
                     return $"auto={_autoDialog}";
@@ -1973,6 +2002,8 @@ public partial class APal5Driver : AActor
                $"look={_context.CameraLook.X:0},{_context.CameraLook.Y:0},{_context.CameraLook.Z:0} " +
                $"flag{_context.Data.Profile.StoryFlag}={_context.StoryProgress} finished={_context.Finished} " +
                $"lastmsg='{_context.LastMessage}' filter={_context.FilterTextureId} " +
+               $"quest={_context.QuestId} party={_context.Players.Count} trigger={_context.StoryTrigger ?? 0} exit={_context.ExitTrigger ?? 0} " +
+               (_director?.Error is { } error ? $"error='{error.Message}' " : "") +
                $"control={(_manualRoad ? 1 : 0)} {player} loading={(_sceneLoading || _dismissSceneCover || _titleBuild != null ? 1 : 0)} {CaptureStatus()}";
     }
 

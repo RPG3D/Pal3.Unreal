@@ -17,6 +17,8 @@ namespace Pal5.Core.Formats
         private static readonly Regex RowRegex = new(@"<row\b(?<attrs>[^>]*)/?>", RegexOptions.Compiled);
         private static readonly Regex IdRegex = new(@"\bid=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex NumberRegex = new(@"编号=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private static readonly Regex BattleEndRegex = new(@"\s结束脚本=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        private readonly Dictionary<int, uint> _battleEndScripts = new();
         private static readonly Regex NpcModelRegex = new(@"模型id=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex NpcIdleRegex = new(@"默认动作=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex ScaleX = new(@"x缩放=""(?<value>[^""]*)""", RegexOptions.Compiled);
@@ -50,6 +52,7 @@ namespace Pal5.Core.Formats
             tables.LoadStrings(vfs);
             tables.LoadMapNames(vfs);
             tables.LoadQuestHints(vfs);
+            tables.LoadBattleEnds(vfs);
             tables.LoadPathList(vfs, "/Config/Data/music.lst", tables.MusicPaths);
             tables.LoadPathList(vfs, "/Config/Data/sound.lst", tables.SoundPaths);
             tables.LoadTerrainTextures(vfs);
@@ -103,6 +106,21 @@ namespace Pal5.Core.Formats
         }
 
         public string? QuestHint(int id) => _questHints.TryGetValue(id, out var hint) ? hint : null;
+
+        internal uint BattleEnd(int team) => _battleEndScripts.GetValueOrDefault(team);
+
+        private void LoadBattleEnds(Pal5Vfs vfs)
+        {
+            const string path = "/Config/Data/mstteam.xml";
+            if (!vfs.Exists(path)) return;
+            foreach (Match row in RowRegex.Matches(Pal5Gbk.Decode(vfs.ReadAllBytes(path))))
+            {
+                string attrs = row.Groups["attrs"].Value;
+                if (TryAttribute(NumberRegex, attrs, out int team) &&
+                    TryAttribute(BattleEndRegex, attrs, out int script) && script > 0)
+                    _battleEndScripts[team] = (uint)script;
+            }
+        }
 
         private void LoadQuestHints(Pal5Vfs vfs)
         {

@@ -368,16 +368,51 @@ namespace Pal5.Cli
                     road.Npcs[51].ModelId == 1 && road.Npcs[52].ModelId == 2)
                     fluteLines.Add(line);
             };
-            foreach (uint id in new uint[] { 7003, 7006, 7007, 7008, 7009 })
+            // Only place the player for this test. The map Lua must register
+            // each gate and perform the actual transition, including both exits.
+            void Enter(int x, int z, uint expected)
             {
-                Pal5StoryFlow.SatisfyGate(data, road, id);
-                if (Pal5MapResolver.Resolve(data, id, road.Scene?.MapId ?? 0) is int map && road.Scene?.MapId != map)
-                    road.MapChange(0, map);
-                Check(run.StartScript(id), $"start {id}");
+                road.CloseDialog();
+                Check(road.CanExplore, $"handoff before {expected}");
+                road.PlayerSetPos(x, z);
+                var script = road.MovePlayer(default, 1f / 30);
+                Check(script == expected && run.StartScript(script.Value), $"registered event {expected}");
+                road.PlayerStop();
                 run.RunToCompletion();
-                Check(road.MotionSpeed == 1f, $"motion speed after {id}");
+                Check(road.MotionSpeed == 1f && road.PlayerControlled, $"control after {expected}");
             }
+
+            Check(run.ExecutedScripts.Contains(7003) && road.Scene?.MapId == 24 &&
+                road.StoryProgress == 6 && road.QuestId == 506 && road.StoryTrigger == null, "wake after rescue");
+            Enter(1435, 4572, 30001);
+            Check(road.Scene?.MapId == 7 && road.StoryTrigger == 7006, "mountain entrance");
+            road.MovePlayer(default, 1f / 30);
+            var view = road.CameraLook - road.CameraEye;
+            Check(view.X < 0 && Math.Abs(view.Z / view.X - 53f / 250) < 0.001f, "fixed entry heading");
+            var entryPosition = hero.Position;
+            road.MovePlayer(System.Numerics.Vector2.UnitY, 0.1f);
+            Check(hero.Position.X < entryPosition.X && road.CameraLook.X < road.CameraEye.X, "walk away from exit");
+            Enter(3746, 6568, 30002);
+            Enter(1435, 4572, 30001);
+            road.PlayerSetPos(2763, 2569);
+            Check(road.MovePlayer(default, 0.03f) == null, "summit locked before joining");
+            Enter(1682, 5992, 7006);
+            Check(road.QuestId == 507 && road.Players[2].Visible, "Yurou joins");
+            Enter(2763, 2569, 7007);
+            Check(run.ExecutedScripts.Contains(7008) && road.PlayerGetItemCount(304) == 1 &&
+                road.StoryProgress == 9 && road.QuestId == 509, "collect herb after battle");
+            Enter(2557, 2788, 7009);
+            Check(road.Scene?.MapId == 24 && road.StoryProgress == 11, "return to village");
+            Enter(3652, 4176, 7011);
+            Check(road.PlayerGetItemCount(304) == 0 && !road.Players.ContainsKey(2), "deliver herb");
             Check(fluteLines.Count == 2, "both speakers present after attached effects");
+            road.CloseDialog();
+            road.PlayerSetPos(3694, 3154);
+            Check(road.MovePlayer(default, 0.03f) == 7012 && run.StartScript(7012), "village confrontation");
+            run.FastForward = false;
+            for (int i = 0; i < 300 && !road.IsDialogOpen && !run.Finished; i++) run.Update(1f / 30);
+            Check(road.IsDialogOpen && road.Npcs[61].Facing.Y == -1 && road.Npcs[62].Facing.Y == -1 &&
+                road.Npcs[63].Facing.Y == 1 && road.Npcs[64].Facing.Y == 1, "opposing groups face each other");
             Console.WriteLine("PAL5 actor checks passed.");
             return 0;
         }

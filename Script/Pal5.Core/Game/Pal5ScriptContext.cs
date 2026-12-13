@@ -155,7 +155,14 @@ namespace Pal5.Core.Game
         public event Action<int>? MovieRequested;
         public event Action? SceneChanged;
 
-        public void MarkFinished() => Finished = true;
+        public void MarkFinished()
+        {
+            if (Finished) return;
+            Finished = true;
+            // Map exits can change map and camera without another Control(1).
+            // Arm events only after Lua has finished placing the party.
+            if (PlayerControlled) PrepareExploration();
+        }
 
         public void ResetFinished() => Finished = false;
 
@@ -402,17 +409,33 @@ namespace Pal5.Core.Game
         public bool PlayerControlled { get; private set; }
         public Pal5Trail? Trail { get; private set; }
         public uint? StoryTrigger { get; private set; }
+        public uint? ExitTrigger { get; private set; }
+        public bool CanExplore => PlayerControlled && Finished && (StoryTrigger != null || ExitTrigger != null) &&
+            Dialog == null && Choice == null && !MoviePlaying;
+        private uint? _insideEvent;
         private Vector2 _walkForward;
 
         public void PlayerControl(double on)
         {
             PlayerControlled = on != 0;
             Trail = null;
-            StoryTrigger = null;
+            StoryTrigger = ExitTrigger = null;
+            if (PlayerControlled && Finished) PrepareExploration();
+        }
+
+        private void PrepareExploration()
+        {
+            Trail = null;
+            StoryTrigger = ExitTrigger = null;
+            if (Scene == null || !_players.TryGetValue(1, out var player)) return;
             var profile = Data.Profile;
-            if (!PlayerControlled || Scene == null || !_players.TryGetValue(1, out var player)) return;
             var route = profile.Route(Scene.Name, StoryProgress);
-            if (!_events.ContainsKey(route.Script)) return;
+            uint script = route.Script;
+            if (script == 0 && profile == Pal5Profile.Original)
+                script = Pal5StoryFlow.ByProgress(StoryProgress);
+            uint exit = profile.Exit(Scene.Name);
+            if (_events.ContainsKey(exit)) ExitTrigger = exit;
+            if (!_events.ContainsKey(script) && ExitTrigger == null) return;
             if (route.Trail != null)
             {
                 if (Scene.Paths == null || !Scene.Paths.Tracks.TryGetValue(route.Trail, out var path) ||
@@ -422,15 +445,20 @@ namespace Pal5.Core.Game
             _walkForward = NormalizeFacing(CameraLook.X - CameraEye.X, CameraLook.Z - CameraEye.Z);
             // Resolve static geometry at handoff, before the first input.
             _ = Scene.CollisionMesh;
-            StoryTrigger = route.Script;
+            if (_events.ContainsKey(script)) StoryTrigger = script;
+        }
+
+        public void TurnCamera(float radians)
+        {
+            if (!CanExplore || Trail != null || !float.IsFinite(radians)) return;
+            _walkForward = Vector2.Transform(_walkForward, Matrix3x2.CreateRotation(radians));
         }
 
         // Return a script only on entering its registered radius. Movement
         // remains in the core so CLI, RC, touch and keyboard share the same steps.
         public uint? MovePlayer(Vector2 input, float dt)
         {
-            if (!PlayerControlled || StoryTrigger is not uint script || Scene == null || !Finished || Dialog != null ||
-                Choice != null || MoviePlaying || !_players.TryGetValue(1, out var actor)) return null;
+            if (!CanExplore || Scene == null || !_players.TryGetValue(1, out var actor)) return null;
             var old = actor.Position;
             if (input.LengthSquared() > 0.01f)
             {
@@ -453,6 +481,22 @@ namespace Pal5.Core.Game
                 int anim = input.LengthSquared() > 0.36f ? 202 : 201;
                 if (!actor.MovingAnimation || actor.Animation != anim)
                     PlayAnimation(actor, anim, moving: true);
+                foreach (var member in _players.Values)
+                {
+                    if (member == actor || !member.Visible) continue;
+                    var toLeader = point - new Vector2(member.Position.X, member.Position.Z);
+                    float distance = toLeader.Length();
+                    float step = Math.Min(distance - member.FormationOffset.Length(), 190f * dt);
+                    if (step <= 0.01f)
+                    {
+                        if (member.MovingAnimation) PlayAnimation(member, member.IdleAnimation);
+                        continue;
+                    }
+                    member.Facing = toLeader / distance;
+                    member.Position = Scene.MoveAndSlide(member.Position, member.Facing * step);
+                    if (!member.MovingAnimation || member.Animation != anim)
+                        PlayAnimation(member, anim, moving: true);
+                }
             }
             else if (actor.MovingAnimation) PlayerStop();
 
@@ -462,14 +506,30 @@ namespace Pal5.Core.Game
             // Keep the follow camera out of the sloping terrain.
             eye.Y = Math.Max(eye.Y, Scene.HeightAt(eye.X, eye.Z) + 55);
             SetCameraPose(eye, focus + new Vector3(forward.X * 45, 0, forward.Y * 45));
-            foreach (var gate in _events[script])
-                if (Vector2.DistanceSquared(point, gate.Center) <= gate.Radius * gate.Radius) return script;
+            uint? current = EventAt(StoryTrigger, point) ?? EventAt(ExitTrigger, point);
+            if (_insideEvent == current) return null;
+            _insideEvent = current;
+            return current;
+        }
+
+        private uint? EventAt(uint? script, Vector2 point)
+        {
+            if (script is not uint id) return null;
+            foreach (var gate in _events[id])
+                if (Vector2.DistanceSquared(point, gate.Center) <= gate.Radius * gate.Radius) return id;
             return null;
         }
 
-        public double PlayerIsInTeam(double modelId) => 1;
+        public double PlayerIsInTeam(double modelId) => _players.ContainsKey((int)modelId) ? 1 : 0;
 
-        public double PlayerGetItemCount(double itemId) => 0;
+        private readonly Dictionary<int, int> _items = new();
+        public double PlayerGetItemCount(double itemId) => _items.GetValueOrDefault((int)itemId);
+
+        public void PlayerAddItem(double itemId, double amount)
+        {
+            int id = (int)itemId;
+            if (id > 0) _items[id] = Math.Max(0, _items.GetValueOrDefault(id) + (int)amount);
+        }
 
         public double PlayerGetMainPlayer() => 1;
 
@@ -545,6 +605,9 @@ namespace Pal5.Core.Game
             {
                 Handle = (int)handle,
                 NpcId = id,
+                // Zero yaw is +Z, matching npc.SetRot(handle, 0). Scripts can
+                // leave one side of a confrontation at this default.
+                Facing = Vector2.UnitY,
                 Scale = Data.Config.NpcScales.GetValueOrDefault(id, Vector3.One),
                 IdleAnimation = Data.Config.NpcIdleAnimations.GetValueOrDefault(id, 200),
                 ModelId = modelId,
@@ -787,27 +850,18 @@ namespace Pal5.Core.Game
             _bindLookOffset = new Vector3((float)dx, (float)dy, (float)dz);
         }
 
-        public void CameraChangeFixDegree(double yaw, double height, double distance)
+        public void CameraChangeFixDegree(double dx, double dy, double dz)
         {
             _lerp = null;
             _pendingLerpMs = 0f;
             _bindNpc = null;
 
-            // PAL5's third-person camera sits at a fixed yaw/height/distance
-            // around the party leader. The arguments are world units, not
-            // degrees on the second/third axis: (0,100,200) is the ordinary
-            // follow camera. Looking at the chest keeps the framing stable
-            // when the height is small.
-            Vector3 target = _players.TryGetValue(1, out Pal5PlayerState? player)
-                ? player.Position
-                : CameraEye;
-            float yawRadians = (float)(yaw * Math.PI / 180.0);
-            var offset = new Vector3(
-                MathF.Sin(yawRadians) * (float)distance,
-                (float)height,
-                MathF.Cos(yawRadians) * (float)distance);
-            var look = new Vector3(target.X, target.Y + 38f, target.Z);
-            ApplyCamera(target + offset, look);
+            // The same signed XYZ offsets occur in Lua and type 2/7 EVT
+            // records. In particular (300,100,0) is a side view, not zero
+            // camera distance. Keep the horizontal heading across movement.
+            Vector3 target = _players.TryGetValue(1, out var player) ? player.Position : CameraEye;
+            var look = target + Vector3.UnitY * 38f;
+            ApplyCamera(look + new Vector3((float)dx, (float)dy, (float)dz), look);
         }
 
         public void CameraChangeStaticToNpc(double x, double y, double z, double handle)
@@ -1029,7 +1083,11 @@ namespace Pal5.Core.Game
         public void MapChange(double variant, double mapId)
         {
             if (Scene?.MapId != (int)mapId) LoadScene((int)mapId);
-            else NotifySceneChanged();
+            else
+            {
+                if (MapScript != 0) ResetMapEvents();
+                NotifySceneChanged();
+            }
         }
 
         public double MapGetCurrentMapId() => Scene?.MapId ?? 0;
@@ -1062,13 +1120,18 @@ namespace Pal5.Core.Game
             if (Scene?.MapId == mapId) return;
             Scene = Pal5Scene.Load(Data, mapId);
             NameSeId = 0;
-            _events.Clear();
-            Trail = null;
-            StoryTrigger = null;
-            if (MapScript != 0) _npcs.Clear();
+            ResetMapEvents();
             WeatherType = 0;
             WeatherRevision++;
             NotifySceneChanged();
+        }
+
+        private void ResetMapEvents()
+        {
+            _events.Clear();
+            Trail = null;
+            StoryTrigger = ExitTrigger = _insideEvent = null;
+            if (MapScript != 0) _npcs.Clear();
         }
 
         private void NotifySceneChanged()

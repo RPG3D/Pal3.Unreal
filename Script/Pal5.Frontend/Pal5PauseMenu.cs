@@ -14,6 +14,7 @@ using UnrealSharp.UMG;
 internal sealed class Pal5PauseMenu : IDisposable
 {
     public const string Resume = "pause_resume";
+    public const string AutoStory = "pause_auto_story";
     public const string OpenSettings = "pause_settings";
     public const string Back = "pause_back";
     public const string Launcher = "pause_launcher";
@@ -27,7 +28,7 @@ internal sealed class Pal5PauseMenu : IDisposable
 
     public URuntimeJsonWidget Widget { get; }
 
-    public static Pal5PauseMenu? Create(float musicGain, float voiceGain, double viewportWidth)
+    public static Pal5PauseMenu? Create(float musicGain, float voiceGain, double viewportWidth, bool autoStory)
     {
         double viewportScale = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
         float scale = Math.Clamp((float)(viewportWidth / viewportScale) / 1280f, 0.7f, 2f);
@@ -39,10 +40,11 @@ internal sealed class Pal5PauseMenu : IDisposable
             Text("pause_title", "暂  停", 36f * scale, 0, 24f * scale, panelWidth,
                 32f * scale, new JsonArray(0.95, 0.86, 0.64, 1), "center"),
         };
-        AddMenuButton(main, Resume, "继续游戏", 120f * scale, 46f * scale, scale);
-        AddMenuButton(main, OpenSettings, "声音设置", 196f * scale, 46f * scale, scale);
-        AddMenuButton(main, Launcher, "返回启动器", 272f * scale, 46f * scale, scale);
-        AddMenuButton(main, Quit, "退出游戏", 348f * scale, 46f * scale, scale);
+        AddMenuButton(main, Resume, "继续游戏", 90f * scale, 46f * scale, scale);
+        AddMenuButton(main, OpenSettings, "声音设置", 156f * scale, 46f * scale, scale);
+        AddMenuButton(main, AutoStory, autoStory ? "自动剧情（调试） 开" : "自动剧情（调试） 关", 222f * scale, 46f * scale, scale);
+        AddMenuButton(main, Launcher, "返回启动器", 288f * scale, 46f * scale, scale);
+        AddMenuButton(main, Quit, "退出游戏", 354f * scale, 46f * scale, scale);
 
         var settings = new JsonArray
         {

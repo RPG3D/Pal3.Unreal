@@ -55,6 +55,8 @@ namespace Pal5.Core.Game
             return match.Success ? match.Groups[1].Value : null;
         }
 
+        internal static uint ByProgress(int progress) => (uint)(7000 + Math.Max(0, progress));
+
         public static uint? Next(Pal5GameData data, Pal5LuaDirector director, int flag5001)
         {
             // Prequel chapter flags do not encode script IDs. Only advance
@@ -73,7 +75,7 @@ namespace Pal5.Core.Game
                 if (reached == null || Compare(item, reached) > 0) reached = item;
             }
 
-            uint flagCandidate = (uint)(7000 + Math.Max(0, flag5001));
+            uint flagCandidate = ByProgress(flag5001);
             OrderedScript? byFlag = ordered.FirstOrDefault(item => item.Id == flagCandidate);
             if (byFlag != null && !executed.Contains(byFlag.Id) &&
                 (reached == null || Compare(byFlag, reached) > 0))

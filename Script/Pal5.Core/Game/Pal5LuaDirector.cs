@@ -118,6 +118,7 @@ namespace Pal5.Core.Game
         private readonly LuaStack _results = new();
         private LuaState? _coroutine;
         private bool _disposed;
+        private uint _battleEnd;
         private readonly PriorityQueue<uint, double>? _titleTimers;
         private readonly Dictionary<uint, LuaFunction> _timerCallbacks = new();
         private double _titleTime;
@@ -248,8 +249,15 @@ namespace Pal5.Core.Game
                     throw new InvalidDataException(count > 1 ? _results[1].ToString() : "Lua resume failed");
                 if (!_coroutine.CanResume)
                 {
-                    Context.MarkFinished();
                     ReleaseCoroutine();
+                    // Finish the calling script's cleanup before resuming victory Lua.
+                    if (_battleEnd != 0)
+                    {
+                        uint next = _battleEnd;
+                        _battleEnd = 0;
+                        if (!StartScript(next)) throw new InvalidDataException($"Missing battle end script {next}");
+                    }
+                    else Context.MarkFinished();
                     return;
                 }
 
@@ -344,8 +352,8 @@ namespace Pal5.Core.Game
             void RegisterNumber(string ns, string name, Func<Arguments, double> handler) =>
                 Ns(ns)[name] = Number(handler);
 
-            // Battle is skipped by story-only playback.
-            Ns("battle");
+            // Skip combat, but preserve the authored post-battle sequence.
+            Register("battle", "Begin", a => _battleEnd = Context.Data.Config.BattleEnd((int)a.Number(1)));
             if (_titleTimers != null)
             {
                 // No completed save yet. Use the first of the authored dock
@@ -417,7 +425,7 @@ namespace Pal5.Core.Game
             RegisterNumber("player", "GetMainPlayer", _ => Context.PlayerGetMainPlayer());
             RegisterNumber("player", "GetWeaponModelID", _ => Context.PlayerGetWeaponModelId());
             Register("player", "Add", a => Context.PlayerAdd(a.Number(0), a.Number(1), a.Number(2)));
-            Register("player", "AddItem", _ => { });
+            Register("player", "AddItem", a => Context.PlayerAddItem(a.Number(0), a.Number(1)));
             Register("player", "AddMagic", _ => { });
             Register("player", "AddEquip", _ => { });
             Register("player", "AddFormula", _ => { });
@@ -595,6 +603,7 @@ namespace Pal5.Core.Game
                 }
                 var next = _script.CreateCoroutine(function);
                 ReleaseCoroutine();
+                _battleEnd = 0;
                 _coroutine = next;
                 Error = null;
                 Context.ResetFinished();

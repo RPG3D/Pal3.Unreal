@@ -9,6 +9,21 @@
 | [PAL5_RUNTIME_STRATEGY_2026-11-29](PAL5_RUNTIME_STRATEGY_2026-11-29.md) | Lua VM 路线研究（原生 Lua vs 纯 C#），仍可作为 VM 替换依据 |
 | [PAL5_OPENPAL3_STATIC_ANALYSIS_2026-11-28](PAL5_OPENPAL3_STATIC_ANALYSIS_2026-11-28.md) | OpenPAL3 PAL5 支持面的早期静态分析（历史记录；第一幕已在 2026-12-11 实际跑通） |
 
+## 本传手动剧情
+
+默认按原版 Lua 交还控制权。抓鸟后沿苍木山路去找马成。雨柔醒来、众人交谈结束后，右上角提示寻找凤鸣草，此时已经可以操作姜云凡。
+
+1. 从狂风寨演武场走向大厅，沿大厅前的横路向西，到寨子西侧山路出口进入猿啼峰。
+2. 走到山路上与雨柔会合。入队后两人一起上山。山顶战斗按胜利跳过，原版剧情发放凤鸣草。
+3. 往下走触发吹笛剧情。回寨后去大厅，再去山门触发唐家对峙。
+
+左摇杆或 WASD 移动，自由移动时用右摇杆或 Q/R 转镜头。苍木山首段沿原版 `PathFile.pth` 的 `path1` 前进，狂风寨与猿啼峰使用自由移动和场景碰撞。路径控制点用于镜头和首段路线引导，当前没有自动寻路。
+
+- `map.Change` 通过 `MapInfo.ini` 运行已开放地图的初始化脚本。`map.AddEvent` 提供事件中心、半径和脚本编号。当前只开放核对过的出入口和主线触发区。支线、野怪和其他区域的通行尚未覆盖。
+- `player.Control` 记录控制权。Lua 执行、切图、对话期间暂停移动。出口脚本未再次调用 `Control` 时沿用之前的控制权。战斗从 `Config/Data/mstteam.xml` 查队伍的“结束脚本”，待本段 Lua 返回后再执行。物品数量仅保留在本次会话内。
+- 调试时可在暂停菜单开启「自动剧情」，或用 GameHost 命令 `auto-story on/off`。环境变量 `PAL5_AUTO_STORY=1` 开启自动剧情，显式设为 `0` 保留跳过标题的自动化入口。`auto on/off` 仅控制对白。
+- `status` 中 `control` 表示当前能否移动，`trigger` 和 `exit` 分别表示本地图当前启用的主线与出入口。任务号看 `quest`，队伍人数看 `party`。`item-count 304` 可检查凤鸣草。用 `move <右轴> <前轴> <秒>` 走与摇杆一致的移动逻辑。
+
 ## 五前传开场试验
 
 桌面启动器选择「仙剑奇侠传五前传」进入明州码头标题画面。优先读取 `PAL5Q_DATA`，其次是 `Saved/GameHost/GamePaths.ini` 的 `[pal5q]` 下的 `DataPath`，最后查找 Steam 安装目录。使用带有解包目录的 Steam 版数据，保留 `flash` 下的动画时间轴。本传仍使用 `PAL5_DATA` 和 `[pal5]`。
@@ -38,6 +53,7 @@ dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- check-act
 
 - 先用 [Mono 采样](../AUTOMATION_WORKFLOW.md#android-mono-托管调用栈) 查看调用链。另起一轮关闭采样，录制 Unreal Insights 的 cpu 和 frame 通道。`Pal5.Vfs.ResolveFallback` 只标记游戏线程上的大小写回退，命中已有路径时没有该事件。`Pal5.Voice.Read` 包含读文件和绑定层返回字节，`Pal5.Voice.Play` 包含传参、解码和启动播放。GameHost 的 `voice-stats` 返回最近一次请求的编号、音频句柄、当前播放状态及上述两段耗时。短台词可能在查询前已经播完。
 - 2026-12-13，Android Test，明州室内 112，从加载完成到逐句推进 75365–75376。旧代码对每条 MP3 查找 WAV，触发约 1.2 万个文件的目录遍历。修复后 12 句均取得播放句柄并观察到 playing=True，语音栈中未再采到 ReadDir。Insights 完整帧中超过 100 ms 的次数由 12 降至 0，最长帧从 924.18 ms 降至 50.76 ms。读取平均 8.02 ms，解码和启动平均 7.20 ms，均仍为同步调用。本传 51413–51416 四句 WAV 另做回归。
+- TODO：评估 `Vfs.Resolve` 在其他资源缺失或大小写不匹配时的目录扫描开销。先用 `Pal5.Vfs.ResolveFallback` 和 Mono 栈确认热点，再考虑按需建立目录索引或缓存未命中结果，限定到当前数据目录的生命周期。
 
 ### 贴图
 
