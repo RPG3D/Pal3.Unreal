@@ -517,7 +517,7 @@ MSYS_NO_PATHCONV=1 ./target/release/csb_inspect.exe \
 - 社区 PAL4 反编译脚本（仅作阅读参考，不可作为运行依赖）：
   - Gitee `betesla/pal4_-high-resolution` release `Rescirpt.zip`（青鸾峰/石沉溪洞）
   - B 站"仙剑4反编译脚本发布[体验版]"
-- 本仓库既有研究：`Docs/PAL5/PAL5_RUNTIME_STRATEGY_2026-11-29.md`（Lua 路线对比）、`Docs/PAL5/PAL5_OPENPAL3_STATIC_ANALYSIS_2026-11-28.md`。
+- 本仓库既有研究：`Docs/PAL5/PAL5_RUNTIME_STRATEGY_2026-11-29.md`（Lua 路线对比）。
 
 
 ## 后续进展（2026-12-01）
