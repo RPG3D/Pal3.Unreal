@@ -407,7 +407,13 @@ return color * color;
         opacity.set_editor_property("inputs", [pin])
         opacity.set_editor_property("code", """
 float a = Coverage * 1.5;
-return (a >= 100.0 / 255.0 && a < 1.0) ? a : 0;
+bool fringe = a >= 100.0 / 255.0 && a < 1.0;
+#if PIXELSHADER
+// Fully covered texels are already in the masked pass. Zero alpha alone
+// still runs per-pixel lighting and the directional shadow filter.
+if (!fringe) discard;
+#endif
+return fringe ? a : 0;
 """)
         if not mel.connect_material_expressions(diffuse, "A", opacity, "Coverage"):
             raise RuntimeError("Cannot connect PAL5 grass opacity")

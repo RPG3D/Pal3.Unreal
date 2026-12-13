@@ -1135,7 +1135,7 @@ internal sealed partial class Pal5SceneView : IDisposable
     private IEnumerable<GrassStep> BuildGrass(Pal5GameData data, Pal5Scene scene)
     {
         const int maxTuftsPerMesh = 2048;
-        var textures = new Dictionary<int, UTexture2D?>();
+        var atlases = new Dictionary<int, (UTexture2D? Texture, GrassSlice[] Frames)>();
         int sectionIndex = 0;
         int tufts = 0;
         float sunlight = MathF.Max(-_shadowRay.Y, 0f) * _directStrength;
@@ -1152,14 +1152,14 @@ internal sealed partial class Pal5SceneView : IDisposable
                 if (patch.Heights.All(h => h <= -4000f)) continue;
                 int textureId = patch.GrassTextureId;
                 if (data.Config.GrassTextures.TryGetValue(textureId, out Pal5GrassTexture? art) &&
-                    !textures.ContainsKey(textureId))
+                    !atlases.ContainsKey(textureId))
                 {
-                    textures[textureId] = LoadGrassArt(data, art);
+                    atlases[textureId] = LoadGrassArt(data, art);
                     yield return GrassStep.Upload;
                 }
 
                 _grassPatchesDone++;
-                if (art == null || textures[textureId] == null)
+                if (art == null || atlases[textureId].Texture == null)
                 {
                     yield return GrassStep.Patch;
                     continue;
@@ -1197,7 +1197,7 @@ internal sealed partial class Pal5SceneView : IDisposable
                     float height = frame.Height + 10f * Frac(Hash(salt, 5, 9));
                     for (int plane = 0; plane < 3; plane++)
                     {
-                        AddBladeQuad(section, root, frame, height,
+                        AddBladeQuad(section, root, atlases[textureId].Frames[placement.Frame], height,
                             yaw + plane * MathF.PI / 3f, windWeight);
                     }
                     tufts++;
@@ -1207,7 +1207,7 @@ internal sealed partial class Pal5SceneView : IDisposable
 
             foreach (var (textureId, batches) in sections)
             {
-                UTexture2D texture = textures[textureId]!;
+                UTexture2D texture = atlases[textureId].Texture!;
                 var material = Pal5SurfaceMaterial.CreateGrass(texture, floor, sunGain, edge: false)
                     ?? Pal5SurfaceMaterial.Create("masked", texture);
                 var edge = Pal5SurfaceMaterial.CreateGrass(texture, floor, sunGain, edge: true);
@@ -1236,28 +1236,58 @@ internal sealed partial class Pal5SceneView : IDisposable
             $"[pal5] authored grass: {tufts} tufts, {sectionIndex} sections");
     }
 
-    private UTexture2D? LoadGrassArt(Pal5GameData data, Pal5GrassTexture art) =>
-        _textures.Get(data, data.GrassTexturePath(art)).Texture;
+    // The source spans -HalfWidth at U2 to +HalfWidth at U1. Preserve
+    // that affine map and interpolate wind from the ORIGINAL endpoints.
+    private readonly record struct GrassSlice(float Left, float Right, float Bottom, float Top,
+        FVector2D BottomLeft, FVector2D TopRight, float BottomWind, float TopWind)
+    {
+        public static GrassSlice From(Pal5GrassFrame f, FVector4 bounds)
+        {
+            double u1 = f.U1, v1 = f.V1, u2 = f.U2, v2 = f.V2;
+            float bottom = 0, top = 1, left = -f.HalfWidth, right = f.HalfWidth;
+            if (u1 < u2 && v1 < v2 && bounds.X >= u1 && bounds.Z <= u2 && bounds.X < bounds.Z &&
+                bounds.Y >= v1 && bounds.W <= v2 && bounds.Y < bounds.W)
+            {
+                left = f.HalfWidth * (float)(2 * (u2 - bounds.Z) / (u2 - u1) - 1);
+                right = f.HalfWidth * (float)(2 * (u2 - bounds.X) / (u2 - u1) - 1);
+                bottom = (float)((v2 - bounds.W) / (v2 - v1));
+                top = (float)((v2 - bounds.Y) / (v2 - v1));
+                (u1, v1, u2, v2) = (bounds.X, bounds.Y, bounds.Z, bounds.W);
+            }
+            float Wind(float t) => (f.V2 < 0.2f ? 1 - t : 0) + (f.V1 < 0.2f ? t : 0);
+            return new(left, right, bottom, top, new(u2, v2), new(u1, v1), Wind(bottom), Wind(top));
+        }
+    }
+
+    private (UTexture2D?, GrassSlice[]) LoadGrassArt(Pal5GameData data, Pal5GrassTexture art)
+    {
+        var regions = art.Frames.Select(f => new FVector4(f.U1, f.V1, f.U2, f.V2)).ToArray();
+        // Retail alpha test: sample * 1.5 >= 100/255. Round down conservatively.
+        var texture = _textures.GetAtlas(data, data.GrassTexturePath(art), regions, 66, 2, out var bounds);
+        var frames = new GrassSlice[regions.Length];
+        for (int i = 0; i < frames.Length; ++i) frames[i] = GrassSlice.From(art.Frames[i], bounds[i]);
+        return (texture, frames);
+    }
 
     private static void AddBladeQuad(GrassSection section, FVector root,
-        Pal5GrassFrame frame, float height, float yaw, float windWeight)
+        GrassSlice frame, float height, float yaw, float windWeight)
     {
-        var side = new Vector2(MathF.Cos(yaw), MathF.Sin(yaw)) * frame.HalfWidth;
-        FVector right = Pal5ToUnreal(side.X, 0f, side.Y);
+        FVector side = Pal5ToUnreal(MathF.Cos(yaw), 0f, MathF.Sin(yaw));
         FVector up = Pal5ToUnreal(0f, height, 0f);
+        FVector left = root + side * frame.Left, right = root + side * frame.Right;
         int first = section.Vertices.Count;
-        section.Vertices.Add(root - right);
-        section.Vertices.Add(root + right);
-        section.Vertices.Add(root - right + up);
-        section.Vertices.Add(root + right + up);
-        section.Uv.Add(new FVector2D(frame.U2, frame.V2));
-        section.Uv.Add(new FVector2D(frame.U1, frame.V2));
-        section.Uv.Add(new FVector2D(frame.U2, frame.V1));
-        section.Uv.Add(new FVector2D(frame.U1, frame.V1));
+        section.Vertices.Add(left + up * frame.Bottom);
+        section.Vertices.Add(right + up * frame.Bottom);
+        section.Vertices.Add(left + up * frame.Top);
+        section.Vertices.Add(right + up * frame.Top);
+        section.Uv.Add(frame.BottomLeft);
+        section.Uv.Add(new FVector2D(frame.TopRight.X, frame.BottomLeft.Y));
+        section.Uv.Add(new FVector2D(frame.BottomLeft.X, frame.TopRight.Y));
+        section.Uv.Add(frame.TopRight);
         for (int i = 0; i < 4; i++)
         {
-            float v = i < 2 ? frame.V2 : frame.V1;
-            section.Colors.Add(new FLinearColor(v < 0.2f ? windWeight : 0f, 0f, 0f, 1f));
+            float weight = i < 2 ? frame.BottomWind : frame.TopWind;
+            section.Colors.Add(new FLinearColor(weight * windWeight, 0f, 0f, 1f));
         }
         section.Indices.Add(first); section.Indices.Add(first + 2); section.Indices.Add(first + 1);
         section.Indices.Add(first + 1); section.Indices.Add(first + 2); section.Indices.Add(first + 3);

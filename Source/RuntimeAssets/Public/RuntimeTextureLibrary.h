@@ -91,6 +91,12 @@ class RUNTIMEASSETS_API URuntimeTextureLibrary : public UBlueprintFunctionLibrar
 public:
 	UFUNCTION(BlueprintCallable, Category="RuntimeTexture")
 	static UTexture2D* LoadDDS(const FString& Path, FRuntimeTextureOptions Options, FRuntimeTextureInfo& Info);
+	/** Load a DDS once and bound alpha coverage within normalized (minU,minV,maxU,maxV)
+	 * rectangles. Results include padding and the footprint of filtered lower mips.
+	 * Empty or invalid regions retain their input bounds. */
+	UFUNCTION(BlueprintCallable, Category="RuntimeTexture")
+	static UTexture2D* LoadDDSAtlas(const FString& Path, const TArray<FVector4>& Regions,
+		uint8 MinAlpha, int32 Padding, TArray<FVector4>& Bounds, FRuntimeTextureInfo& Info);
 	UFUNCTION(BlueprintCallable, Category="RuntimeTexture")
 	static UTexture2D* LoadTGA(const FString& Path, FRuntimeTextureOptions Options, FRuntimeTextureInfo& Info);
 

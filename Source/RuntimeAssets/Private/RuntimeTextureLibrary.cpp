@@ -119,6 +119,16 @@ UTexture2D* URuntimeTextureLibrary::LoadDDS(const FString& Path, FRuntimeTexture
 	return RuntimeTexture::Upload(RuntimeTexture::Read(Path, false, Options, RuntimeTexture::Capabilities()), Info);
 }
 
+UTexture2D* URuntimeTextureLibrary::LoadDDSAtlas(const FString& Path, const TArray<FVector4>& Regions,
+	uint8 MinAlpha, int32 Padding, TArray<FVector4>& Bounds, FRuntimeTextureInfo& Info)
+{
+	FRuntimeTextureOptions Options;
+	Options.bAllowCompressed = true;
+	auto Image = RuntimeTexture::Read(Path, false, Options, RuntimeTexture::Capabilities());
+	RuntimeTexture::GetAtlasBounds(Image, Regions, MinAlpha, Padding, Bounds);
+	return RuntimeTexture::Upload(Image, Info);
+}
+
 UTexture2D* URuntimeTextureLibrary::LoadTGA(const FString& Path, FRuntimeTextureOptions Options, FRuntimeTextureInfo& Info)
 {
 	return RuntimeTexture::Upload(RuntimeTexture::Read(Path, true, Options, RuntimeTexture::Capabilities()), Info);

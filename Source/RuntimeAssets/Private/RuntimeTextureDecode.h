@@ -25,4 +25,6 @@ namespace RuntimeTexture
 	bool Decode(TArray<uint8>&& File, bool bTga, const FRuntimeTextureOptions& Options,
 		const FCapabilities& Caps, FPrepared& Out);
 	void BuildMips(FImage&& Image, FPrepared& Out);
+	void GetAtlasBounds(const FPrepared& Image, TConstArrayView<FVector4> Regions,
+		uint8 MinAlpha, int32 Padding, TArray<FVector4>& Bounds);
 }

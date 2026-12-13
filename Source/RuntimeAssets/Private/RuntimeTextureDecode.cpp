@@ -101,9 +101,9 @@ namespace
 
 	// Decode just the requested rectangle. The compressed upload path only
 	// examines alpha, without expanding the color planes to an RGBA buffer.
-	void ReadBlocks(const FSurface& S, FIntRect Rect, FColor* Output, FRuntimeTextureInfo& Info)
+	template <typename Visitor>
+	void VisitBlocks(const FSurface& S, FIntRect Rect, FColor* Output, Visitor VisitAlpha)
 	{
-		FAlpha Alpha;
 		for (int32 Y = Rect.Min.Y & ~3; Y < Rect.Max.Y; Y += 4)
 		for (int32 X = Rect.Min.X & ~3; X < Rect.Max.X; X += 4)
 		{
@@ -152,10 +152,19 @@ namespace
 					Pixel = Palette[Index];
 					Pixel.A = A;
 				}
-				Alpha.Add(U-Rect.Min.X, A);
-				Info.bTransparentCorner = A == 0;
+				VisitAlpha(U, V, A);
 			}
 		}
+	}
+
+	void ReadBlocks(const FSurface& S, FIntRect Rect, FColor* Output, FRuntimeTextureInfo& Info)
+	{
+		FAlpha Alpha;
+		VisitBlocks(S, Rect, Output, [&](int32 U, int32, uint8 A)
+		{
+			Alpha.Add(U-Rect.Min.X, A);
+			Info.bTransparentCorner = A == 0;
+		});
 		Alpha.Finish(Info);
 	}
 
@@ -203,6 +212,70 @@ namespace
 		Rect = FIntRect(FMath::RoundToInt(R.X*SX), FMath::RoundToInt(R.Y*SY),
 			FMath::RoundToInt((R.X+R.Z)*SX), FMath::RoundToInt((R.Y+R.W)*SY));
 		return Rect.Width() > 0 && Rect.Height() > 0;
+	}
+}
+
+void GetAtlasBounds(const FPrepared& Image, TConstArrayView<FVector4> Regions,
+	uint8 MinAlpha, int32 Padding, TArray<FVector4>& Bounds)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(RuntimeTexture_AtlasBounds);
+	Bounds.Reset(Regions.Num());
+	for (const FVector4& Frame : Regions)
+	{
+		FVector4& Result = Bounds.Add_GetRef(Frame);
+		if (!Image.Info.bHasAlpha || Frame.ContainsNaN() || Frame.X < 0 || Frame.Y < 0 ||
+			Frame.Z > 1 || Frame.W > 1 || Frame.X >= Frame.Z || Frame.Y >= Frame.W) continue;
+
+		FVector4 Extent(1, 1, 0, 0);
+		for (int32 Level = 0; Level < Image.Info.MipCount; ++Level)
+		{
+			const int32 W = FMath::Max(1, Image.Info.Width >> Level);
+			const int32 H = FMath::Max(1, Image.Info.Height >> Level);
+			// A bilinear tap can cross the frame boundary. Union all mips so
+			// that geometry never changes with distance or viewing angle.
+			const FIntRect Scan(FMath::Max(0, FMath::FloorToInt(Frame.X * W - 0.5)),
+				FMath::Max(0, FMath::FloorToInt(Frame.Y * H - 0.5)),
+				FMath::Min(W, FMath::CeilToInt(Frame.Z * W + 0.5)),
+				FMath::Min(H, FMath::CeilToInt(Frame.W * H + 0.5)));
+			FIntRect Hit(W, H, 0, 0);
+			// Keep every nonzero source texel. At lower resolutions even
+			// transparent source areas can become visible after filtering.
+			const uint8 Threshold = Level == 0 && MinAlpha > 0 ? 1 : MinAlpha;
+			auto Include = [&](int32 X, int32 Y, uint8 Alpha)
+			{
+				if (Alpha < Threshold) return;
+				Hit.Min.X = FMath::Min(Hit.Min.X, X);
+				Hit.Min.Y = FMath::Min(Hit.Min.Y, Y);
+				Hit.Max.X = FMath::Max(Hit.Max.X, X + 1);
+				Hit.Max.Y = FMath::Max(Hit.Max.Y, Y + 1);
+			};
+			if (Image.Info.bBlockCompressed)
+			{
+				FSurface S;
+				S.W = W;
+				S.H = H;
+				S.Format = Image.Format;
+				S.Block = S.Format == PF_DXT1 ? 8 : 16;
+				S.Data = Image.Blocks.GetData() + Image.Offsets[Level];
+				VisitBlocks(S, Scan, nullptr, Include);
+			}
+			else
+			{
+				const auto Pixels = Image.Images[Level].AsBGRA8();
+				for (int32 Y = Scan.Min.Y; Y < Scan.Max.Y; ++Y)
+				for (int32 X = Scan.Min.X; X < Scan.Max.X; ++X)
+					Include(X, Y, Pixels[Y * W + X].A);
+			}
+			if (Hit.Min.X >= Hit.Max.X) continue;
+			const double Guard = Level == 0 ? FMath::Max(0.5, double(Padding)) : 0.5;
+			Extent.X = FMath::Min(Extent.X, (Hit.Min.X - Guard) / W);
+			Extent.Y = FMath::Min(Extent.Y, (Hit.Min.Y - Guard) / H);
+			Extent.Z = FMath::Max(Extent.Z, (Hit.Max.X + Guard) / W);
+			Extent.W = FMath::Max(Extent.W, (Hit.Max.Y + Guard) / H);
+		}
+		if (Extent.X < Extent.Z && Extent.Y < Extent.W)
+			Result = FVector4(FMath::Max(Frame.X, Extent.X), FMath::Max(Frame.Y, Extent.Y),
+				FMath::Min(Frame.Z, Extent.Z), FMath::Min(Frame.W, Extent.W));
 	}
 }
 

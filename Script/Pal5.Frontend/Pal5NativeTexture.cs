@@ -84,6 +84,22 @@ internal sealed class Pal5DdsBatch(Pal5DdsBatch? scene = null) : IDisposable
         return Store(path, texture, info);
     }
 
+    // Inspect the prepared mips while they are still CPU-accessible. Retain
+    // the atlas exactly like other DDS files, never read it back from the GPU.
+    public UTexture2D? GetAtlas(Pal5GameData data, string? path, FVector4[] regions,
+        byte minAlpha, int padding, out IList<FVector4> bounds)
+    {
+        bounds = regions;
+        if (path == null) return null;
+        if (TryGet(path, out var cached)) return cached.Texture;
+        if (_pending.Remove(path, out var request)) URuntimeTextureLibrary.CancelLoadDDS(request.Handle);
+        using var measure = Pal5LoadProfile.Measure("Pal5.Load.Atlas", path);
+        var texture = URuntimeTextureLibrary.LoadDDSAtlas(data.Vfs.Resolve(path), regions,
+            minAlpha, padding, out var measured, out var info);
+        if (measured?.Count == regions.Length) bounds = measured;
+        return Store(path, texture, info).Texture;
+    }
+
     private Pal5TextureInfo Store(string path, UTexture2D? texture, FRuntimeTextureInfo info)
     {
         if (texture != null)

@@ -190,6 +190,8 @@ python tools/mono-profile.py --serial <设备序列号> --tools Saved/MonoTools 
 
 ## 8. 移动材质兼容性验证
 
+Android 抓帧见 [RenderDoc 调试层、同机位回放与清理](ANDROID_RENDERDOC.md)，包括系统找不到外部 Vulkan 图层时的处理。
+
 2026-12-05 的 PAL4 billboard 回归说明，桌面 shader 通过与移动 shader 编译通过都不能替代实际移动路径绘制：
 
 1. 先确认日志中的 RHI、feature level、shader platform。当前引擎可用 `UnrealEditor-Cmd <uproject> -game -vulkan -FeatureLevelES31 -RenderOffscreen` 跑 `VULKAN_PCES3_1`；D3D11 的 ES3.1 只作另一条对照。该 fork 不允许完整编辑器以 Vulkan ES3.1 作为主 RHI，材质编辑器平台预览与 `-game` 实际路径需分别判断。
