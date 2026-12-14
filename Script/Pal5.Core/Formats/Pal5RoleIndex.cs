@@ -13,6 +13,7 @@ namespace Pal5.Core.Formats
     {
         public string UvAnimationPath { get; init; } = string.Empty;
         public string? PropAnimationPath { get; internal set; }
+        public Pal5AnimationBinding? PropAnimation { get; internal set; }
         public string NormalizedPath => FilePath.Replace('\\', '/');
     }
 
@@ -71,10 +72,14 @@ namespace Pal5.Core.Formats
                 if (!float.IsFinite(start) || start < 0) start = 0;
                 if (!float.IsFinite(end) || end <= start) end = start;
                 if (!float.IsFinite(speed) || speed <= 0) speed = 1;
-                _animations.TryAdd((modelId, id), new(path, start, end, speed, loop));
+                var binding = new Pal5AnimationBinding(path, start, end, speed, loop);
+                _animations.TryAdd((modelId, id), binding);
                 if (count == 1 && Find(modelId) is { } item &&
                     path.Equals(Path.ChangeExtension(item.NormalizedPath, ".anm"), StringComparison.OrdinalIgnoreCase))
+                {
                     item.PropAnimationPath = path;
+                    item.PropAnimation = binding;
+                }
             }
         }
 

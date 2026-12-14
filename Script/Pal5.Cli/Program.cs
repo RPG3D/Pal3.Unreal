@@ -319,7 +319,7 @@ namespace Pal5.Cli
             Check(Math.Abs(indoor.HeightAt(2428, 1147) - 33.25f) < 0.1f, "raised hall entrance");
             room.NpcCreate(1, 51, 2428, 1147);
             room.NpcMoveTo(51, 2428, 900, false);
-            room.Update(1.5f);
+            room.Update(8f);
             Check(Math.Abs(room.Npcs[51].Position.Y - 15.04f) < 0.1f, "follow hall steps");
             room.NpcCreateFloat(3501, 63, 2423, 48, 775);
             room.NpcFloatTo(63, 2423, 48, 900);
@@ -377,10 +377,13 @@ namespace Pal5.Cli
             var walker = context.Npcs[99];
             context.SetMotionSpeed(50);
             context.Update(0.2f);
-            Check(MathF.Abs(walker.Position.X - 9) < 0.001f, "half speed");
+            Check(MathF.Abs(walker.Position.X - 4) < 0.001f, "half speed");
             context.SetMotionSpeed(100);
             for (int i = 0; i < 6; i++) context.Update(1f / 30);
-            Check(MathF.Abs(walker.Position.X - 27) < 0.001f, "normal speed restored");
+            Check(MathF.Abs(walker.Position.X - 12) < 0.001f, "normal speed restored");
+            context.NpcSetSpeed(99, 1.5);
+            context.Update(0.2f);
+            Check(MathF.Abs(walker.Position.X - 24) < 0.001f, "speed multiplier");
 
             var parts = Pal5ActorModel.Read(data.LoadModel(1, out _)!).Sections;
             var cloth = parts.First(s => s.Positions.Length == 172).Surface;

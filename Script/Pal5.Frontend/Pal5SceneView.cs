@@ -424,6 +424,7 @@ internal sealed partial class Pal5SceneView : IDisposable
             if (_buildNodeCursor >= _buildNodes.Count)
             {
                 BuildButterflies(_buildData!);
+                BuildAnimatedProps(_buildData!);
                 _placements.Clear();
                 FinishCameraIndex();
                 _buildPhase = BuildPhase.Trees;
@@ -1016,24 +1017,33 @@ internal sealed partial class Pal5SceneView : IDisposable
         foreach (var rotor in _rotors)
             rotor.Mesh.SetWorldRotation(new FRotator(time * rotor.Rate % 360f, rotor.Yaw, 0), false, out _, true);
         UpdateButterflies(time);
+        UpdateAnimatedProps(time);
     }
 
     private sealed record Rotor(Vector3 Pivot, float Rate, Pal5ActorSection[] Sections);
+    private sealed record AnimatedProp(Pal5ActorModel Model, Pal4Animation Clip, float Speed, bool Loop, Vector3 Root);
 
-    private static Rotor? ReadRotor(Pal5GameData data, Pal5AssetItem item, byte[] bytes)
+    private static (Rotor? Rotor, AnimatedProp? Animated) ReadPropAnimation(
+        Pal5GameData data, Pal5AssetItem item, byte[] bytes, Vector3 root)
     {
         if (item.PropAnimationPath is not { } path ||
-            !path.StartsWith("BuildingP5/", StringComparison.OrdinalIgnoreCase) ||
-            !data.Vfs.Exists("/Model/" + path)) return null;
+            !(path.StartsWith("BuildingP5/", StringComparison.OrdinalIgnoreCase) ||
+              path.StartsWith("BuildingP5W/", StringComparison.OrdinalIgnoreCase)) ||
+            !data.Vfs.Exists("/Model/" + path)) return default;
         try
         {
             var clip = Pal4Animation.Read(data.Vfs.ReadAllBytes("/Model/" + path));
             var model = Pal5ActorModel.Read(bytes);
+            float speed = item.PropAnimation?.Speed ?? 1f;
             if (model.TryReadRotor(clip, out var pivot, out float rate))
-                return new Rotor(pivot, rate, model.Sections.Where(s => s.IsSkinned).ToArray());
+                return (new Rotor(pivot, rate * speed, model.Sections.Where(s => s.IsSkinned).ToArray()), null);
+            if (model.Sections.Count == 0) return default;
+            bool loop = item.PropAnimation?.Loop ?? true;
+            model.Sample(clip, 0f);
+            return (null, new AnimatedProp(model, clip, speed, loop, root));
         }
         catch (InvalidDataException) { /* Unsupported prop animation. Keep the static model. */ }
-        return null;
+        return default;
     }
 
     private void BuildRotor(Pal5GameData data, Pal5Node node, string path, Rotor rotor, Matrix4x4 transform)
@@ -1149,6 +1159,9 @@ internal sealed partial class Pal5SceneView : IDisposable
     {
         const int maxTuftsPerMesh = 2048;
         var atlases = new Dictionary<int, (UTexture2D? Texture, GrassSlice[] Frames)>();
+        Pal5GrassRandom? grassRandom = Pal5GrassRandom.Load(data.Vfs);
+        if (grassRandom == null)
+            UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", "[pal5] grass randommap missing; using hash fallback");
         int sectionIndex = 0;
         int tufts = 0;
         float sunlight = MathF.Max(-_shadowRay.Y, 0f) * _directStrength;
@@ -1195,19 +1208,29 @@ internal sealed partial class Pal5SceneView : IDisposable
                     Pal5GrassFrame frame = art.Frames[placement.Frame];
                     if (frame.HalfWidth <= 0f || frame.Height <= 0f) continue;
 
-                    // The original stores one tuft per entry, at a terrain vertex
-                    // with +/- half a cell of horizontal jitter and a 4u root inset.
-                    uint salt = Hash(seed, (uint)placement.Vertex, (uint)i);
+                    // Retail picks the tuft offsets from randommap.tga (alpha
+                    // bytes at 4 * vertex): X/Z jitter, height and yaw. The
+                    // jitter range is (rand - 0.5) * 10 (±5), not a full cell.
+                    float jitterX, jitterZ, heightRandom, yawRandom;
+                    if (grassRandom == null || !grassRandom.TryGet(placement.Vertex,
+                            out jitterX, out jitterZ, out heightRandom, out yawRandom))
+                    {
+                        uint salt = Hash(seed, (uint)placement.Vertex, (uint)i);
+                        jitterX = Frac(Hash(salt, 41, 7));
+                        jitterZ = Frac(Hash(salt, 53, 11));
+                        heightRandom = Frac(Hash(salt, 5, 9));
+                        yawRandom = Frac(Hash(salt, 7, 3));
+                    }
                     const float cell = Pal5TerrainFile.CellWorldSize;
-                    var local = new Vector2(
-                        (placement.Vertex % Pal5TerrainFile.PatchEdge + Frac(Hash(salt, 41, 7)) - 0.5f) * cell,
-                        (placement.Vertex / Pal5TerrainFile.PatchEdge + Frac(Hash(salt, 53, 11)) - 0.5f) * cell);
-                    FVector root = Pal5ToUnreal(patch.MinX + local.X, patch.Heights[placement.Vertex] - 4f,
-                        patch.MinZ + local.Y);
-                    float yawRandom = Frac(Hash(salt, 7, 3));
+                    float jitterRange = cell * 0.5f;
+                    float x = patch.MinX + placement.Vertex % Pal5TerrainFile.PatchEdge * cell +
+                              (jitterX - 0.5f) * jitterRange;
+                    float z = patch.MinZ + placement.Vertex / Pal5TerrainFile.PatchEdge * cell +
+                              (jitterZ - 0.5f) * jitterRange;
+                    FVector root = Pal5ToUnreal(x, patch.Heights[placement.Vertex] - 4f, z);
                     float yaw = yawRandom * MathF.Tau;
-                    float windWeight = 0.5f + 0.5f * yawRandom;
-                    float height = frame.Height + 10f * Frac(Hash(salt, 5, 9));
+                    float windWeight = Math.Clamp(yawRandom, 0.5f, 1f);
+                    float height = frame.Height + 10f * heightRandom;
                     for (int plane = 0; plane < 3; plane++)
                     {
                         AddBladeQuad(section, root, atlases[textureId].Frames[placement.Frame], height,
@@ -1438,8 +1461,13 @@ internal sealed partial class Pal5SceneView : IDisposable
             var beams = new List<StaticSection>();
             var spray = new List<Pal5Spray>();
             Pal5AssetItem item = data.FindAsset(assetId)!;
-            Rotor? rotor = clumps.Count == 1 && clumps[0].Geometries.Any(g => g.Extensions.Any(x => x.Type == 0x116))
-                ? ReadRotor(data, item, bytes) : null;
+            Vector3 root = clumps.Count == 1 && clumps[0].Frames.Count > 0
+                ? Pal5DffUtil.Vector(clumps[0].Frames[0].Position) : Vector3.Zero;
+            Rotor? rotor = null;
+            AnimatedProp? animated = null;
+            if (clumps.Count == 1 && (item.PropAnimation != null ||
+                    clumps[0].Geometries.Any(g => g.Extensions.Any(x => x.Type == 0x116))))
+                (rotor, animated) = ReadPropAnimation(data, item, bytes, root);
             var tracks = new Dictionary<string, Vector2>();
             if (item.UvAnimationPath.Length > 0 && data.Vfs.Exists("/Model/" + item.UvAnimationPath))
             {
@@ -1453,10 +1481,20 @@ internal sealed partial class Pal5SceneView : IDisposable
                     DffGeometry geometry = clump.Geometries[atomic.Geometry];
                     // Rocks and fences can have textured helper hulls. Drawing
                     // the [^~] fence hull turns the open railing into a wall.
+                    // [ST] prt geometry is a flat shadow decal (often a
+                    // collapsed UV row); drawing it as a textured surface put
+                    // a huge wood-striped disc above the waterside stones.
                     if (geometry.UserData.Any(array => array.Strings.Any(name =>
                             name.StartsWith("[^]", StringComparison.Ordinal) ||
-                            name.StartsWith("[^~]", StringComparison.Ordinal)))) continue;
-                    if (rotor != null && geometry.Extensions.Any(x => x.Type == 0x116)) continue;
+                            name.StartsWith("[^~]", StringComparison.Ordinal) ||
+                            name.StartsWith("[ST]", StringComparison.Ordinal)))) continue;
+                    // AnimatedProp owns every section the actor model can
+                    // render; skip only those to avoid a duplicate bind pose
+                    // while keeping non-actor helper geometry static.
+                    bool actorSection = geometry.Vertices.Count == geometry.VertexCount &&
+                        geometry.Triangles.Count != 0 && geometry.TexCoords.Count != 0;
+                    if ((rotor != null && geometry.Extensions.Any(x => x.Type == 0x116)) ||
+                        (animated != null && actorSection)) continue;
                     Matrix4x4 frame = Pal5DffUtil.FrameWorld(clump.Frames, atomic.Frame);
                     foreach (var ext in atomic.Extensions)
                         if (Pal5Spray.Read(bytes, ext, frame) is { } emitter) spray.Add(emitter);
@@ -1514,9 +1552,7 @@ internal sealed partial class Pal5SceneView : IDisposable
                     ? Merge(existing, section) : section;
             }
 
-            Vector3 root = clumps.Count == 1 && clumps[0].Frames.Count > 0
-                ? Pal5DffUtil.Vector(clumps[0].Frames[0].Position) : Vector3.Zero;
-            var model = new StaticModel([.. merged.Values, .. beams], cards, spray, rotor, root);
+            var model = new StaticModel([.. merged.Values, .. beams], cards, spray, rotor, animated, root);
             _models[assetId] = model;
             return model;
 
@@ -1741,6 +1777,7 @@ internal sealed partial class Pal5SceneView : IDisposable
         _grassSteps = null;
         _rotors.Clear();
         ClearButterflies();
+        ClearAnimatedProps();
         _waterCards = _sprayCount = 0;
         _buildPhase = BuildPhase.Idle;
         _buildData = null;
@@ -1816,7 +1853,7 @@ internal sealed partial class Pal5SceneView : IDisposable
     internal static float Pal5Yaw(float x, float z) => -MathF.Atan2(x, z) * (180f / MathF.PI);
 
     private sealed class StaticModel(List<StaticSection> sections, List<Pal5TreeCard> cards,
-        List<Pal5Spray> spray, Rotor? rotor, Vector3 root)
+        List<Pal5Spray> spray, Rotor? rotor, AnimatedProp? animated, Vector3 root)
     {
         public Plant? CameraPlant { get; set; }
         public Vector3 Root { get; } = root;
@@ -1824,6 +1861,7 @@ internal sealed partial class Pal5SceneView : IDisposable
         public List<Pal5TreeCard> Cards { get; } = cards;
         public List<Pal5Spray> Spray { get; } = spray;
         public Rotor? Rotor { get; } = rotor;
+        public AnimatedProp? AnimatedProp { get; } = animated;
     }
 
     private sealed class StaticSection

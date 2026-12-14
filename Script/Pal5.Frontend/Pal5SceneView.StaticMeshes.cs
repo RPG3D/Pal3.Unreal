@@ -70,7 +70,7 @@ internal sealed partial class Pal5SceneView
 
         // Never split a model that mixes transparent, moving or leaf-card
         // sections. The original path maintains their ordering and pivots.
-        if (model.Cards.Count != 0 || model.Spray.Count != 0 || model.Rotor != null ||
+        if (model.Cards.Count != 0 || model.Spray.Count != 0 || model.Rotor != null || model.AnimatedProp != null ||
             model.Sections.Count == 0 || path.StartsWith("Effect/", StringComparison.OrdinalIgnoreCase) ||
             model.Sections.Any(s => s.BeamFrame != null || s.Flow != null || s.ScanUv.Length != 0 ||
                 s.Tint.Length != 0 || s.Triangles.Length == 0))

@@ -42,7 +42,7 @@
 
 ### 手动移动、脚本采高与镜头
 
-- 本传移动状态初始化 0x7BA8C0、0x7BA950 读取同一角色倍率，步行和跑步基值分别为 40、100。目标点移动 0x7BB430、0x7BB4E0 同样使用这两档。角色初始化 0x7A6FD0 设倍率 1。已核对的本传脚本中，雪石路 `xueshilu.lua` 设置 1.2。这里是静态推导，未对原版实机计时。移植版按手感取本传满杆 120，前传仍为 165。手动移动按杆量线性缩放，超过 0.6 播放跑步。脚本速度独立。
+- 本传移动状态初始化 0x7BA8C0、0x7BA950 读取同一角色倍率，步行和跑步基值分别为 40、100。目标点移动 0x7BB430、0x7BB4E0 同样使用这两档。角色初始化 0x7A6FD0 设倍率 1。已核对的本传脚本中，雪石路 `xueshilu.lua` 设置 1.2。这里是静态推导，未对原版实机计时。移植版按手感取本传满杆 120，前传仍为 165。手动移动按杆量线性缩放，超过 0.6 播放跑步。脚本 NPC 速度独立：`npc.SetSpeed(handle, value)` 在原版 CCharacter +0x408（`sub_7DFEA0`）保存原始倍率（默认 1），目标点移动的步行/跑步状态再乘 40/100（`sub_7BB430`/`sub_7BB4E0`）；移植版 `Speed` 同样是倍率，步行=40×倍率、跑步/FloatTo=100×倍率，巡逻按步行速度。此前移植误把 `SetSpeed` 乘 60 且默认速度写成 90，导致 NPC 约为原版 1.5–2.25 倍速，2026-12-14 已按原版反汇编修正。
 - 不指定 Y 的脚本定位在有通行网格的室外，补查 CTR 朝上的 kind 2 支撑面。移动中按脚下高度逐步取样，避免从桥底线性插值到岸上。室内保留 DFF 地板，浮空与显式三维坐标独立。初次定位时重叠可行走层仍可能选错楼层。
 - [跟随镜头](../../Script/Pal5.Frontend/Pal5SceneView.Camera.cs) 用 CTR、树冠卡片范围和植被模型的局部空间三角形检测遮挡，复用 `StaticBvh`。收缩和回拉都做指数过渡（拉近 4.5/s、拉远 1.6/s，参数取自仙剑四的跟随臂；遮挡出现后保持 0.4s 才允许回拉，避免树干、树冠边缘抖动导致镜头抽动）。不回写 Lua 相机或改变移动方向。树叶范围未精确采样风摆和纹理透明度。GameHost 的 `camera-avoid off/on` 可同机位对比，`arm` 为实际距离比例，`clear` 为未缓动的碰撞安全值（`arm` 与 `clear` 的差即为过渡中的量）。`status` 的 `eye/look` 是未经避障处理的逻辑镜头。
 
@@ -54,6 +54,22 @@
 - `Effect/LHuiling/EX_hudie0N_path[_long].dff`：不可见导引架（几何无 UV，静态路径不产生 section），2 骨骼，ANM 0 号动作 30/60 s 循环。`boneframes=[1,2]`，track 0 的平移是一条飞行回路，父帧 0 带旋转基（约 11 单位抬高），关键帧间隔不均匀，原版本来就有快速折返段。
 
 [Pal5SceneView.Butterflies.cs](../../Script/Pal5.Frontend/Pal5SceneView.Butterflies.cs) 在物件阶段结束时扫描 `_buildNodes`，按翅膀模型把所有实例合并成一个 CPU deforming mesh（本传地图 14 = 3 个 mesh / 129 只，其中 72 只沿导引飞行；地图 24 = 2 / 15；地图 7 = 2 / 5）。姿势在构建时按 24 帧预采样；每帧叠加导引 track 0 的平移（先乘父帧绑定世界），NOD 缩放/旋转仍走 `Pal5DffUtil.NodeMatrix`，翅膀模型与导引共用同一 `Material` 缓存键。实例相位由节点坐标生成的确定性哈希给出，避免整群同步扇动。`butterflies` 诊断命令输出 `groups/butterflies/path/probe/flap`：`probe` 是最后一只导引蝴蝶的 PAL 坐标，`flap` 是第一组首顶点的 UE 坐标，用于确认运动；导引架本身不再产生静态网格。
+
+### 蒙皮场景摆件动画（旗帜等）
+
+`zs_shiliqizi03_ani.dff` 等场景摆件带 HAnim 骨架、skin 和同名 `.anm`。此前只有单个骨骼的刚性转轴（水车 2807）会走 `Rotor`，其余蒙皮几何在静态构建里停在绑定姿势，例如狂风寨 7 面旗帜 `3744` 不动。
+
+- `Pal5RoleIndex` 在唯一动画路径与模型同名 `.anm` 匹配时同时保存 `Pal5AnimationBinding`（`PropAnimation`，含 `Speed`/`Loop`）。`Pal5SceneView.ReadModel` 对 `BuildingP5/` 与前传 `BuildingP5W/` 的这类模型先尝试 `TryReadRotor`；失败则保留 `AnimatedProp`（模型、clip、速度、循环与根帧），静态路径跳过其 actor 几何，避免在绑定姿势上重复绘制。只有 rigid attachment frame、没有 skin 扩展的摆件（如明州雕像/伞）也走同一路径。
+- [Pal5SceneView.AnimatedProps.cs](../../Script/Pal5.Frontend/Pal5SceneView.AnimatedProps.cs) 在物件阶段结束时按资产汇总 NOD 实例，每个蒙皮 section 合成一个 CPU deforming mesh（与蝴蝶相同的 `AttachDeformingMesh`/`UpdateDeformingMesh`），`UpdateSceneMotion` 每帧按 `speed` 和 `loop` 采样 `Pal5ActorModel.SamplePositions` 并变换各实例。`[pal5] animated prop <id> ...: instances=N sections=M` 可在日志核对；2026-12-15 狂风寨 3744 为 7 个实例、3 个 section，2.67 s 循环 ×0.86，PC 两帧差分确认旗面摆动。`TryPlaceStatic` 拒绝带 `AnimatedProp` 的模型，保持 NOD 变换与裁剪。
+- DFF 的 `[ST]` 几何是阴影贴片（常为扁多边形、UV 塌缩到一行、顶点色为黑），不能按普通纹理面绘制。原先把 `zs_shuiyuanshitou` 的 `[ST]` 8 边形画成石头纹理的一行拉伸，形成悬空的木纹大椭圆；现在与 `[^]`、`[^~]` 辅助几何一起跳过。狂风寨/苍木山/猿啼峰共用这些石头模型。
+
+### 地形草丛散布（randommap）
+
+`.mp` 每个 Patch 的尾部按 `(vertexIndex, frameIndex)` 存草丛条目；顶点在 Patch 内按 `j + 17 * i` 排列，世界位置为 `(MinX + j*20, Heights[vertex] - 4, MinZ + i*20)`，每丛 3 个 60° 相交的片，宽 `2W`、高 `H + 0..10`（`W`/`H` 取 `G_textureConfig.ini` 对应 `T#` 的 `T#W`/`T#H`）。
+
+- 原版散布随机数不在 `.mp` 里，而在 `Texture/shader/randommap.tga`。原版 `sub_6D7860` 加载该 256×256 TGA 时，循环里四次写数组都用了同一个字节下标，最终只保留最后一个字节（alpha 通道）；草丛生成器 `sub_6D4510` 再按 `4 * vertexIndex` 取连续 4 字节，依次作为 X 抖动、Z 抖动、高度随机、yaw 随机。
+- 水平抖动为 `(rand - 0.5) * 10`（±5 单位，`sub_6D3D80` 把该范围初值设为 10），高度为 `H + 10 * randH`，yaw 为 `randYaw * 2π`，风权重为 `clamp(randYaw, 0.5, 1)`。[Pal5GrassRandom](../../Script/Pal5.Core/Formats/Pal5GrassRandom.cs) 读取 `randommap.tga`，`Pal5SceneView.BuildGrass` 据此计算位置；文件缺失时回退到确定性哈希。
+- 此前移植版用自定义哈希且把 `(rand - 0.5)` 乘了整格 20（±10），苍木山剧情点 7002 的高草被挪到镜头与马成之间挡住 NPC。修正后对照原版 trace 的草顶点缓冲切片（调用 31851932，68 丛 26112 字节）逐丛误差 < 0.001 单位；本地 1280×720 截图 `Saved/Review/Pal5FixVerify/ma_grassfix.png` 与原版最后一帧一致，马成清晰可见。
 
 ## 验证
 

@@ -37,8 +37,10 @@ namespace Pal5.Core.Game
         public int NpcId { get; init; }
         public Dictionary<int, int>? RefItems { get; internal set; }
         public Vector3? MoveTarget;
-        public float Speed = 90f;
+        /// <summary>Script speed multiplier from npc.SetSpeed (retail default 1).</summary>
+        public float Speed = 1f;
         internal float MoveSpeed;
+        internal bool MoveRun;
         internal bool FloatingMove;
         public int Appear;
         internal Vector2? TurnTarget;
@@ -749,6 +751,14 @@ namespace Pal5.Core.Game
             npc.Position = new Vector3((float)x, (float)y, (float)z);
         }
 
+        // Retail CCharacter stores npc.SetSpeed as a multiplier at +0x408 and
+        // the walk/run target states scale it by 40/100 units per second.
+        private const float NpcWalkBaseSpeed = 40f;
+        private const float NpcRunBaseSpeed = 100f;
+
+        private static float NpcMoveSpeedUnits(Pal5NpcState npc, bool run) =>
+            (run ? NpcRunBaseSpeed : NpcWalkBaseSpeed) * MathF.Max(0f, npc.Speed);
+
         public void NpcMoveTo(double handle, double x, double z, bool run, bool backwards = false)
         {
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
@@ -758,7 +768,8 @@ namespace Pal5.Core.Game
             if (!backwards) npc.Facing = NormalizeFacing(fx - npc.Position.X, fz - npc.Position.Z);
             npc.FloatingMove = false;
             npc.MoveTarget = new Vector3(fx, Scene?.ActorHeightAt(fx, fz) ?? 0f, fz);
-            npc.MoveSpeed = run ? MathF.Max(npc.Speed, 150f) : npc.Speed;
+            npc.MoveRun = run;
+            npc.MoveSpeed = NpcMoveSpeedUnits(npc, run);
             PlayAnimation(npc, run ? 202 : 201, moving: true);
         }
 
@@ -810,7 +821,8 @@ namespace Pal5.Core.Game
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
             npc.FloatingMove = true;
             npc.MoveTarget = new Vector3((float)x, (float)y, (float)z);
-            npc.MoveSpeed = MathF.Max(npc.Speed, 150f);
+            npc.MoveRun = true;
+            npc.MoveSpeed = NpcMoveSpeedUnits(npc, true);
             // FloatTo often follows an explicit flying animation.
             if (npc.MovingAnimation || npc.Animation == npc.IdleAnimation)
                 PlayAnimation(npc, 202, moving: true);
@@ -863,7 +875,9 @@ namespace Pal5.Core.Game
 
         public void NpcSetSpeed(double handle, double speed)
         {
-            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) npc.MoveSpeed = npc.Speed = (float)speed * 60f;
+            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
+            npc.Speed = MathF.Max(0f, (float)speed);
+            npc.MoveSpeed = NpcMoveSpeedUnits(npc, npc.MoveRun);
         }
 
         public void NpcAddPatrolPoint(double handle, double x, double z, double wait)
@@ -923,7 +937,8 @@ namespace Pal5.Core.Game
             npc.Facing = NormalizeFacing(point.X - npc.Position.X, point.Y - npc.Position.Z);
             npc.FloatingMove = false;
             npc.MoveTarget = new Vector3(point.X, Scene?.ActorHeightAt(point.X, point.Y) ?? 0f, point.Y);
-            npc.MoveSpeed = npc.Speed;
+            npc.MoveRun = false;
+            npc.MoveSpeed = NpcMoveSpeedUnits(npc, false);
             npc.PatrolLegActive = true;
             PlayAnimation(npc, 201, moving: true);
         }
