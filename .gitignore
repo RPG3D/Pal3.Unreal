@@ -165,3 +165,5 @@ __pycache__/
 
 # UnrealSharp user-solution stamp (generated next to ManagedSharpDemo.sln)
 Script/ManagedSharpDemo.sln.projects.json
+# Generated PAL5 solution artifact
+Script/ManagedSharpDemo.sln.pal5-generated
