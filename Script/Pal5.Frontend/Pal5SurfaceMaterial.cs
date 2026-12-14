@@ -2,6 +2,7 @@ using UnrealSharp.Core;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
 using Pal5.Core.Formats;
+using Pal5.Core.Game;
 using System.Numerics;
 
 namespace ManagedSharpDemo;
@@ -22,6 +23,8 @@ internal static class Pal5SurfaceMaterial
         bool lit = Environment.GetEnvironmentVariable("PAL5_LIT") != "0";
         string name = variant switch
         {
+            "actor" => "M_Pal5Actor",
+            "actorEdge" => "M_Pal5ActorEdge",
             "sky" => "M_Pal5Sky",
             "beam" => "M_Pal5Beam",
             "titleFlow" => "M_Pal5TitleFlow",
@@ -29,7 +32,9 @@ internal static class Pal5SurfaceMaterial
             "falls" => "M_Pal5Falls",
             "spray" => "M_Pal5Spray",
             "tree" => "M_Pal5Tree",
-            "masked" => lit ? "M_Pal5MaskedLit" : "M_Pal5Masked",
+            "masked" => lit
+                ? (normal != null ? "M_Pal5MaskedLitNormal" : "M_Pal5MaskedLit")
+                : "M_Pal5Masked",
             "translucent" => "M_Pal5Trans",
             _ => lit
                 ? (normal != null ? "M_Pal5SurfaceLitNormal" : "M_Pal5SurfaceLit")
@@ -91,7 +96,8 @@ internal static class Pal5SurfaceMaterial
     /// original 512px terrain detail at the cost of four samples per pixel.
     /// </summary>
     public static UMaterialInstanceDynamic? CreateTerrainSplat(
-        IReadOnlyList<UTexture2D?> layers, UTexture2D weightMap, Vector3 ambient, Vector3 fill, float directStrength)
+        IReadOnlyList<UTexture2D?> layers, UTexture2D weightMap, Vector3 ambient, Vector3 fill,
+        float directStrength, Vector3 sunColor)
     {
         UMaterialInterface? parent = UObject.StaticLoadObject<UMaterialInterface>(
             "/Game/PAL5/Materials/M_Pal5TerrainSplat.M_Pal5TerrainSplat");
@@ -105,9 +111,32 @@ internal static class Pal5SurfaceMaterial
         }
 
         material.SetTextureParameterValue(new FName("WeightMap"), weightMap);
-        material.SetScalarParameterValue(new FName("DirectStrength"), directStrength);
+        material.SetVectorParameterValue(new FName("TerrainSun"),
+            new FLinearColor(sunColor.X * directStrength, sunColor.Y * directStrength, sunColor.Z * directStrength, 1f));
         ApplySceneLight(material, ambient, fill);
         return material;
+    }
+
+    public static void ApplySkinLighting(UMaterialInstanceDynamic material, Pal5Scene map,
+        uint color, Pal5DffSurface surface, bool normal)
+    {
+        Vector3 sun = (map.Env?.SunColor ?? Vector3.One) * Math.Clamp(map.Info?.DLit ?? 0.6f, 0f, 2f);
+        Vector3 toSun = -(map.Env?.SunRay ?? -Vector3.UnitY);
+        Vector3 projected = -(map.Env?.ShadowRay ?? -Vector3.UnitY);
+        // Tagged parts use RW RGBA. Other skinned MatFX draws use ENV RGB
+        // without multiplying by the terrain ambient (retail draw 137717695).
+        Vector3 floor = surface.MaterialFloor
+            ? new Vector3(color & 255, (color >> 8) & 255, (color >> 16) & 255) / 255f
+            : map.Env?.Ambient ?? Vector3.One;
+        material.SetVectorParameterValue(new FName("ActorFloor"), new FLinearColor(floor.X, floor.Y, floor.Z, 1));
+        material.SetVectorParameterValue(new FName("SunRGB"), new FLinearColor(sun.X, sun.Y, sun.Z, 1));
+        material.SetVectorParameterValue(new FName("ToSun"), new FLinearColor(toSun.Z, -toSun.X, toSun.Y, 0));
+        material.SetVectorParameterValue(new FName("ToShadowLight"),
+            new FLinearColor(projected.Z, -projected.X, projected.Y, 0));
+        material.SetVectorParameterValue(new FName("ActorGloss"), new FLinearColor(
+            normal ? surface.Specular : 0, surface.Exponent, normal ? 1 : 0, surface.AlphaSpecular ? 1 : 0));
+        material.SetScalarParameterValue(new FName("AlphaCut"), surface.SoftEdge ? 250f / 255 : 200f / 255);
+        ApplyDistanceFog(material, map);
     }
 
     public static void ApplySceneLight(UMaterialInterface material, Vector3 ambient, Vector3 fill)
@@ -120,15 +149,14 @@ internal static class Pal5SurfaceMaterial
         mid.SetVectorParameterValue(new FName("SceneFill"), new FLinearColor(fill.X, fill.Y, fill.Z, 1f));
     }
 
-    public static void ApplyPropFog(UMaterialInterface material, Pal5EnvFile env, float range)
+    public static void ApplyDistanceFog(UMaterialInterface material, Pal5Scene? scene)
     {
-        if (material is not UMaterialInstanceDynamic mid) return;
-        float start = env.FogParamA * range;
-        float length = (env.FogParamB - env.FogParamA) * range;
-        if (!float.IsFinite(start + length) || length < 1f) return;
+        if (material is not UMaterialInstanceDynamic mid || scene?.Info?.UseFog != 0 ||
+            scene.Env is not { } env || scene.FogRange is not { } range ||
+            Environment.GetEnvironmentVariable("PAL5_DISABLE_FOG") == "1") return;
         mid.SetVectorParameterValue(new FName("PropFog"),
             new FLinearColor(env.FogColor.X, env.FogColor.Y, env.FogColor.Z, 1));
-        mid.SetVectorParameterValue(new FName("FogSpan"), new FLinearColor(start, 1f / length, 0, 0));
+        mid.SetVectorParameterValue(new FName("FogSpan"), new FLinearColor(range.Start, 1f / (range.End - range.Start), 0, 0));
     }
 
     public static UMaterialInstanceDynamic? CreateGrass(UTexture2D diffuse, float shade, float sunGain, bool edge)

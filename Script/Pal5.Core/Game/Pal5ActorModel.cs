@@ -6,12 +6,14 @@ namespace Pal5.Core.Game
     using System.Linq;
     using System.Numerics;
     using Pal4.Core.Formats;
+    using Pal5.Core.Formats;
 
     internal readonly record struct Pal5ActorVertex(Vector3 Position, Vector3 Normal, uint Indices, Vector4 Weights);
 
     public sealed class Pal5ActorSection
     {
         public DffMaterial Material { get; init; } = null!;
+        public Pal5DffSurface Surface { get; init; }
         public Vector2[] Uv { get; init; } = [];
         public int[] Triangles { get; init; } = [];
         public Vector3[] Positions { get; init; } = [];
@@ -120,16 +122,16 @@ namespace Pal5.Core.Game
                 int attachment = skinChunk == null && atomic.Frame >= 0 && atomic.Frame < clump.Frames.Count
                     ? atomic.Frame : -1;
 
-                var builders = new Dictionary<(string Texture, string Mask, uint Color), SectionBuilder>();
+                // Two parts of the same atlas can use different MatFX and prt data.
+                var builders = new Dictionary<ushort, SectionBuilder>();
                 foreach ((ushort a, ushort b, ushort c, ushort materialIndex) in geometry.Triangles)
                 {
                     if (materialIndex >= geometry.Materials.Count) continue;
                     DffMaterial material = geometry.Materials[materialIndex];
-                    var key = (material.TextureName, material.AlphaTextureName, material.Color);
-                    if (!builders.TryGetValue(key, out SectionBuilder? builder))
+                    if (!builders.TryGetValue(materialIndex, out SectionBuilder? builder))
                     {
                         builder = new SectionBuilder(material);
-                        builders.Add(key, builder);
+                        builders.Add(materialIndex, builder);
                     }
 
                     AddVertex(a, builder);
@@ -139,7 +141,7 @@ namespace Pal5.Core.Game
 
                 foreach (SectionBuilder builder in builders.Values)
                 {
-                    sections.Add(builder.Build(inverseBind, attachment));
+                    sections.Add(builder.Build(data, inverseBind, attachment));
                 }
 
                 void AddVertex(ushort index, SectionBuilder builder)
@@ -424,10 +426,11 @@ namespace Pal5.Core.Game
             public List<Vector2> Uv { get; } = new();
             public List<int> Indices { get; } = new();
 
-            public Pal5ActorSection Build(Matrix4x4[] inverseBind, int attachment) =>
+            public Pal5ActorSection Build(byte[] data, Matrix4x4[] inverseBind, int attachment) =>
                 new()
                 {
                     Material = Material,
+                    Surface = inverseBind.Length == 0 ? default : Pal5DffSurface.Read(data, Material),
                     Vertices = Vertices.ToArray(),
                     Uv = Uv.ToArray(),
                     Triangles = Indices.ToArray(),

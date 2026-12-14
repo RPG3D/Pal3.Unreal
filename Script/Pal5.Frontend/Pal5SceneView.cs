@@ -20,13 +20,13 @@ internal sealed partial class Pal5SceneView : IDisposable
     // Many buildings share the same DDS. Cache the resolved file, keeping
     // normal maps separate because their upload uses a different color space.
     private readonly Pal5DdsBatch _textures = new();
-    public Pal5TextureCache CreateActorCache() => new(_textures);
+    public Pal5TextureCache CreateActorCache(Pal5Scene scene) => new(_textures, scene);
     private readonly Dictionary<string, UTexture2D?> _normalTextures = new(StringComparer.OrdinalIgnoreCase);
     public int SurfaceTextureCount => _textures.Count;
     public int CompressedCount => _textures.Compressed;
     private int TotalTextures => _ownedTextures.Count + _textures.Count;
     public int NormalTextureCount => _normalTextures.Count;
-    private readonly Dictionary<(string ModelPath, string Texture, string Variant), (UMaterialInterface Material, bool Scroll, bool Opaque)> _materials = new();
+    private readonly Dictionary<(string ModelPath, string Texture, string Variant, string? Normal), (UMaterialInterface Material, bool Scroll, bool Opaque)> _materials = new();
     private readonly List<UTexture2D> _ownedTextures = new();
     private readonly Dictionary<int, UTexture2D?> _terrainTextures = new();
     private readonly Dictionary<(UTexture2D Weights, int A, int B, int C, int D), UMaterialInterface> _splats = new();
@@ -564,8 +564,13 @@ internal sealed partial class Pal5SceneView : IDisposable
                 {
                     var layers = new UTexture2D?[4];
                     for (int i = 0; i < 4; i++) layers[i] = LoadTerrainTexture(data, ids[i]);
-                    material = Pal5SurfaceMaterial.CreateTerrainSplat(layers, weights, _sceneAmbient, _sceneFill, _directStrength);
-                    if (material != null) _splats.Add(key, material);
+                    material = Pal5SurfaceMaterial.CreateTerrainSplat(layers, weights, _sceneAmbient, _sceneFill,
+                        _directStrength, _buildScene?.Env?.SunColor ?? Vector3.One);
+                    if (material != null)
+                    {
+                        Pal5SurfaceMaterial.ApplyDistanceFog(material, _buildScene);
+                        _splats.Add(key, material);
+                    }
                 }
                 usedSplat = material != null;
                 splatLayers = splatData.Layers;
@@ -578,6 +583,7 @@ internal sealed partial class Pal5SceneView : IDisposable
             _ownedTextures.Add(texture);
             material = Pal5SurfaceMaterial.Create("surface", texture);
             Pal5SurfaceMaterial.ApplySceneLight(material, _sceneAmbient, _sceneFill);
+            Pal5SurfaceMaterial.ApplyDistanceFog(material, _buildScene);
         }
 
         if (_terrainSections == 0)
@@ -1047,7 +1053,7 @@ internal sealed partial class Pal5SceneView : IDisposable
                 uv.Add(new FVector2D(section.Uv[i].X, section.Uv[i].Y));
             }
             var tangents = BuildTangents(vertices, normals, uv, section.Triangles);
-            var material = Material(data, path, new StaticSection { Material = section.Material }, rigid: true).Material;
+            var material = Material(data, path, new StaticSection { Material = section.Material, NormalMap = section.Surface.NormalMap }, rigid: true).Material;
             batch.Add(material, vertices, section.Triangles, uv, normals, tangents);
         }
         if (batch.Sections == 0) return;
@@ -1213,13 +1219,8 @@ internal sealed partial class Pal5SceneView : IDisposable
                 var material = Pal5SurfaceMaterial.CreateGrass(texture, floor, sunGain, edge: false)
                     ?? Pal5SurfaceMaterial.Create("masked", texture);
                 var edge = Pal5SurfaceMaterial.CreateGrass(texture, floor, sunGain, edge: true);
-                if (scene.Info?.UseFog == 0 && scene.Env is { } env &&
-                    Environment.GetEnvironmentVariable("PAL5_DISABLE_FOG") != "1")
-                {
-                    float range = scene.Info.VisLenScale ?? 3600f;
-                    Pal5SurfaceMaterial.ApplyPropFog(material, env, range);
-                    if (edge != null) Pal5SurfaceMaterial.ApplyPropFog(edge, env, range);
-                }
+                Pal5SurfaceMaterial.ApplyDistanceFog(material, scene);
+                if (edge != null) Pal5SurfaceMaterial.ApplyDistanceFog(edge, scene);
                 foreach (GrassSection section in batches)
                 {
                     if (section.Vertices.Count == 0) continue;
@@ -1386,9 +1387,7 @@ internal sealed partial class Pal5SceneView : IDisposable
         var texture = _textures.Get(data, data.ResolveTexturePath(string.Empty, atlas)).Texture;
         if (texture == null) return;
         var material = Pal5SurfaceMaterial.Create("tree", texture);
-        if (_buildScene?.Info?.UseFog == 0 && _buildScene.Env is { } env &&
-            Environment.GetEnvironmentVariable("PAL5_DISABLE_FOG") != "1")
-            Pal5SurfaceMaterial.ApplyPropFog(material, env, _buildScene.Info.VisLenScale ?? 3600f);
+        Pal5SurfaceMaterial.ApplyDistanceFog(material, _buildScene);
         material.SetVectorParameterValue(new UnrealSharp.Core.FName("ToSun"), Basis(-_directRay * (0.6f * _directStrength)));
         material.SetVectorParameterValue(new UnrealSharp.Core.FName("ShadowRight"), Basis(_shadowRight));
         material.SetVectorParameterValue(new UnrealSharp.Core.FName("ShadowUp"), Basis(_shadowUp));
@@ -1470,16 +1469,16 @@ internal sealed partial class Pal5SceneView : IDisposable
                         continue;
                     }
 
-                    var builders = new Dictionary<(string Texture, string Mask, uint Color), SectionBuilder>();
+                    var builders = new Dictionary<ushort, SectionBuilder>();
                     foreach ((ushort a, ushort b, ushort c, ushort materialIndex) in geometry.Triangles)
                     {
                         if (materialIndex >= geometry.Materials.Count) continue;
                         DffMaterial material = geometry.Materials[materialIndex];
-                        var key = (material.TextureName, material.AlphaTextureName, material.Color);
-                        if (!builders.TryGetValue(key, out SectionBuilder? builder))
+                        if (!builders.TryGetValue(materialIndex, out SectionBuilder? builder))
                         {
-                            builder = new SectionBuilder(material);
-                            builders.Add(key, builder);
+                            string? normal = Pal5DffSurface.Read(bytes, material, skinned: false).NormalMap;
+                            builder = new SectionBuilder(material, normal);
+                            builders.Add(materialIndex, builder);
                         }
 
                         builder.Add(a);
@@ -1501,11 +1500,11 @@ internal sealed partial class Pal5SceneView : IDisposable
                 }
             }
 
-            var merged = new Dictionary<(string Texture, string Mask, uint Color, Vector2? Flow), StaticSection>();
+            var merged = new Dictionary<(string Texture, string Mask, uint Color, Vector2? Flow, string? Normal), StaticSection>();
             foreach (StaticSection section in sections)
             {
                 if (section.Material.TextureName.Length == 0) continue;
-                var key = (section.Material.TextureName, section.Material.AlphaTextureName, section.Material.Color, section.Flow);
+                var key = (section.Material.TextureName, section.Material.AlphaTextureName, section.Material.Color, section.Flow, section.NormalMap);
                 merged[key] = merged.TryGetValue(key, out StaticSection? existing)
                     ? Merge(existing, section) : section;
             }
@@ -1609,21 +1608,25 @@ internal sealed partial class Pal5SceneView : IDisposable
         };
     }
 
-    private UTexture2D? LoadNormalTexture(Pal5GameData data, string modelPath, string textureName)
+    private UTexture2D? LoadNormalTexture(Pal5GameData data, string modelPath, string textureName, string? declared)
     {
+        if (declared != null) return Lookup(declared);
         if (string.IsNullOrEmpty(textureName)) return null;
         string lower = textureName.ToLowerInvariant();
         if (lower.EndsWith("_nrm") || lower.EndsWith("_n")) return null;
         string normalized = textureName.Replace('\\', '/');
         if (normalized.StartsWith("Texture/", StringComparison.OrdinalIgnoreCase))
             normalized = normalized[8..];
-        foreach (string suffix in new[] { "_NRM", "_N" })
+        // A material may intentionally use another atlas's normal map.
+        // Only try legacy suffixes if there is no MatFX binding.
+        return Lookup(normalized + "_NRM") ?? Lookup(normalized + "_N");
+
+        UTexture2D? Lookup(string candidate)
         {
-            string candidate = normalized + suffix;
             string? path;
             using (Pal5LoadProfile.Measure("Pal5.Load.NormalPath", candidate))
                 path = data.ResolveTexturePath(modelPath, candidate);
-            if (path == null) continue;
+            if (path == null) return null;
             if (!_normalTextures.TryGetValue(path, out var texture))
             {
                 try { texture = UploadLinearTexture(data, path); }
@@ -1633,9 +1636,8 @@ internal sealed partial class Pal5SceneView : IDisposable
                 }
                 _normalTextures[path] = texture;
             }
-            if (texture != null) return texture;
+            return texture;
         }
-        return null;
     }
 
     private UTexture2D? UploadLinearTexture(Pal5GameData data, string path)
@@ -1667,7 +1669,7 @@ internal sealed partial class Pal5SceneView : IDisposable
         using var measure = Pal5LoadProfile.Measure("Pal5.Load.Material", modelPath);
         string textureName = section.Material.TextureName;
         string cacheKey = textureName + "|" + section.Material.AlphaTextureName + (section.Tint.Length > 0 ? "|uv" : "");
-        var key = (modelPath, cacheKey, forceVariant ?? (wood ? "wood" : rigid ? "rigid" : string.Empty));
+        var key = (modelPath, cacheKey, forceVariant ?? (wood ? "wood" : rigid ? "rigid" : string.Empty), section.NormalMap);
         // A prepared MID may not yet be bound to a component when UE GC runs.
         if (_materials.TryGetValue(key, out var cached) && cached.Material.IsValid()) return cached;
 
@@ -1693,7 +1695,8 @@ internal sealed partial class Pal5SceneView : IDisposable
             else if (info.Translucent) variant = "translucent";
         }
 
-        UTexture2D? normal = variant == "surface" ? LoadNormalTexture(data, modelPath, textureName) : null;
+        UTexture2D? normal = variant == "surface" || (variant == "masked" && section.NormalMap != null)
+            ? LoadNormalTexture(data, modelPath, textureName, section.NormalMap) : null;
         var material = Pal5SurfaceMaterial.Create(variant, info.Texture, normal);
         if (variant == "titleScan" && LoadSurfaceTexture(data, modelPath, "xingxiangtu").Texture is { } stars)
             material.SetTextureParameterValue(new UnrealSharp.Core.FName("Stars"), stars);
@@ -1705,9 +1708,7 @@ internal sealed partial class Pal5SceneView : IDisposable
                 ? Vector3.Lerp(_sceneAmbient, Vector3.SquareRoot(Vector3.Max(_sceneAmbient, Vector3.Zero)), 0.4f)
                 : _sceneAmbient;
             Pal5SurfaceMaterial.ApplySceneLight(material, rigid ? _rigidAmbient : ambient, rigid ? Vector3.Zero : _sceneFill);
-            if (_buildScene?.Info?.UseFog == 0 && _buildScene.Env is { } env &&
-                Environment.GetEnvironmentVariable("PAL5_DISABLE_FOG") != "1")
-                Pal5SurfaceMaterial.ApplyPropFog(material, env, _buildScene.Info.VisLenScale ?? 3600f);
+            Pal5SurfaceMaterial.ApplyDistanceFog(material, _buildScene);
         }
         return _materials[key] = (material, scroll, variant is "surface" or "masked");
     }
@@ -1791,6 +1792,7 @@ internal sealed partial class Pal5SceneView : IDisposable
         return new StaticSection
         {
             Material = a.Material,
+            NormalMap = a.NormalMap,
             Flow = a.Flow,
             Alpha = [.. a.Alpha, .. b.Alpha],
             ScanUv = [.. a.ScanUv, .. b.ScanUv],
@@ -1821,6 +1823,7 @@ internal sealed partial class Pal5SceneView : IDisposable
     private sealed class StaticSection
     {
         public DffMaterial Material { get; init; } = null!;
+        public string? NormalMap { get; init; }
         public Vector3[] Positions { get; init; } = [];
         public Vector3[] Normals { get; init; } = [];
         public Vector2[] Uv { get; init; } = [];
@@ -1832,7 +1835,7 @@ internal sealed partial class Pal5SceneView : IDisposable
         public Matrix4x4? BeamFrame { get; init; }
     }
 
-    private sealed class SectionBuilder(DffMaterial material)
+    private sealed class SectionBuilder(DffMaterial material, string? normalMap)
     {
         public DffMaterial Material { get; } = material;
         public Dictionary<ushort, int> Offsets { get; } = new();
@@ -1899,6 +1902,7 @@ internal sealed partial class Pal5SceneView : IDisposable
             return new StaticSection
             {
                 Material = Material,
+                NormalMap = normalMap,
                 Alpha = alpha,
                 Flow = flow,
                 BeamFrame = beamFrame,

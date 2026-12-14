@@ -46,6 +46,8 @@ namespace Pal5.Core.Game
     public sealed class Pal5PlayerState : Pal5ActorState
     {
         public Vector3 FormationOffset;
+        internal float BlockedSeconds;
+        internal float RetrySeconds;
     }
 
     public sealed class Pal5DialogState
@@ -413,7 +415,10 @@ namespace Pal5.Core.Game
         {
             _playerMoveTarget = null;
             foreach (var player in _players.Values)
+            {
+                player.BlockedSeconds = player.RetrySeconds = 0;
                 if (player.MovingAnimation) PlayAnimation(player, player.IdleAnimation);
+            }
         }
 
         public bool PlayerControlled { get; private set; }
@@ -481,10 +486,10 @@ namespace Pal5.Core.Game
         public Pal5MapEvent? MovePlayer(Vector2 input, float dt)
         {
             if (!CanExplore || Scene == null || !_players.TryGetValue(1, out var actor)) return null;
+            dt = Math.Clamp(dt, 0, 0.1f);
             var old = actor.Position;
             if (input.LengthSquared() > 0.01f)
             {
-                dt = Math.Clamp(dt, 0, 0.1f);
                 if (input.LengthSquared() > 1) input = Vector2.Normalize(input);
                 Vector2 step = input * (Data.Profile.ManualMoveSpeed * dt);
                 if (Trail != null) actor.Position = Trail.Step(Scene, old, step);
@@ -504,24 +509,12 @@ namespace Pal5.Core.Game
                 int anim = input.LengthSquared() > 0.36f ? 202 : 201;
                 if (!actor.MovingAnimation || actor.Animation != anim)
                     PlayAnimation(actor, anim, moving: true);
-                foreach (var member in _players.Values)
-                {
-                    if (member == actor || !member.Visible) continue;
-                    var toLeader = point - new Vector2(member.Position.X, member.Position.Z);
-                    float distance = toLeader.Length();
-                    float step = Math.Min(distance - member.FormationOffset.Length(), 190f * dt);
-                    if (step <= 0.01f)
-                    {
-                        if (member.MovingAnimation) PlayAnimation(member, member.IdleAnimation);
-                        continue;
-                    }
-                    member.Facing = toLeader / distance;
-                    member.Position = Scene.MoveAndSlide(member.Position, member.Facing * step);
-                    if (!member.MovingAnimation || member.Animation != anim)
-                        PlayAnimation(member, anim, moving: true);
-                }
             }
-            else if (actor.MovingAnimation) PlayerStop();
+            else if (actor.MovingAnimation) PlayAnimation(actor, actor.IdleAnimation);
+
+            // A stationary or wall-blocked leader can still have a trailing party.
+            if (_players.Count > 1 && _playerMoveTarget == null && !WideScreen && dt > 0)
+                FollowParty(Scene, actor, dt);
 
             var focus = actor.Position + Vector3.UnitY * 45f;
             var forward = Trail?.Forward ?? _walkForward;
@@ -541,6 +534,90 @@ namespace Pal5.Core.Game
                     entered = gate;
             }
             return entered;
+        }
+
+        private void FollowParty(Pal5Scene scene, Pal5PlayerState leader, float dt)
+        {
+            const float warpDistance = 200f;
+            foreach (var member in _players.Values)
+            {
+                if (member == leader || !member.Visible) continue;
+                var delta = leader.Position - member.Position;
+                var toward = new Vector2(delta.X, delta.Z);
+                float distance = toward.Length();
+                float spacing = Math.Max(28f, member.FormationOffset.Length());
+                float excess = distance - spacing;
+                bool far = delta.LengthSquared() > warpDistance * warpDistance;
+                member.RetrySeconds = Math.Max(0, member.RetrySeconds - dt);
+                if (!far && excess <= 0.01f && Math.Abs(delta.Y) < spacing)
+                {
+                    member.BlockedSeconds = 0;
+                    if (member.MovingAnimation) PlayAnimation(member, member.IdleAnimation);
+                    continue;
+                }
+
+                bool stuck = member.BlockedSeconds >= 1f;
+                if ((far || stuck) && member.RetrySeconds == 0)
+                {
+                    if (TryRegroup(scene, leader, member, spacing))
+                    {
+                        member.BlockedSeconds = 0;
+                        if (member.MovingAnimation) PlayAnimation(member, member.IdleAnimation);
+                        continue;
+                    }
+                    // A very narrow ledge may have no free landing. Keep trying
+                    // to walk, but don't repeat the whole search every frame.
+                    member.RetrySeconds = 0.5f;
+                }
+
+                var before = member.Position;
+                float step = Math.Min(excess, 190f * dt);
+                if (step > 0)
+                    member.Position = scene.MoveAndSlide(before, toward * (step / distance));
+                var motion = new Vector2(member.Position.X - before.X, member.Position.Z - before.Z);
+                bool closing = step > 0 && Vector2.Dot(motion, toward) > 0.1f * step * distance;
+                member.BlockedSeconds = !closing && (excess > 12f || Math.Abs(delta.Y) >= spacing)
+                    ? member.BlockedSeconds + dt : 0;
+                if (motion.LengthSquared() < 0.000001f)
+                {
+                    if (member.MovingAnimation) PlayAnimation(member, member.IdleAnimation);
+                    continue;
+                }
+                member.Facing = Vector2.Normalize(motion);
+                int animation = leader.Animation == 201 && excess < 12f ? 201 : 202;
+                if (!member.MovingAnimation || member.Animation != animation)
+                    PlayAnimation(member, animation, moving: true);
+            }
+        }
+
+        private bool TryRegroup(Pal5Scene scene, Pal5PlayerState leader, Pal5PlayerState member, float spacing)
+        {
+            // Sweep outwards from the leader, never down from the sky. This
+            // uses the same wall, step, support surface and BPD tests as input.
+            var forward = NormalizeFacing(leader.Facing.X, leader.Facing.Y);
+            var right = new Vector2(-forward.Y, forward.X);
+            var offset = member.FormationOffset;
+            var preferred = offset == Vector3.Zero ? -forward * spacing :
+                right * offset.X - forward * offset.Z;
+            for (int i = 0; i < 8; i++)
+            {
+                var direction = Vector2.Transform(preferred, Matrix3x2.CreateRotation(i * MathF.PI / 4));
+                var candidate = scene.MoveAndSlide(leader.Position, direction);
+                var point = new Vector2(candidate.X, candidate.Z);
+                if (scene.WalkGrid?.Allows(point) == false) continue;
+                bool free = true;
+                foreach (var other in _players.Values)
+                {
+                    if (other == member || !other.Visible) continue;
+                    var separation = point - new Vector2(other.Position.X, other.Position.Z);
+                    if (separation.LengthSquared() < 20f * 20f) { free = false; break; }
+                }
+                if (!free) continue;
+                member.Position = candidate;
+                member.Facing = forward;
+                return true;
+            }
+            return false;
         }
 
         public double PlayerIsInTeam(double modelId) => _players.ContainsKey((int)modelId) ? 1 : 0;

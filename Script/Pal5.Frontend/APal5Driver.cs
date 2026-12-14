@@ -443,9 +443,8 @@ public partial class APal5Driver : AActor
         _failedModels.Clear();
         _textures?.Dispose();
         _sceneView ??= new Pal5SceneView(this);
-        _textures = _sceneView.CreateActorCache();
+        _textures = _sceneView.CreateActorCache(scene);
 
-        Pal5MapInfo? info = scene.Info;
         // .env Ambient is authored as an RGB ambience; MapInfo Ambient/PreLit
         // are per-map scalars. The original terrain shader adds MapInfo
         // Ambient to the sun term and multiplies by the baked vertex color.
@@ -458,7 +457,7 @@ public partial class APal5Driver : AActor
         _hudMapName = _data.Config.MapName(scene.MapId) ?? scene.Info?.DisplayName ?? scene.Name;
         _hudMapTimer = 6f;
         SuppressLevelLighting();
-        if (Environment.GetEnvironmentVariable("PAL5_DISABLE_FOG") != "1") ApplyFog(scene.Env, info);
+        ApplyFog(scene);
         ApplyLighting(scene);
         ConfigureExposure(scene.Info);
         ConfigureScatter(scene);
@@ -773,16 +772,16 @@ public partial class APal5Driver : AActor
             {
                 _titleDirector = Pal5LuaDirector.CreateTitle(_data);
                 _titleDirector.Context.SoundRequested += _audio!.PlayTitleSound;
-                _textures = _sceneView.CreateActorCache();
             }
             Pal5Scene scene = _titleDirector?.Context.Scene ?? Pal5Scene.Load(_data, _data.Profile.TitleMap);
+            if (_titleDirector != null) _textures = _sceneView.CreateActorCache(scene);
             SuppressLevelLighting();
             // The host PAL3 level's floor/sky planes show through the lighter
             // title composition (story maps cover them). Park them until the
             // player actually enters the story. The HUD belongs to gameplay.
             SetHostMeshVisibility(false);
             _hud?.SetVisible(false);
-            if (Environment.GetEnvironmentVariable("PAL5_DISABLE_FOG") != "1") ApplyFog(scene.Env, scene.Info);
+            ApplyFog(scene);
             ApplyLighting(scene);
             LoadTitleCameraData();
             // The retail title is brighter and hazier than the story maps;
@@ -1258,28 +1257,38 @@ public partial class APal5Driver : AActor
         if (_scatter != null) _cameraLens.RemoveBlendable(_scatter);
         _scatter = null;
         _flareAvailable = false;
-        if (scene.Env is not { SkyboxAssetId: not null } env ||
-            Environment.GetEnvironmentVariable("PAL5_DISABLE_SKY") == "1") return;
+        if (scene.Env is not { } env) return;
+        bool sky = env.SkyboxAssetId != null && Environment.GetEnvironmentVariable("PAL5_DISABLE_SKY") != "1";
+        Pal5Glow? glow = Environment.GetEnvironmentVariable("PAL5_DISABLE_GLOW") == "1" ? null : env.Glow;
         // 25745221 has exposure 0.03 even though the opening map omits
         // scatterExp. An explicit zero in MapInfo still disables the pass.
         float exposure = scene.Info?.ScatterExposure ?? 0.03f;
         // Only the daylight dome 2003 is confirmed to draw this sun. Other
         // skies may have a moon or no disc at all. Flare and scatter are independent.
-        bool daylight = env.SkyboxAssetId == 2003;
-        if (exposure <= 0f && !daylight) return;
+        bool daylight = sky && env.SkyboxAssetId == 2003;
+        if (glow == null && (!sky || (exposure <= 0f && !daylight))) return;
         var parent = UObject.StaticLoadObject<UMaterialInterface>(
             "/Game/PAL5/Materials/M_Pal5Scatter.M_Pal5Scatter");
         if (parent == null) return;
         _scatter = MaterialLibrary.CreateDynamicMaterialInstance(parent);
         if (_scatter == null) return;
-        Vector3 sun = -env.SunRay;
+        if (glow is { } g)
+        {
+            // One filtered kernel approximates the retail pairs of blur passes.
+            float radius = MathF.Sqrt(g.Iterations) / g.Resolution;
+            _scatter.SetVectorParameterValue(new UnrealSharp.Core.FName("GlowGain"),
+                new FLinearColor(g.Gain.X, g.Gain.Y, g.Gain.Z, radius));
+            _scatter.SetVectorParameterValue(new UnrealSharp.Core.FName("GlowThreshold"),
+                new FLinearColor(g.Threshold.X, g.Threshold.Y, g.Threshold.Z, 0f));
+        }
+        Vector3 sun = sky ? -env.SunRay : Vector3.Zero;
         _scatter.SetVectorParameterValue(new UnrealSharp.Core.FName("SunDirection"),
             new FLinearColor(sun.Z, -sun.X, sun.Y, 1));
         UpdateScatterExposure(exposure);
         _flareAvailable = daylight && _data != null && _sceneView?.BindSunTextures(_data, _scatter) == true;
         UpdateFlare();
         _scatter.SetScalarParameterValue(new UnrealSharp.Core.FName("SkyDistance"),
-            scene.Info?.VisLenScale is > 0f and < 50000f ? scene.Info.VisLenScale.Value : 3600f);
+            scene.VisibilityDistance);
         _cameraLens.AddOrUpdateBlendable(_scatter, 1f);
     }
 
@@ -1359,15 +1368,21 @@ public partial class APal5Driver : AActor
 
         // Retail draw 28549760 binds finalPass.psh. Its original_scene term
         // bypasses fExposure. HDRExp scales the bloom term only. Normalize UE
-        // bloom against the captured 0.08 / 0.30 reference, keeping the same
-        // base compensation across maps, including dark interiors.
-        const float baseEv = 0.2f;
+        // bloom against the captured 0.08 / 0.30 reference. With the ENV
+        // glow pass present, gameplay no longer needs a global exposure lift.
+        bool retail = _exposureMode == ExposureMode.Retail && _titleDirector == null;
+        float baseEv = retail ? 0f : 0.2f;
         const float referenceExposure = 0.08f;
         float hdrExp = info?.HDRExp is float exp && float.IsFinite(exp) ? Math.Max(exp, 0f) : referenceExposure;
         float threshold = info?.HDRBright is float bright && float.IsFinite(bright) ? Math.Max(bright, 0f) : 0.30f;
         bool legacy = _exposureMode == ExposureMode.Legacy;
         bool adaptive = _exposureMode == ExposureMode.Adaptive && !_exposureOverride.HasValue;
         FPostProcessSettings display = _cameraLens.PostProcessSettings;
+        // D3D9 preserves the dark end of the scene in the final pass. Soften
+        // UE's film response there without raising map exposure or highlights.
+        display.Override_FilmToe = retail;
+        display.Toe = 0.43f;
+        display.Override_ColorSaturation = !retail;
         display.Override_BloomIntensity = true;
         display.BloomIntensity = legacy ? 0.6f : 0.6f * hdrExp / referenceExposure;
         display.Override_BloomThreshold = true;
@@ -1663,14 +1678,12 @@ public partial class APal5Driver : AActor
         }
     }
 
-    private void ApplyFog(Pal5EnvFile? env, Pal5MapInfo? info = null)
+    private void ApplyFog(Pal5Scene scene)
     {
-        if (env == null) return;
-        // UseFog=0 disables the volume here. Retail props still blend
-        // distance fog in their shaders, including on Kuangfengzhai. The
-        // title scene never enters _context.Scene, so that path passes its
-        // MapInfo explicitly instead of relying on the fallback.
-        if ((info ?? _context?.Scene?.Info)?.UseFog == 0)
+        // UseFog=0 maps apply distance fog in the materials. Clear any
+        // volume left by the preceding map, including on missing ENV data.
+        if (scene.Info?.UseFog == 0 || scene.Env is not { } env || scene.FogRange is not { } range ||
+            Environment.GetEnvironmentVariable("PAL5_DISABLE_FOG") == "1")
         {
             if (_fog?.Component != null) _fog.Component.FogDensity = 0f;
             return;
@@ -1685,13 +1698,7 @@ public partial class APal5Driver : AActor
         }
 
         if (_fog?.Component is not { } component) return;
-        float start = env.FogParamA * 3600f;
-        float end = env.FogParamB * 3600f;
-        if (end <= start + 1f)
-        {
-            component.FogDensity = 0f;
-            return;
-        }
+        (float start, float end) = range;
 
         component.FogHeightFalloff = 0f;
         component.StartDistance = start;

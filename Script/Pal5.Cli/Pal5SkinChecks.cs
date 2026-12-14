@@ -17,6 +17,23 @@ internal static class Pal5SkinChecks
             model.PrepareSkin(data, id, actions, 1) != null)
             throw new InvalidDataException($"Invalid skin layout or budget for {id}");
 
+        // Masked and blended draws must consume the same indices, without
+        // duplicating the vertices or shifting the next material's range.
+        int draw = 0, index = 0;
+        foreach (var section in model.Sections)
+        {
+            int count = section.Triangles.Length;
+            if (skin.SectionCounts[draw++] != count) throw new InvalidDataException($"Skin section {id}");
+            index += count;
+            if (!section.Surface.SoftEdge) continue;
+            if (skin.SectionCounts[draw++] != count ||
+                !skin.Indices.AsSpan(index, count).SequenceEqual(skin.Indices.AsSpan(index - count, count)))
+                throw new InvalidDataException($"Skin fringe {id}");
+            index += count;
+        }
+        if (draw != skin.SectionCounts.Length || index != skin.Indices.Length)
+            throw new InvalidDataException($"Unmatched skin materials {id}");
+
         Compare(null, 0, 0);
         foreach (int action in actions)
         {

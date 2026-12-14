@@ -50,6 +50,23 @@ namespace Pal5.Core.Game
         public Pal5PathFile? Paths { get; init; }
         public Pal5MapInfo? Info { get; init; }
 
+        // At full visibility the retail terrain VS scales both ENV fractions
+        // by VisLenScale. Maps omitting it use 5000 (verified against c23).
+        public float VisibilityDistance => Info?.VisLenScale is > 0f and < 50000f
+            ? Info.VisLenScale.Value : 5000f;
+
+        public (float Start, float End)? FogRange
+        {
+            get
+            {
+                if (Env == null) return null;
+                float start = Env.FogParamA * VisibilityDistance;
+                float end = Env.FogParamB * VisibilityDistance;
+                // Interior maps commonly use the reversed pair (1, 0).
+                return start >= 0f && float.IsFinite(end) && end - start >= 1f ? (start, end) : null;
+            }
+        }
+
         public static Pal5Scene Load(Pal5GameData data, int mapId)
         {
             string name = data.MapName(mapId) ?? throw new KeyNotFoundException($"PAL5 map id {mapId} is not in MapInfo.ini");

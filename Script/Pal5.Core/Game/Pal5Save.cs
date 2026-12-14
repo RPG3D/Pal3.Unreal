@@ -60,6 +60,33 @@ public sealed partial class Pal5ScriptContext
             _events.ToArray(), executed.ToArray(), includes.ToArray());
     }
 
+    // v1 stored the trigger geometry but dropped the Lua arguments. Evaluate
+    // the map entry on a disposable context with the saved flags, never on
+    // the live party. Reuse the loaded geometry rather than opening it twice.
+    internal Pal5ScriptContext LegacyMapProbe(Pal5Save save)
+    {
+        var probe = new Pal5ScriptContext(Data) { Scene = Scene };
+        probe.Restore(save);
+        probe.ResetMapEvents();
+        return probe;
+    }
+
+    internal void RecoverEventArguments(Pal5ScriptContext probe)
+    {
+        for (int i = 0; i < _events.Count; i++)
+        {
+            var saved = _events[i];
+            if (saved.Arguments != null) continue;
+            foreach (var original in probe._events)
+            {
+                if (saved.Script != original.Script || saved.Center != original.Center ||
+                    saved.Radius != original.Radius || original.Arguments == null) continue;
+                _events[i] = saved with { Arguments = original.Arguments };
+                break;
+            }
+        }
+    }
+
     internal void Restore(Pal5Save save)
     {
         foreach (var pair in save.Flags) _flags.Add(pair.Key, pair.Value);

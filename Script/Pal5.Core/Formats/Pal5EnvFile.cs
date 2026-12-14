@@ -20,6 +20,8 @@ namespace Pal5.Core.Formats
         }
     }
 
+    public readonly record struct Pal5Glow(int Resolution, int Iterations, Vector3 Gain, Vector3 Threshold);
+
     /// <summary>
     /// PAL5 <c>Map/&lt;map&gt;/envinfo.env</c>: ambient + sun colour, fog
     /// colour and linear-fog range fractions, and the skybox role-asset id.
@@ -50,6 +52,7 @@ namespace Pal5.Core.Formats
         public Vector4 FogColor { get; private init; }
         public float FogParamA { get; private init; }
         public float FogParamB { get; private init; }
+        public Pal5Glow? Glow { get; private init; }
         public int? SkyHeight { get; private init; }
         public uint SkyboxId { get; private init; }
         public Pal5WaterPlane[] WaterPlanes { get; private init; } = [];
@@ -93,10 +96,25 @@ namespace Pal5.Core.Formats
                 FogColor = new Vector4(B(0x32) / 255f, B(0x31) / 255f, B(0x30) / 255f, B(0x33) / 255f),
                 FogParamA = F(0x38),
                 FogParamB = F(0x3c),
+                Glow = ReadGlow(raw, version),
                 SkyboxId = U(0x40),
                 SkyHeight = height is >= -10000 and <= 10000 ? height : null,
                 WaterPlanes = ReadWaterPlanes(raw),
             };
+        }
+
+        // First optional group after the fixed header. D3D9 extracts
+        // (scene - threshold) / (1 - threshold) per channel, blurs the
+        // result and adds it back with the first D3DCOLOR as blend factor.
+        private static Pal5Glow? ReadGlow(byte[] raw, uint version)
+        {
+            const int offset = GameBoxHeader + FixedHeaderLength;
+            if (version is < 14 or > 21 || raw.Length < offset + 21 || raw[offset] == 0) return null;
+            int size = BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(offset + 5));
+            int iterations = BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(offset + 9));
+            if (size is <= 0 or > 16384 || iterations is <= 0 or > 64) return null;
+            Vector3 Color(int i) => new Vector3(raw[i + 2], raw[i + 1], raw[i]) / 255f;
+            return new Pal5Glow(size, iterations, Color(offset + 13), Color(offset + 17));
         }
 
         private static Pal5WaterPlane[] ReadWaterPlanes(byte[] raw)

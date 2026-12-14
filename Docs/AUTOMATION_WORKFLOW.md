@@ -190,6 +190,8 @@ python tools/mono-profile.py --serial <设备序列号> --tools Saved/MonoTools 
 
 ## 8. 移动材质兼容性验证
 
+当前桌面取景和画面对照统一用 DX12 + SM6，流程见[跨游戏图形差异排查指南](GRAPHICS_DIFFERENCE_GUIDE.md)。下文的 ES3.1 预览参数仅记录历史实验。移动端用实际设备验证。
+
 Android 抓帧见 [RenderDoc 调试层、同机位回放与清理](ANDROID_RENDERDOC.md)，包括系统找不到外部 Vulkan 图层时的处理。
 
 2026-12-05 的 PAL4 billboard 回归说明，桌面 shader 通过与移动 shader 编译通过都不能替代实际移动路径绘制：

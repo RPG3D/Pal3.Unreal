@@ -140,7 +140,8 @@ namespace Pal5.Cli
 
             if (scene.Env != null)
             {
-                Console.WriteLine($"  ambient {scene.Env.Ambient} sun {scene.Env.SunColor} fog {scene.Env.FogColor} [{scene.Env.FogParamA:0.000}..{scene.Env.FogParamB:0.000}] skybox {scene.Env.SkyboxAssetId}, water planes {scene.Env.WaterPlanes.Length}");
+                string span = scene.FogRange is { } fog ? $"{fog.Start:0.##}..{fog.End:0.##}" : "off";
+                Console.WriteLine($"  ambient {scene.Env.Ambient} sun {scene.Env.SunColor} fog {scene.Env.FogColor} [{scene.Env.FogParamA:0.000}..{scene.Env.FogParamB:0.000}] range={span} skybox {scene.Env.SkyboxAssetId}, water planes {scene.Env.WaterPlanes.Length}");
             }
 
             int indexed = scene.Nod.Nodes.Count(node => data.RoleIndex.Find(node.AssetId) != null);
@@ -365,8 +366,29 @@ namespace Pal5.Cli
             for (int i = 0; i < 6; i++) context.Update(1f / 30);
             Check(MathF.Abs(walker.Position.X - 27) < 0.001f, "normal speed restored");
 
+            var parts = Pal5ActorModel.Read(data.LoadModel(1, out _)!).Sections;
+            var cloth = parts.First(s => s.Positions.Length == 172).Surface;
+            var leather = parts.First(s => s.Positions.Length == 170).Surface;
+            Check(cloth.MaterialFloor && cloth.NormalMap == "JYF_N" && leather.NormalMap == cloth.NormalMap &&
+                MathF.Abs(cloth.Specular - 0.1f) < 0.001f && cloth.Exponent == 50 &&
+                MathF.Abs(leather.Specular - 0.3f) < 0.001f && leather.Exponent == 70,
+                "shared atlas retains distinct cloth and leather gloss");
+            Check(parts.Any(s => s.Positions.Length == 957 && s.Surface is { MaterialFloor: true, NormalMap: null }) &&
+                parts.Any(s => s.Positions.Length == 1132 && s.Surface.SoftEdge) &&
+                parts.Any(s => s.Positions.Length == 52 && s.Surface.AlphaSpecular),
+                "skin, hair and earring variants");
+            Pal5SkinChecks.Check(data, 2, 200);
+            var chest = Pal5ActorModel.Read(data.LoadModel(3858, out _)!);
+            Check(chest.Sections.Any(s => s.Positions.Length == 84 && s.Surface is
+                { UseSkinShader: true, MaterialFloor: false, NormalMap: "zs_baoxiangnew_NRM",
+                  Specular: 0.5f, Exponent: 70 }), "ENV-lit chest MatFX");
+
             var fluteLines = new HashSet<int>();
             var yurou = Pal5ActorModel.Read(data.LoadModel(2, out _)!);
+            Check(yurou.Sections.Any(s => s.Surface.NormalMap == "yoyo1_n") &&
+                yurou.Sections.Any(s => s.Surface.NormalMap == "yoyo2_n") &&
+                yurou.Sections.Any(s => s.Positions.Length == 736 && s.Surface.NormalMap == null),
+                "Yurou normal maps are per part");
             var playing = Pal4.Core.Formats.Pal4Animation.Read(data.LoadAnimation(2, 237, out _)!);
             Check(yurou.TrySocket(49, playing, 0, out var first) &&
                 yurou.TrySocket(49, playing, 1, out var second) && first.Translation.Y is > 30 and < 40 &&
@@ -453,6 +475,47 @@ namespace Pal5.Cli
             return 0;
         }
 
+        private static void CheckPartyRecovery(Pal5GameData data, Pal5Save snapshot)
+        {
+            // Reproduce the positions from slot 02 at the Kuangfengzhai steps.
+            var save = snapshot with
+            {
+                Players = snapshot.Players.Select(p => p with
+                {
+                    Position = p.Id == 1 ? new(3624.7732f, 593.3762f, 3554.805f) : new(3995.5806f, 599.98505f, 3542f),
+                    Facing = p.Id == 1 ? new(0.9982784f, -0.058653f) : p.Facing
+                }).ToArray()
+            };
+            using var run = Pal5LuaDirector.FromSave(data, save);
+            var c = run.Context;
+            var leader = c.Players[1];
+            var member = c.Players[2];
+            var start = leader.Position;
+            var stranded = member.Position;
+            c.PlayerControl(0);
+            run.MovePlayer(default, 1f / 60);
+            if (member.Position != stranded) throw new InvalidDataException("Party moved under Lua control");
+            c.PlayerControl(1);
+            c.PlayerAdd(4, stranded.X, stranded.Z);
+            run.MovePlayer(default, 1f / 60);
+            foreach (var other in c.Players.Values.Where(p => p != leader))
+            {
+                var pos = other.Position;
+                float gap = System.Numerics.Vector3.Distance(start, pos);
+                if (gap is < 20 or > 85 || !c.Scene!.WalkGrid!.Allows(new(pos.X, pos.Z)) ||
+                    Math.Abs(c.Scene.ActorHeightAt(pos.X, pos.Z, start.Y) - pos.Y) > 0.1f)
+                    throw new InvalidDataException($"Unsafe party landing {pos}");
+            }
+            if (leader.Position != start || System.Numerics.Vector3.Distance(member.Position, c.Players[4].Position) < 20)
+                throw new InvalidDataException("Party regroup overlapped another player");
+            var before = member.Position = c.Scene!.MoveAndSlide(start, new(-65, 0));
+            float previous = System.Numerics.Vector3.Distance(start, before);
+            run.MovePlayer(default, 1f / 60);
+            if (previous < 55 || System.Numerics.Vector3.Distance(start, member.Position) >= previous ||
+                System.Numerics.Vector3.Distance(before, member.Position) > 4)
+                throw new InvalidDataException("Nearby follower should walk to the stationary leader");
+        }
+
         private static int CheckSaves(string path)
         {
             var data = Pal5GameData.Load(path);
@@ -464,6 +527,7 @@ namespace Pal5.Cli
                 using var original = ready;
                 var save = original.CaptureSave();
                 var snapshot = Pal5Save.Parse(data, save.Serialize());
+                if (point is { Map: 24, Progress: 11 }) CheckPartyRecovery(data, snapshot);
                 if (point is { Map: 11, Progress: 17 })
                 {
                     var old = save with { Version = 1, Events = [] };
@@ -474,7 +538,19 @@ namespace Pal5.Cli
                 if (point is { Map: 1065, Progress: 12 })
                 {
                     var door = snapshot.Events.Single(e => e.Script == 12037 && e.Arguments is [1]);
-                    using var restored = Pal5LuaDirector.FromSave(data, snapshot);
+                    // Legacy v1 doors had geometry but no argument lists.
+                    var old = save with
+                    {
+                        Version = 1, Events = save.Events.Select(e => e with { Arguments = null }).Reverse().ToArray()
+                    };
+                    using var restored = Pal5LuaDirector.FromSave(data, Pal5Save.Parse(data, old.Serialize()));
+                    var migrated = restored.CaptureSave();
+                    if (migrated.Events.Length != save.Events.Length ||
+                        !migrated.Events.Reverse().Zip(save.Events).All(pair =>
+                            (pair.First.Arguments ?? []).SequenceEqual(pair.Second.Arguments ?? [])) ||
+                        !save.Flags.OrderBy(p => p.Key).SequenceEqual(migrated.Flags.OrderBy(p => p.Key)) ||
+                        !save.Items.OrderBy(p => p.Key).SequenceEqual(migrated.Items.OrderBy(p => p.Key)))
+                        throw new InvalidDataException("Legacy map event repair changed state or mixed up doors");
                     restored.Context.PlayerSetPos(door.Center.X, door.Center.Y);
                     if (restored.MovePlayer(default, 0.033f) != door.Script) throw new InvalidDataException("Mingzhou door");
                     restored.RunToCompletion(6000);

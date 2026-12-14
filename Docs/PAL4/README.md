@@ -1,5 +1,7 @@
 # PAL4 开发入口
 
+[跨游戏图形差异排查指南](../GRAPHICS_DIFFERENCE_GUIDE.md)涵盖同机位截帧、固定管线状态核对和清风涧水面排查。
+
 更新于 2026-12-06。当前基线为 `pal4` 分支的工作树。使用本机 Steam 正版数据验证托管 CLI、Win64 PIE，以及 Android 代表性地图、存档界面和特效；Mac 为此前记录，iOS 尚未完成设备验收。当前 review 修补及精确验证边界见[提交前审查](PAL4_LOCAL_REVIEW_2026-12-05.md)。
 
 ## 当前进展

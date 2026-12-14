@@ -43,7 +43,11 @@ namespace Pal4.Core.Formats
     }
 
     public sealed record DffMaterial(uint Color, string TextureName, string AlphaTextureName,
-        string UserDataName, IReadOnlyList<RwbsChunk> Extensions);
+        string UserDataName, IReadOnlyList<RwbsChunk> Extensions)
+    {
+        // RenderWare surface coefficients, in the on-disk order.
+        public Vector3 SurfaceProperties { get; init; }
+    }
 
     public static class DffReader
     {
@@ -405,7 +409,7 @@ namespace Pal4.Core.Formats
             uint color = structure.ReadU32();
             structure.ReadU32();
             bool textured = structure.ReadU32() != 0;
-            structure.ReadBytes(12); // Surface properties
+            var surface = new Vector3(structure.ReadF32(), structure.ReadF32(), structure.ReadF32());
             structure.RequireEnd();
 
             int offset = header.EndOffset;
@@ -425,7 +429,8 @@ namespace Pal4.Core.Formats
             }
 
             IReadOnlyList<RwbsChunk> extensions = RwbsReader.ReadChildren(data, extension);
-            return new DffMaterial(color, name, alpha, ReadUserDataName(data, extensions), extensions);
+            return new DffMaterial(color, name, alpha, ReadUserDataName(data, extensions), extensions)
+                { SurfaceProperties = surface };
         }
 
         /// <summary>Reads the material's PLUGIN_USERDATA "name" link (the UVA animation key).</summary>

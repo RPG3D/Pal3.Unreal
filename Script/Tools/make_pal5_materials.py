@@ -104,13 +104,16 @@ def surface_lit(name, masked=False):
         raise RuntimeError(f"Cannot save material {DIRECTORY}/{name}")
 
 
-def surface_normal(name):
+def surface_normal(name, masked=False):
     material = get_or_create(name)
     material.set_editor_property("used_with_instanced_static_meshes", True)
     mel = unreal.MaterialEditingLibrary
     material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
-    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
-    material.set_editor_property("two_sided", False)
+    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED if masked
+                                 else unreal.BlendMode.BLEND_OPAQUE)
+    material.set_editor_property("two_sided", masked)
+    if masked:
+        material.set_editor_property("opacity_mask_clip_value", 0.5)
 
     white = unreal.load_asset(WHITE_TEXTURE)
     if white is None:
@@ -122,7 +125,10 @@ def surface_normal(name):
                   parameter_name="NormalMap", texture=normal_default or white)
     normal.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
     scene_lighting(material, diffuse, "RGB", prop=True)
-    mel.connect_material_property(normal, "RGB", unreal.MaterialProperty.MP_NORMAL)
+    if not mel.connect_material_property(normal, "RGB", unreal.MaterialProperty.MP_NORMAL):
+        raise RuntimeError(f"Cannot connect {name} normal")
+    if masked and not mel.connect_material_property(diffuse, "A", unreal.MaterialProperty.MP_OPACITY_MASK):
+        raise RuntimeError(f"Cannot connect {name} alpha")
 
     roughness = node(material, unreal.MaterialExpressionConstant, -700, 200)
     roughness.set_editor_property("r", 0.9)
@@ -155,52 +161,184 @@ def scene_lighting(material, albedo, output, prop=False):
     mel = unreal.MaterialEditingLibrary
     ambient = node(material, unreal.MaterialExpressionVectorParameter, 70, 550,
                    parameter_name="SceneAmbient", default_value=unreal.LinearColor(1, 1, 1, 1))
-    gain = node(material, unreal.MaterialExpressionScalarParameter, 70, 770,
-                parameter_name="Ambient", default_value=0.45)
     lighting = node(material, unreal.MaterialExpressionTextureCoordinate, 50, -240, coordinate_index=2)
     fill = node(material, unreal.MaterialExpressionVectorParameter, 50, -440,
                 parameter_name="SceneFill", default_value=unreal.LinearColor(0, 0, 0, 1))
-    if prop:
-        direct = custom_expression(material, 340, -200, "Scene direct light", {
-            "Albedo": (albedo, output), "Terms": (lighting, ""), "FillColor": (fill, "RGB")
-        }, "return Albedo * (1.0 + Terms.x + Terms.y * FillColor);")
-    else:
-        strength = node(material, unreal.MaterialExpressionScalarParameter, 50, -610,
-                        parameter_name="DirectStrength", default_value=0.6)
-        direct = custom_expression(material, 340, -200, "Terrain direct light", {
-            "Albedo": (albedo, output), "Terms": (lighting, ""), "FillColor": (fill, "RGB"),
-            "FloorRGB": (ambient, "RGB"), "SunPower": (strength, "")
+    depth = node(material, unreal.MaterialExpressionPixelDepth, 330, 810)
+    span = node(material, unreal.MaterialExpressionVectorParameter, 330, 980,
+                parameter_name="FogSpan", default_value=unreal.LinearColor(0, 0, 0, 0))
+    tint = node(material, unreal.MaterialExpressionVectorParameter, 330, 1180,
+                parameter_name="PropFog", default_value=unreal.LinearColor(0, 0, 0, 0))
+    if not prop:
+        # Retail terra.vsh passes the baked colour independently of N.L.
+        # UE applies shadow visibility later. Supply the fogged shadow endpoint
+        # as emissive and let the directional light add the difference.
+        sun = node(material, unreal.MaterialExpressionVectorParameter, 50, -610,
+                   parameter_name="TerrainSun", default_value=unreal.LinearColor(0.6, 0.6, 0.6, 1))
+        baked = node(material, unreal.MaterialExpressionVertexColor, -240, 420)
+        inputs = {
+            "LayerColor": (albedo, output), "Bake": (baked, ""), "FloorRGB": (ambient, "RGB"),
+            "Tint": (tint, "RGB"), "Depth": (depth, ""), "Span": (span, "RGB")
+        }
+        common = """
+float fog = saturate((Depth - Span.x) * Span.y);
+// UE samples sRGB DDS as linear. Recover display RGB for the retail light product.
+float3 diffuse = min(12.92 * LayerColor, 1.055 * pow(max(LayerColor, 0.0031308), 1.0 / 2.4) - 0.055);
+float3 ambient = sqrt(max(FloorRGB, 0));
+"""
+        # Convert both display-space endpoints back to linear before UE
+        # interpolates them with its own shadow visibility.
+        linear = """
+return lerp(rgb / 12.92, pow((rgb + 0.055) / 1.055, 2.4), step(0.04045, rgb));
+"""
+        emissive = custom_expression(material, 850, 590, "Terrain shadow and fog", inputs, common + """
+float3 rgb = lerp(diffuse * saturate(Bake.rgb * ambient), Tint, fog);
+""" + linear)
+        direct = custom_expression(material, 850, -200, "Terrain direct light", {
+            **inputs, "Terms": (lighting, ""), "FillColor": (fill, "RGB"), "SunRGB": (sun, "RGB")
+        }, common + """
+float3 light = ambient + SunRGB * Terms.x + FillColor * saturate(5 * Terms.x);
+float3 rgb = lerp(diffuse * saturate(Bake.rgb * light), Tint, fog);
+""" + linear)
+        direct = custom_expression(material, 1210, -120, "Terrain sun response", {
+            "Lit": (direct, ""), "Shade": (emissive, ""), "Terms": (lighting, ""), "SunRGB": (sun, "RGB")
         }, """
-float3 daylight = sqrt(max(FloorRGB, 0)) + SunPower * Terms.x + FillColor * saturate(5 * Terms.x);
-// UE multiplies BaseColor by the projected cosine and sunlight intensity.
-return Albedo * max(daylight * daylight - FloorRGB, 0) / max(SunPower * Terms.y, 0.01);
+// The directional light already supplies the ENV sun tint and projected cosine.
+return max(Lit - Shade, 0) / max(SunRGB * Terms.y, 0.01);
 """)
+        mel.connect_material_property(direct, "", unreal.MaterialProperty.MP_BASE_COLOR)
+        mel.connect_material_property(emissive, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+        return
+
+    direct = custom_expression(material, 340, -200, "Scene direct light", {
+        "Albedo": (albedo, output), "Terms": (lighting, ""), "FillColor": (fill, "RGB")
+    }, "return Albedo * (1.0 + Terms.x + Terms.y * FillColor);")
+    gain = node(material, unreal.MaterialExpressionScalarParameter, 70, 770,
+                parameter_name="Ambient", default_value=0.45)
     indirect = node(material, unreal.MaterialExpressionMultiply, 350, 420)
     mel.connect_material_expressions(albedo, output, indirect, "A")
     mel.connect_material_expressions(ambient, "RGB", indirect, "B")
     emissive = node(material, unreal.MaterialExpressionMultiply, 570, 530)
     mel.connect_material_expressions(indirect, "", emissive, "A")
     mel.connect_material_expressions(gain, "", emissive, "B")
-    if prop:
-        # The original blends fog in display space after shadow evaluation.
-        # UE shades the sun later, so attenuate it separately from ambient.
-        depth = node(material, unreal.MaterialExpressionPixelDepth, 330, 810)
-        span = node(material, unreal.MaterialExpressionVectorParameter, 330, 980,
-                    parameter_name="FogSpan", default_value=unreal.LinearColor(0, 0, 0, 0))
-        tint = node(material, unreal.MaterialExpressionVectorParameter, 330, 1180,
-                    parameter_name="PropFog", default_value=unreal.LinearColor(0, 0, 0, 0))
-        direct = custom_expression(material, 850, -200, "Prop sun transmission", {
-            "Source": (direct, ""), "Depth": (depth, ""), "Span": (span, "RGB")
-        }, "return Source * (1 - saturate((Depth - Span.x) * Span.y));")
-        emissive = custom_expression(material, 850, 590, "Prop distance fog", {
-            "Source": (emissive, ""), "Tint": (tint, "RGB"), "Depth": (depth, ""), "Span": (span, "RGB")
-        }, """
+    # The original blends fog in display space after shadow evaluation.
+    # UE shades the sun later, so attenuate it separately from ambient.
+    direct = custom_expression(material, 850, -200, "Prop sun transmission", {
+        "Source": (direct, ""), "Depth": (depth, ""), "Span": (span, "RGB")
+    }, "return Source * (1 - saturate((Depth - Span.x) * Span.y));")
+    emissive = custom_expression(material, 850, 590, "Prop distance fog", {
+        "Source": (emissive, ""), "Tint": (tint, "RGB"), "Depth": (depth, ""), "Span": (span, "RGB")
+    }, """
 float f = saturate((Depth - Span.x) * Span.y);
 float3 display = lerp(sqrt(max(0, Source)), Tint, f);
 return display * display;
 """)
     mel.connect_material_property(direct, "", unreal.MaterialProperty.MP_BASE_COLOR)
     mel.connect_material_property(emissive, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+
+
+def actor_material(name, edge=False):
+    """PAL5 skinned parts. The fringe shares the base draw's geometry and UVs."""
+    material = get_or_create(name)
+    mel = unreal.MaterialEditingLibrary
+    material.set_editor_property("used_with_skeletal_mesh", True)
+    material.set_editor_property("two_sided", True)
+    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT if edge
+                                 else unreal.BlendMode.BLEND_MASKED)
+    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT if edge
+                                 else unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
+    if not edge:
+        material.set_editor_property("opacity_mask_clip_value", 0.5)
+
+    def param(key, y, default=(0, 0, 0, 0)):
+        return node(material, unreal.MaterialExpressionVectorParameter, -960, y,
+                    parameter_name=key, default_value=unreal.LinearColor(*default))
+
+    def connect(src, prop):
+        if not mel.connect_material_property(src, "", prop):
+            raise RuntimeError(f"Cannot connect {name} {prop}")
+
+    white = unreal.load_asset(WHITE_TEXTURE)
+    tex = node(material, unreal.MaterialExpressionTextureSampleParameter2D, -960, -510,
+               parameter_name="Diffuse", texture=white)
+    bump = node(material, unreal.MaterialExpressionTextureSampleParameter2D, -960, -260,
+                parameter_name="NormalMap", texture=white)
+    floor = param("ActorFloor", 0, (1, 1, 1, 1))
+    sun = param("SunRGB", 210)
+    light = param("ToSun", 420)
+    projected = param("ToShadowLight", 630)
+    gloss = param("ActorGloss", 840)
+    span = param("FogSpan", 1050)
+    tint = param("PropFog", 1260)
+    normal = node(material, unreal.MaterialExpressionPixelNormalWS, -520, -570)
+    eye = node(material, unreal.MaterialExpressionCameraVectorWS, -520, -420)
+    depth = node(material, unreal.MaterialExpressionPixelDepth, -520, -270)
+    cutoff = node(material, unreal.MaterialExpressionScalarParameter, -520, -120,
+                  parameter_name="AlphaCut", default_value=200.0 / 255.0)
+    alpha = custom_expression(material, 500, -480, "Actor coverage", {
+        "Coverage": (tex, "A"), "Cutoff": (cutoff, ""), "AlphaGloss": (gloss, "A")
+    }, "return Coverage * (1 - step(Cutoff, Coverage));" if edge else
+       "return max(AlphaGloss, step(Cutoff, Coverage));")
+    alpha.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+    connect(alpha, unreal.MaterialProperty.MP_OPACITY if edge else unreal.MaterialProperty.MP_OPACITY_MASK)
+
+    common = {
+        "Albedo": (tex, "RGB"), "FloorRGB": (floor, "RGB"),
+        "Depth": (depth, ""), "Span": (span, "RGB"), "Tint": (tint, "RGB")
+    }
+    # The two BC colour samples are sRGB views. Restore the D3D9 byte
+    # domain, then apply fog before converting either endpoint to linear.
+    start = """
+float3 base = min(12.92 * Albedo, 1.055 * pow(max(Albedo, 0.0031308), 1.0 / 2.4) - 0.055);
+float f = saturate((Depth - Span.x) * Span.y);
+"""
+    finish = """
+rgb = lerp(saturate(rgb), Tint, f);
+return lerp(rgb / 12.92, pow((rgb + 0.055) / 1.055, 2.4), step(0.04045, rgb));
+"""
+    lit = custom_expression(material, 30, -100, "Actor directional lighting", {
+        **common, "Detail": (bump, "RGB"), "Coverage": (tex, "A"),
+        "GeoN": (normal, ""), "EyeDir": (eye, ""), "L": (light, "RGB"),
+        "Sun": (sun, "RGB"), "Gloss": (gloss, "RGB"), "AlphaGloss": (gloss, "A")
+    }, start + """
+float3 n = GeoN;
+float shine = 0;
+[branch] if (Gloss.z > 0)
+{
+    // skin_attach_n constructs its basis from the light ray, not UV tangents.
+    // The PAL-to-UE axis conversion reverses handedness for both cross products.
+    float3 t = cross(L, n);
+    float3 raw = min(12.92 * Detail, 1.055 * pow(max(Detail, 0.0031308), 1.0 / 2.4) - 0.055) - 0.5;
+    if (dot(t,t) > 1e-6 && dot(raw,raw) > 1e-6)
+    {
+        t = normalize(t);
+        n = normalize(raw.x * t + raw.y * cross(t, n) + raw.z * n);
+    }
+    if (dot(GeoN,L) > 0 && dot(n,L) > 0)
+        shine = Gloss.x * pow(max(1e-6, saturate(dot(reflect(-L,n), EyeDir))), Gloss.y)
+              * lerp(1, Coverage, AlphaGloss);
+}
+float3 rgb = base * saturate(FloorRGB + Sun * saturate(dot(n,L))) + Sun * shine;
+""" + finish)
+    if edge:
+        connect(lit, unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    else:
+        shade = custom_expression(material, 30, 730, "Actor shadow floor", common,
+                                  start + "float3 rgb = base * FloorRGB;" + finish)
+        # Use the UE directional shadow for visibility only. Compensate for
+        # the projected light's different elevation and diffuse colour.
+        direct = custom_expression(material, 530, 80, "Actor shadow response", {
+            "Lit": (lit, ""), "Shade": (shade, ""), "Sun": (sun, "RGB"),
+            "GeoN": (normal, ""), "Projected": (projected, "RGB")
+        }, "return max(Lit - Shade, 0) / max(Sun * saturate(dot(GeoN, Projected)), 0.01);")
+        connect(shade, unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+        connect(direct, unreal.MaterialProperty.MP_BASE_COLOR)
+        connect(node(material, unreal.MaterialExpressionConstant, 500, 400, r=0.0),
+                unreal.MaterialProperty.MP_SPECULAR)
+        connect(node(material, unreal.MaterialExpressionConstant, 500, 570, r=1.0),
+                unreal.MaterialProperty.MP_ROUGHNESS)
+    if not unreal.EditorAssetLibrary.save_loaded_asset(material):
+        raise RuntimeError(f"Cannot save material {DIRECTORY}/{name}")
 
 
 def tree_material(name):
@@ -325,16 +463,7 @@ def terrain_splat(name):
     mel.connect_material_expressions(sum01, "", total, "A")
     mel.connect_material_expressions(sum23, "", total, "B")
 
-    # Terrain prelit vertex colour (.mp per-vertex D3DCOLOR); white when a
-    # section carries no colours, so this is a no-op for unlit uploads.
-    vertex_color = node(material, unreal.MaterialExpressionVertexColor, -240, 420)
-    lit_total = node(material, unreal.MaterialExpressionMultiply, 60, 0)
-    mel.connect_material_expressions(total, "", lit_total, "A")
-    # The combined VertexColor output is unnamed in UE 5.9. "RGB" fails
-    # silently and leaves the multiplier at 1, losing the entire .mp bake.
-    if not mel.connect_material_expressions(vertex_color, "", lit_total, "B"):
-        raise RuntimeError("Cannot connect PAL5 terrain prelight")
-    scene_lighting(material, lit_total, "")
+    scene_lighting(material, total, "")
 
     roughness = node(material, unreal.MaterialExpressionConstant, -100, 340)
     roughness.set_editor_property("r", 0.9)
@@ -517,18 +646,39 @@ def scatter_material(name):
                     parameter_name="SkyDistance", default_value=3600)
     strength = node(material, unreal.MaterialExpressionScalarParameter, -870, 500,
                     parameter_name="FlareStrength", default_value=0)
+    gain = node(material, unreal.MaterialExpressionVectorParameter, -870, -830,
+                parameter_name="GlowGain", default_value=unreal.LinearColor(0, 0, 0, 0))
+    threshold = node(material, unreal.MaterialExpressionVectorParameter, -870, -610,
+                     parameter_name="GlowThreshold", default_value=unreal.LinearColor(0, 0, 0, 0))
     pins = {"Source": (source, ""), "ZBuffer": (depth, ""), "Sun": (sun, "RGB"),
+            "Gain": (gain, "RGB"), "Radius": (gain, "A"), "Threshold": (threshold, "RGB"),
             "Power": (power, ""), "SkyRange": (distance, ""), "Flare": (strength, "")}
     for i, parameter in enumerate(["SunDisc", "Glow", "Halo", "RingA", "RingB", "RingC"]):
         tex = node(material, unreal.MaterialExpressionTextureObjectParameter, -870, 680 + i * 180,
                    parameter_name=parameter, texture=unreal.load_asset(WHITE_TEXTURE))
         pins[parameter] = (tex, "")
     result = custom_expression(material, -300, 0, "Sky scattering and lens flare", pins, """
+float2 uv = GetViewportUV(Parameters);
+float3 color = Source.rgb;
+// ENV glow is a separate additive pass after HDR and before light shafts.
+// Approximate the small blurred buffer with four filtered taps and the centre.
+[branch] if (Radius > 0)
+{
+    float3 glow = max(color - Threshold, 0) * 4;
+    [unroll]
+    for (int j = 0; j < 4; ++j)
+    {
+        float2 offset = float2((j & 1) ? 1 : -1, (j & 2) ? 1 : -1) * Radius;
+        float2 glowUV = ViewportUVToSceneTextureUV(saturate(uv + offset), PPI_PostProcessInput0);
+        float3 sampleRGB = SceneTextureLookup(Parameters, glowUV, PPI_PostProcessInput0, true).rgb;
+        glow += max(sampleRGB - Threshold, 0);
+    }
+    color += glow * (Gain / max(1 - Threshold, 1.0 / 255.0)) / 8;
+}
 float4 projected = mul(float4(Sun, 0), ResolvedView.TranslatedWorldToClip);
-if (projected.w <= 0) return Source.rgb;
+if (projected.w <= 0) return color;
 float2 sunUV = 0.5 + 0.5 * float2(projected.x, -projected.y) / projected.w;
 float2 origin = saturate(sunUV);
-float2 uv = GetViewportUV(Parameters);
 // Original: 80 steps of density 0.5/128 at quarter resolution. Integrate
 // the 0.99 decay over groups of five samples. Reuse scene depth for sky
 // visibility in place of redrawing a sky-only render target.
@@ -546,7 +696,7 @@ for (int i = 0; i < 16; ++i)
     sum += rgb * (attenuation * step(SkyRange, z));
     attenuation *= pow(0.99, 5);
 }
-float3 color = Source.rgb + sum * Power;
+color += sum * Power;
 // Flare positions use the unclamped projection. The scatter can still
 // illuminate the sky when the sun is outside the frame.
 [branch] if (Flare <= 0 || any(abs(sunUV - 0.5) >= 0.5)) return color;
@@ -746,6 +896,8 @@ def title_reveal(name):
 
 
 GENERATORS = {
+    "M_Pal5Actor": (actor_material, {}),
+    "M_Pal5ActorEdge": (actor_material, {"edge": True}),
     "M_Pal5TitleReveal": (title_reveal, {}),
     "M_Pal5Surface": (surface, {}),
     "M_Pal5Masked": (surface, {"masked": True}),
@@ -754,6 +906,7 @@ GENERATORS = {
     "M_Pal5SurfaceLit": (surface_lit, {}),
     "M_Pal5MaskedLit": (surface_lit, {"masked": True}),
     "M_Pal5SurfaceLitNormal": (surface_normal, {}),
+    "M_Pal5MaskedLitNormal": (surface_normal, {"masked": True}),
     "M_Pal5Scatter": (scatter_material, {}),
     "M_Pal5Beam": (beam_material, {}),
     "M_Pal5TitleFlow": (falls_material, {"title": True}),

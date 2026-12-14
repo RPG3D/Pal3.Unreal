@@ -27,12 +27,14 @@ public sealed partial class Pal5ActorModel
         cancellation.ThrowIfCancellationRequested();
         if (_frames.Length is < 1 or > 256) return null;
         int vertexCount = _sections.Sum(s => s.Vertices.Length);
-        int indexCount = _sections.Sum(s => s.Triangles.Length);
+        // Soft edges replay the same indices with a second material. Both
+        // draws read the same skinned vertices and animation palette.
+        int indexCount = _sections.Sum(s => s.Triangles.Length * (s.Surface.SoftEdge ? 2 : 1));
         int geometryBytes = checked(vertexCount * Marshal.SizeOf<Pal5SkinVertex>() + indexCount * sizeof(int));
         if (geometryBytes >= byteBudget || vertexCount > 1 << 20 || indexCount > 3 << 20) return null;
         var vertices = new Pal5SkinVertex[vertexCount];
         var indices = new int[indexCount];
-        var counts = new int[_sections.Count];
+        var counts = new int[_sections.Count + _sections.Count(s => s.Surface.SoftEdge)];
 
         // A HAnim index alone is not a palette key: two geometries can
         // reference the same frame with different inverse binds. Don't upload
@@ -48,17 +50,24 @@ public sealed partial class Pal5ActorModel
             return slot;
         }
 
-        int next = 0, cursor = 0;
+        int next = 0, cursor = 0, draw = 0;
         for (int s = 0; s < _sections.Count; s++)
         {
             cancellation.ThrowIfCancellationRequested();
             var part = _sections[s];
-            counts[s] = part.Triangles.Length;
-            if (counts[s] == 0 || counts[s] % 3 != 0) return null;
+            int count = part.Triangles.Length;
+            counts[draw++] = count;
+            if (count == 0 || count % 3 != 0) return null;
             foreach (int i in part.Triangles)
             {
                 if ((uint)i >= part.Vertices.Length) return null;
                 indices[cursor++] = next + i;
+            }
+            if (part.Surface.SoftEdge)
+            {
+                Array.Copy(indices, cursor - count, indices, cursor, count);
+                cursor += count;
+                counts[draw++] = count;
             }
             int attachment = part.AttachmentFrame;
             if (attachment >= _frames.Length) return null;

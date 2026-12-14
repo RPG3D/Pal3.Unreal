@@ -9,10 +9,10 @@ using UnrealSharp.Engine;
 internal readonly record struct Pal5TextureInfo(UTexture2D? Texture, bool Cutout, bool Translucent);
 
 /// <summary>Shared DDS uploads and dynamic materials for PAL5 scene/actor views.</summary>
-internal sealed class Pal5TextureCache(Pal5DdsBatch scene) : IDisposable
+internal sealed class Pal5TextureCache(Pal5DdsBatch scene, Pal5Scene map) : IDisposable
 {
     private readonly Pal5DdsBatch _textures = new(scene);
-    private readonly Dictionary<(string ModelPath, string Texture, string Variant), UMaterialInterface> _materials = new();
+    private readonly Dictionary<(string Path, string Texture, string Mask, string Variant, uint Color, Pal5DffSurface Surface), UMaterialInterface> _materials = new();
     public int Count => _textures.Count;
     public int Compressed => _textures.Compressed;
 
@@ -29,10 +29,12 @@ internal sealed class Pal5TextureCache(Pal5DdsBatch scene) : IDisposable
         return _textures.Ready(path);
     }
 
-    public UMaterialInterface Material(Pal5GameData data, string modelPath, DffMaterial material, string? forceVariant = null)
+    public UMaterialInterface Material(Pal5GameData data, string modelPath, Pal5ActorSection section, bool edge = false)
     {
-        string variant = forceVariant ?? "surface";
-        var key = (modelPath, material.TextureName + "|" + material.AlphaTextureName, variant);
+        DffMaterial material = section.Material;
+        var surface = section.Surface;
+        string variant = surface.UseSkinShader ? (edge ? "actorEdge" : "actor") : "surface";
+        var key = (modelPath, material.TextureName, material.AlphaTextureName, variant, material.Color, surface);
         // A managed wrapper does not keep its UE material alive after the last
         // mesh using it disappears. Recreate the MID if native GC ran meanwhile.
         if (_materials.TryGetValue(key, out UMaterialInterface? cached) && cached.IsValid()) return cached;
@@ -46,7 +48,13 @@ internal sealed class Pal5TextureCache(Pal5DdsBatch scene) : IDisposable
             else if (info.Translucent) variant = "translucent";
         }
 
-        UMaterialInterface result = Pal5SurfaceMaterial.Create(variant, info.Texture);
+        // Sample raw DDS bytes via the same compressed texture cache. The
+        // actor shader reverses the colour sampler's sRGB conversion.
+        var normal = surface.NormalMap is { } name
+            ? _textures.Get(data, ActorPath(data, modelPath, name)).Texture : null;
+        var result = Pal5SurfaceMaterial.Create(variant, info.Texture, normal);
+        if (surface.UseSkinShader)
+            Pal5SurfaceMaterial.ApplySkinLighting(result, map, material.Color, surface, normal != null);
         _materials[key] = result;
         return result;
     }

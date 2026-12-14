@@ -86,7 +86,7 @@ internal sealed class Pal5ActorView : IDisposable
     private readonly Pal5TextureCache _textures;
     private readonly Pal5GameData _data;
     private readonly Pal5SkinCache _skins;
-    private readonly List<UMeshComponent> _cpu = new();
+    private readonly List<(UMeshComponent Mesh, int Section)> _cpu = new();
     private readonly Dictionary<int, (int Id, List<UStaticMeshComponent> Parts)> _props = new();
     private URuntimeSkinComponent? _gpu;
     private Pal5SkinCache.Skin? _skin;
@@ -120,8 +120,11 @@ internal sealed class Pal5ActorView : IDisposable
         {
             while (_prepared < _model.Sections.Count)
             {
+                var part = _model.Sections[_prepared];
                 if (_textures.Count >= textureLimit ||
-                    !_textures.Prepare(_data, _model.Path, _model.Sections[_prepared].Material.TextureName))
+                    !_textures.Prepare(_data, _model.Path, part.Material.TextureName)) return false;
+                if (part.Surface.NormalMap is { } normal &&
+                    (_textures.Count >= textureLimit || !_textures.Prepare(_data, _model.Path, normal)))
                     return false;
                 _prepared++;
             }
@@ -139,11 +142,16 @@ internal sealed class Pal5ActorView : IDisposable
         if (_triedBind || _model.SkinJob is not { } job || job.Work is { IsCompleted: false }) return;
         _triedBind = true;
         if (_skins.Finish(job, ModelId) is not { } skin) return;
-        var materials = _model.Sections.Select(s => _textures.Material(_data, _model.Path, s.Material)).ToArray();
+        var materials = new List<UMaterialInterface>();
+        foreach (var part in _model.Sections)
+        {
+            materials.Add(_textures.Material(_data, _model.Path, part));
+            if (part.Surface.SoftEdge) materials.Add(_textures.Material(_data, _model.Path, part, edge: true));
+        }
         var gpu = _owner.AddComponentByClass<URuntimeSkinComponent>(false, new FTransform());
         gpu.SetVisibility(false);
         gpu.CastShadow = true;
-        if (!gpu.BindSkin(skin.Asset, materials, materials.Length))
+        if (!gpu.BindSkin(skin.Asset, materials, materials.Count))
         {
             gpu.DestroyComponent(_owner);
             return;
@@ -170,15 +178,19 @@ internal sealed class Pal5ActorView : IDisposable
                 normals[i] = Pal5SceneView.Pal5ToUnreal(n.X, n.Y, n.Z);
             }
 
-            var part = URuntimeStaticMeshLibrary.AttachDeformingMesh(_owner, positions, section.Triangles,
-                normals, uv, _textures.Material(_data, _model.Path, section.Material));
-            _cpu.Add(part ?? throw new InvalidDataException($"Invalid deforming mesh {_model.Path} section {index}"));
+            for (int pass = 0; pass < (section.Surface.SoftEdge ? 2 : 1); pass++)
+            {
+                var part = URuntimeStaticMeshLibrary.AttachDeformingMesh(_owner, positions, section.Triangles,
+                    normals, uv, _textures.Material(_data, _model.Path, section, edge: pass == 1));
+                if (part == null) throw new InvalidDataException($"Invalid deforming mesh {_model.Path} section {index}");
+                _cpu.Add((part, index));
+            }
         }
     }
 
     private void SetCpuVisible(bool visible)
     {
-        foreach (var part in _cpu) part.SetVisibility(visible);
+        foreach (var part in _cpu) part.Mesh.SetVisibility(visible);
     }
 
     public void SetVisible(bool visible)
@@ -291,7 +303,7 @@ internal sealed class Pal5ActorView : IDisposable
             var mesh = URuntimeStaticMeshLibrary.BuildStaticMesh(
                 positions, section.Triangles, normals, tangents, uv,
                 Array.Empty<FVector2D>(), Array.Empty<FVector2D>(), Array.Empty<FVector2D>(), Array.Empty<FColor>(),
-                new[] { section.Triangles.Length }, new[] { _textures.Material(_data, path, section.Material) });
+                new[] { section.Triangles.Length }, new[] { _textures.Material(_data, path, section) });
             if (mesh == null) throw new InvalidDataException(path);
             parts.Add(URuntimeStaticMeshLibrary.AttachStaticMesh(_owner, mesh, new[] { FTransform.Identity }, true)
                 ?? throw new InvalidDataException(path));
@@ -315,13 +327,13 @@ internal sealed class Pal5ActorView : IDisposable
         long upload = Stopwatch.GetTimestamp();
         stats.SampleTicks += upload - start;
         if (!sampled) stats.Reused++;
-        for (int section = 0; section < positions.Length; section++)
+        foreach (var (mesh, section) in _cpu)
         {
-            if (!URuntimeStaticMeshLibrary.UpdateDeformingMesh(_cpu[section], positions[section]))
+            if (!URuntimeStaticMeshLibrary.UpdateDeformingMesh(mesh, positions[section]))
                 throw new InvalidDataException($"Cannot update {_model.Path} section {section}");
             stats.Vertices += positions[section].Length;
         }
-        stats.Sections += positions.Length;
+        stats.Sections += _cpu.Count;
         stats.UploadTicks += Stopwatch.GetTimestamp() - upload;
         _uploadedClip = clip;
         _uploadedTime = time;
@@ -332,7 +344,7 @@ internal sealed class Pal5ActorView : IDisposable
         if (_disposed) return;
         _disposed = true;
         if (_gpu != null && _gpu.IsValid()) _gpu.DestroyComponent(_owner);
-        foreach (var part in _cpu) if (part.IsValid()) part.DestroyComponent(_owner);
+        foreach (var part in _cpu) if (part.Mesh.IsValid()) part.Mesh.DestroyComponent(_owner);
         _cpu.Clear();
         foreach (var prop in _props.Values)
             foreach (var part in prop.Parts) if (part.IsValid()) part.DestroyComponent(_owner);

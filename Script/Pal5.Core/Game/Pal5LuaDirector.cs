@@ -220,6 +220,46 @@ namespace Pal5.Core.Game
         {
             var context = new Pal5ScriptContext(data);
             context.Restore(save);
+            if (save.Version == 1 && save.Events.Length != 0 && context.MapScript > 0)
+            {
+                using var probe = RestoreLua(context.LegacyMapProbe(save), save);
+                RestoreMapEntry(probe, save.Map);
+                context.RecoverEventArguments(probe.Context);
+            }
+
+            var director = RestoreLua(context, save);
+            try
+            {
+                // v1 omitted entire maps outside the old allowlist. In that
+                // case the scene also needs the original NPCs and mechanisms.
+                if (save.Version == 1 && save.Events.Length == 0 && context.MapScript > 0)
+                {
+                    context.MapChange(1, save.Map);
+                    RestoreMapEntry(director, save.Map);
+                    if (!context.CanSave || context.StoryProgress != save.Progress)
+                        throw new InvalidDataException("旧存档的地图初始化改变了剧情。");
+                }
+                return director;
+            }
+            catch
+            {
+                director.Dispose();
+                throw;
+            }
+        }
+
+        private static void RestoreMapEntry(Pal5LuaDirector director, int map)
+        {
+            if (!director.StartScript(director.Context.MapScript))
+                throw new InvalidDataException("无法恢复旧存档的地图事件。");
+            director.RunToCompletion(6000);
+            director.FastForward = false;
+            if (director.Context.Scene?.MapId != map)
+                throw new InvalidDataException("旧存档的地图初始化切换了场景。");
+        }
+
+        private static Pal5LuaDirector RestoreLua(Pal5ScriptContext context, Pal5Save save)
+        {
             var director = new Pal5LuaDirector(context);
             try
             {
@@ -232,18 +272,6 @@ namespace Pal5.Core.Game
                     director.RememberInclude(id);
                 }
                 director._executedScripts.UnionWith(save.Executed);
-                // v1 omitted entire maps outside the old allowlist. Rebuild
-                // their registrations once, including the NPCs used by Lua.
-                if (save.Version == 1 && save.Events.Length == 0 && context.MapScript is > 0)
-                {
-                    context.MapChange(1, save.Map);
-                    if (!director.StartScript(context.MapScript))
-                        throw new InvalidDataException("无法恢复旧存档的地图事件。");
-                    director.RunToCompletion(6000);
-                    director.FastForward = false;
-                    if (!context.CanSave || context.StoryProgress != save.Progress || context.Scene?.MapId != save.Map)
-                        throw new InvalidDataException("旧存档的地图初始化改变了剧情。");
-                }
                 return director;
             }
             catch
