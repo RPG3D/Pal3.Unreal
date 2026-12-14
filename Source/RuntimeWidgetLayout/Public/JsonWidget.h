@@ -143,6 +143,8 @@ private:
 	TWeakObjectPtr<class UScrollBox> TouchScrollBox;
 	FString TouchScrollRowPrefix;
 	float TouchScrollRowSpacing = 64.0f;
+	/** Row height inside the spacing; 0 means the full spacing band. */
+	float TouchScrollRowHeight = 0.0f;
 	int32 TouchScrollRowCount = 0;
 	FVector2D TouchDragStart = FVector2D::ZeroVector;
 	FVector2D TouchDragStartLocal = FVector2D::ZeroVector;

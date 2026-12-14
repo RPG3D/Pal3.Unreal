@@ -24,6 +24,9 @@ namespace Pal5.Core.Game
         public float AnimationSpeed = 1f;
         public bool AnimationDone = true;
         internal Pal5AnimationBinding? Clip;
+        /// <summary>False when the current animation id has no role-index clip
+        /// (the renderer then shows the bind pose, a visible T-pose).</summary>
+        public bool HasAnimationClip => Clip != null;
         internal bool MovingAnimation;
         internal Queue<(int From, int To)>? Chain;
     }
@@ -41,6 +44,17 @@ namespace Pal5.Core.Game
         internal Vector2? TurnTarget;
         internal bool TurningAnimation;
         public bool IsMoving => MoveTarget.HasValue;
+        // Autonomous route from npc.SetPatrolType/AddPatrolPoint. Type 10
+        // walks the points once and stops; type 1 ping-pongs two points;
+        // types 0 and 2 loop the route.
+        public List<(Vector2 Point, float Wait)>? PatrolPoints;
+        public int PatrolType;
+        internal int PatrolIndex;
+        internal float PatrolWait;
+        internal bool PatrolForward = true;
+        internal bool PatrolActive;
+        internal bool PatrolLegActive;
+        internal bool PatrolConfigured;
     }
 
     public sealed class Pal5PlayerState : Pal5ActorState
@@ -69,6 +83,9 @@ namespace Pal5.Core.Game
         public int FlagId { get; init; }
     }
 
+    public sealed record Pal5ChoiceRecord(
+        int FlagId, string Prompt, string[] Options, int Picked, int Value, int MapId, int Progress);
+
     public sealed class Pal5CameraLerp
     {
         public Vector3 FromEye;
@@ -89,6 +106,7 @@ namespace Pal5.Core.Game
         private readonly Dictionary<int, Pal5NpcState> _npcs = new();
         private readonly Dictionary<int, Pal5PlayerState> _players = new();
         private readonly Stack<(Vector3 Eye, Vector3 Look)> _savedCameras = new();
+        private int _mainPlayer = 1;
 
         private float _pendingLerpMs;
         private Pal5CameraLerp? _lerp;
@@ -117,6 +135,25 @@ namespace Pal5.Core.Game
         public Pal5Scene? Scene { get; private set; }
         public IReadOnlyDictionary<int, Pal5NpcState> Npcs => _npcs;
         public IReadOnlyDictionary<int, Pal5PlayerState> Players => _players;
+
+        // Script-side player ids are party-slot bitmasks (p_id(n) = 2^(n-1)),
+        // while the actor model comes from the NPC config row for slot n.
+        // The original game's slots 1..4 happen to equal models 1/2/4/8; the
+        // prequel remaps them (slot 2 = Xia model 4, slot 5 = Xie model 11).
+        private int PlayerModelId(int slotId)
+        {
+            if (slotId > 0 && (slotId & (slotId - 1)) == 0)
+            {
+                int slot = System.Numerics.BitOperations.Log2((uint)slotId) + 1;
+                if (Data.Config.NpcModel(slot) is int model && model > 0) return model;
+            }
+            return slotId;
+        }
+
+        /// <summary>Script id of the currently controlled party member.</summary>
+        public int MainPlayerId => _players.ContainsKey(_mainPlayer)
+            ? _mainPlayer
+            : _players.Count > 0 ? _players.Keys.Min() : 1;
         public IReadOnlyDictionary<int, int> Flags => _flags;
 
         public Vector3? FollowAnchor { get; private set; }
@@ -155,6 +192,11 @@ namespace Pal5.Core.Game
         public float SleepSeconds { get; private set; }
         public bool IsSleeping => SleepSeconds > 0f;
         public bool AutoAdvanceDialogs { get; set; }
+        // Automated runs (CLI, story seek, tests) answer ui.DialogChoose /
+        // ui.PopoChoose immediately instead of waiting for the choice UI.
+        public bool AutoChoose { get; set; }
+        public Func<Pal5ChoiceState, int>? ChoiceSelector { get; set; }
+        public List<Pal5ChoiceRecord> ChoicesMade { get; } = new();
 
         public event Action<int, float>? MusicRequested;
         public event Action<double>? MusicFadeInRequested;
@@ -314,7 +356,19 @@ namespace Pal5.Core.Game
 
         // ---- flag ---------------------------------------------------
 
-        public void FlagSet(double flag, double value) => _flags[(int)flag] = (int)value;
+        private int _flagRevision;
+
+        /// <summary>Bumped whenever any flag value changes; lets callers retry
+        /// guarded scripts after a side flag (e.g. 6013) changed.</summary>
+        public int FlagRevision => _flagRevision;
+
+        public void FlagSet(double flag, double value)
+        {
+            int key = (int)flag;
+            int next = (int)value;
+            if (!_flags.TryGetValue(key, out int previous) || previous != next) _flagRevision++;
+            _flags[key] = next;
+        }
 
         public double FlagGet(double flag) => _flags.TryGetValue((int)flag, out int value) ? value : 0;
 
@@ -322,18 +376,20 @@ namespace Pal5.Core.Game
 
         public void PlayerCreate(double modelId, double x, double z)
         {
+            int slot = (int)modelId;
             var position = new Vector3((float)x, Scene?.ActorHeightAt((float)x, (float)z) ?? 0f, (float)z);
-            var player = new Pal5PlayerState { ModelId = (int)modelId, Position = position };
-            _players[player.ModelId] = player;
+            var player = new Pal5PlayerState { ModelId = PlayerModelId(slot), Position = position };
+            _players[slot] = player;
             PlayAnimation(player, player.IdleAnimation);
         }
 
         public void PlayerSetPos(double x, double z)
         {
             PlayerStop();
-            foreach (Pal5PlayerState player in _players.Values)
+            int leader = MainPlayerId;
+            foreach (var (key, player) in _players)
             {
-                if (player.ModelId == 1)
+                if (key == leader)
                 {
                     float y = Scene?.ActorHeightAt((float)x, (float)z) ?? 0f;
                     player.Position = new Vector3((float)x, y, (float)z);
@@ -351,7 +407,7 @@ namespace Pal5.Core.Game
 
         public void PlayerMoveTo(double x, double z, bool backwards = false)
         {
-            if (!_players.TryGetValue(1, out Pal5PlayerState? leader)) return;
+            if (!_players.TryGetValue(MainPlayerId, out Pal5PlayerState? leader)) return;
             var target = new Vector3((float)x, Scene?.ActorHeightAt((float)x, (float)z) ?? 0f, (float)z);
             if (!backwards)
                 leader.Facing = NormalizeFacing(target.X - leader.Position.X, target.Z - leader.Position.Z);
@@ -368,7 +424,7 @@ namespace Pal5.Core.Game
 
         public bool PlayerAt(double x, double z)
         {
-            if (!_players.TryGetValue(1, out Pal5PlayerState? leader)) return true;
+            if (!_players.TryGetValue(MainPlayerId, out Pal5PlayerState? leader)) return true;
             return MathF.Abs(leader.Position.X - (float)x) <= 4f &&
                    MathF.Abs(leader.Position.Z - (float)z) <= 4f;
         }
@@ -428,7 +484,7 @@ namespace Pal5.Core.Game
         // Lua owns movement permission. A missing local story or exit must
         // never disable the stick after Control(1).
         public bool CanExplore => PlayerControlled && Finished && Scene != null &&
-            _players.TryGetValue(1, out var leader) && leader.Visible &&
+            _players.TryGetValue(MainPlayerId, out var leader) && leader.Visible &&
             Dialog == null && Choice == null && !MoviePlaying;
         private readonly HashSet<int> _insideEvents = new();
         private Vector2 _walkForward;
@@ -445,7 +501,7 @@ namespace Pal5.Core.Game
         {
             Trail = null;
             StoryTrigger = ExitTrigger = null;
-            if (Scene == null || !_players.TryGetValue(1, out var player)) return;
+            if (Scene == null || !_players.TryGetValue(MainPlayerId, out var player)) return;
             var profile = Data.Profile;
             var route = profile.Route(Scene.Name, StoryProgress);
             uint script = route.Script;
@@ -485,7 +541,7 @@ namespace Pal5.Core.Game
         // remains in the core so CLI, RC, touch and keyboard share the same steps.
         public Pal5MapEvent? MovePlayer(Vector2 input, float dt)
         {
-            if (!CanExplore || Scene == null || !_players.TryGetValue(1, out var actor)) return null;
+            if (!CanExplore || Scene == null || !_players.TryGetValue(MainPlayerId, out var actor)) return null;
             dt = Math.Clamp(dt, 0, 0.1f);
             var old = actor.Position;
             if (input.LengthSquared() > 0.01f)
@@ -631,7 +687,13 @@ namespace Pal5.Core.Game
             if (id > 0) _items[id] = Math.Max(0, _items.GetValueOrDefault(id) + (int)amount);
         }
 
-        public double PlayerGetMainPlayer() => 1;
+        public double PlayerGetMainPlayer() => MainPlayerId;
+
+        public void PlayerSetMainPlayer(double slotId)
+        {
+            int id = (int)slotId;
+            if (id > 0) _mainPlayer = id;
+        }
 
         public double PlayerGetWeaponModelId() => 0;
 
@@ -652,7 +714,7 @@ namespace Pal5.Core.Game
             float fx = (float)x + offset.X, fz = (float)z + offset.Z;
             _players[id] = new Pal5PlayerState
             {
-                ModelId = id,
+                ModelId = PlayerModelId(id),
                 Position = new Vector3(fx, Scene?.ActorHeightAt(fx, fz) ?? 0f, fz),
                 FormationOffset = offset,
             };
@@ -673,6 +735,7 @@ namespace Pal5.Core.Game
         {
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
             npc.MoveTarget = null;
+            npc.PatrolActive = npc.PatrolLegActive = false;
             if (npc.MovingAnimation) PlayAnimation(npc, npc.IdleAnimation);
             npc.Position = new Vector3((float)x, Scene?.ActorHeightAt((float)x, (float)z) ?? 0f, (float)z);
         }
@@ -681,6 +744,7 @@ namespace Pal5.Core.Game
         {
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
             npc.MoveTarget = null;
+            npc.PatrolActive = npc.PatrolLegActive = false;
             if (npc.MovingAnimation) PlayAnimation(npc, npc.IdleAnimation);
             npc.Position = new Vector3((float)x, (float)y, (float)z);
         }
@@ -689,6 +753,7 @@ namespace Pal5.Core.Game
         {
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
             float fx = (float)x, fz = (float)z;
+            npc.PatrolActive = npc.PatrolLegActive = false;
             EndTurn(npc);
             if (!backwards) npc.Facing = NormalizeFacing(fx - npc.Position.X, fz - npc.Position.Z);
             npc.FloatingMove = false;
@@ -759,7 +824,7 @@ namespace Pal5.Core.Game
 
         public void NpcTurnToPlayer(double handle)
         {
-            if (!_players.TryGetValue(1, out Pal5PlayerState? leader)) return;
+            if (!_players.TryGetValue(MainPlayerId, out Pal5PlayerState? leader)) return;
             NpcTurnToPos(handle, leader.Position.X, leader.Position.Z);
         }
 
@@ -799,6 +864,119 @@ namespace Pal5.Core.Game
         public void NpcSetSpeed(double handle, double speed)
         {
             if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) npc.MoveSpeed = npc.Speed = (float)speed * 60f;
+        }
+
+        public void NpcAddPatrolPoint(double handle, double x, double z, double wait)
+        {
+            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
+            var points = npc.PatrolPoints ??= new();
+            points.Add((new Vector2((float)x, (float)z), MathF.Max(0f, (float)wait)));
+            // Scripts often call SetPatrolType before AddPatrolPoint.
+            if (npc.PatrolConfigured && !npc.PatrolActive && points.Count > 0)
+            {
+                npc.PatrolActive = true;
+                npc.PatrolIndex = 0;
+                npc.PatrolForward = true;
+                npc.PatrolWait = 0f;
+                npc.PatrolLegActive = false;
+            }
+        }
+
+        public void NpcSetPatrolType(double handle, double type)
+        {
+            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
+            npc.PatrolType = (int)type;
+            npc.PatrolConfigured = true;
+            npc.PatrolIndex = 0;
+            npc.PatrolForward = true;
+            npc.PatrolWait = 0f;
+            npc.PatrolLegActive = false;
+            npc.PatrolActive = npc.PatrolPoints is { Count: > 0 };
+            if (npc.PatrolActive) StartPatrolLeg(npc);
+        }
+
+        public void NpcStopPatrol(double handle)
+        {
+            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
+            npc.PatrolActive = npc.PatrolLegActive = false;
+            npc.MoveTarget = null;
+            if (npc.MovingAnimation) PlayAnimation(npc, npc.IdleAnimation);
+        }
+
+        public void NpcContinuePatrol(double handle)
+        {
+            if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
+            if (npc.PatrolPoints is not { Count: > 0 }) return;
+            if (npc.PatrolActive) return;
+            npc.PatrolActive = true;
+            npc.PatrolLegActive = false;
+            npc.PatrolWait = 0f;
+            StartPatrolLeg(npc);
+        }
+
+        private void StartPatrolLeg(Pal5NpcState npc)
+        {
+            if (npc.PatrolPoints is not { Count: > 0 } points) { npc.PatrolActive = false; return; }
+            npc.PatrolIndex = Math.Clamp(npc.PatrolIndex, 0, points.Count - 1);
+            Vector2 point = points[npc.PatrolIndex].Point;
+            EndTurn(npc);
+            npc.Facing = NormalizeFacing(point.X - npc.Position.X, point.Y - npc.Position.Z);
+            npc.FloatingMove = false;
+            npc.MoveTarget = new Vector3(point.X, Scene?.ActorHeightAt(point.X, point.Y) ?? 0f, point.Y);
+            npc.MoveSpeed = npc.Speed;
+            npc.PatrolLegActive = true;
+            PlayAnimation(npc, 201, moving: true);
+        }
+
+        private void AdvancePatrol(Pal5NpcState npc)
+        {
+            if (npc.PatrolPoints is not { Count: > 0 } points) { npc.PatrolActive = false; return; }
+            if (npc.PatrolType == 10)
+            {
+                if (npc.PatrolIndex + 1 >= points.Count) { npc.PatrolActive = false; return; }
+                npc.PatrolIndex++;
+            }
+            else if (npc.PatrolType == 1)
+            {
+                if (points.Count <= 1) { npc.PatrolActive = false; return; }
+                if (npc.PatrolForward)
+                {
+                    if (npc.PatrolIndex + 1 >= points.Count) { npc.PatrolForward = false; npc.PatrolIndex--; }
+                    else npc.PatrolIndex++;
+                }
+                else
+                {
+                    if (npc.PatrolIndex == 0) { npc.PatrolForward = true; npc.PatrolIndex++; }
+                    else npc.PatrolIndex--;
+                }
+            }
+            else
+            {
+                npc.PatrolIndex = (npc.PatrolIndex + 1) % points.Count;
+            }
+            StartPatrolLeg(npc);
+        }
+
+        private void UpdatePatrol(Pal5NpcState npc, float deltaSeconds)
+        {
+            if (!npc.PatrolActive || npc.PatrolPoints is not { Count: > 0 } points) return;
+            if (npc.MoveTarget.HasValue) return;
+            if (npc.PatrolLegActive)
+            {
+                npc.PatrolLegActive = false;
+                npc.PatrolWait = points[Math.Clamp(npc.PatrolIndex, 0, points.Count - 1)].Wait;
+                if (npc.PatrolWait <= 0f) AdvancePatrol(npc);
+                return;
+            }
+            if (npc.PatrolWait > 0f)
+            {
+                npc.PatrolWait = MathF.Max(0f, npc.PatrolWait - deltaSeconds);
+                if (npc.PatrolWait <= 0f) AdvancePatrol(npc);
+            }
+            else
+            {
+                StartPatrolLeg(npc);
+            }
         }
 
         public void NpcSetAnim(double handle, double animationId)
@@ -962,7 +1140,7 @@ namespace Pal5.Core.Game
             // The same signed XYZ offsets occur in Lua and type 2/7 EVT
             // records. In particular (300,100,0) is a side view, not zero
             // camera distance. Keep the horizontal heading across movement.
-            Vector3 target = _players.TryGetValue(1, out var player) ? player.Position : CameraEye;
+            Vector3 target = _players.TryGetValue(MainPlayerId, out var player) ? player.Position : CameraEye;
             var look = target + Vector3.UnitY * 38f;
             ApplyCamera(look + new Vector3((float)dx, (float)dy, (float)dz), look);
         }
@@ -1111,7 +1289,36 @@ namespace Pal5.Core.Game
                 text = text.Trim().TrimStart('◇', '◆');
                 if (text.Length > 0) options.Add(text);
             }
+            OpenChoice(flagId, questionId, options);
+        }
 
+        // ui.PopoChoose(questionStringId, resultFlag, callbackScript, optionCount, option1..N):
+        // same choice model as DialogChoose with the question/flag/callback
+        // order used by the prequel's Popo prompts.
+        public void UiPopoChoose(double[] values)
+        {
+            if (values.Length < 4)
+            {
+                if (values.Length > 1) FlagSet((int)values[1], 1);
+                return;
+            }
+            int questionId = (int)values[0];
+            int flagId = (int)values[1];
+            int count = Math.Clamp((int)values[3], 0, Math.Max(0, values.Length - 4));
+            var options = new List<string>();
+            for (int i = 0; i < count; i++)
+            {
+                int optionId = (int)values[4 + i];
+                if (optionId <= 0) continue;
+                string text = CleanDialogMarkup(Data.Config.String(optionId) ?? optionId.ToString());
+                text = text.Trim().TrimStart('◇', '◆');
+                if (text.Length > 0) options.Add(text);
+            }
+            OpenChoice(flagId, questionId, options);
+        }
+
+        private void OpenChoice(int flagId, int questionId, List<string> options)
+        {
             if (options.Count == 0)
             {
                 FlagSet(flagId, 1);
@@ -1125,13 +1332,17 @@ namespace Pal5.Core.Game
                 Options = options,
                 FlagId = flagId,
             };
+            if (AutoChoose) ResolveChoice(ChoiceSelector?.Invoke(Choice) ?? 0);
         }
 
         public void ResolveChoice(int index)
         {
             if (Choice == null) return;
-            int value = Math.Clamp(index, 0, Choice.Options.Count - 1) + 1;
+            int picked = Math.Clamp(index, 0, Choice.Options.Count - 1);
+            int value = picked + 1;
             FlagSet(Choice.FlagId, value);
+            ChoicesMade.Add(new Pal5ChoiceRecord(Choice.FlagId, Choice.Prompt,
+                Choice.Options.ToArray(), picked, value, Scene?.MapId ?? 0, StoryProgress));
             Choice = null;
         }
 
@@ -1211,6 +1422,8 @@ namespace Pal5.Core.Game
 
         private readonly List<Pal5MapEvent> _events = new();
         public int EventCount => _events.Count;
+        /// <summary>Registered walk-in events; the CLI uses them to enter doors.</summary>
+        public IReadOnlyList<Pal5MapEvent> Events => _events;
 
         public void MapAddEvent(double x, double z, double radius, double script, double[]? arguments = null)
         {
@@ -1272,7 +1485,8 @@ namespace Pal5.Core.Game
         {
             foreach (var player in _players.Values) AdvanceAnimation(player, deltaSeconds);
             if (_playerMoveTarget is not Vector3 target) return;
-            if (!_players.TryGetValue(1, out Pal5PlayerState? leader)) return;
+            int leaderKey = MainPlayerId;
+            if (!_players.TryGetValue(leaderKey, out Pal5PlayerState? leader)) return;
 
             Vector3 delta = target - leader.Position;
             if (Scene != null) delta.Y = 0;
@@ -1290,9 +1504,9 @@ namespace Pal5.Core.Game
                     leader.Position.Y = Scene.ActorHeightAt(leader.Position.X, leader.Position.Z, leader.Position.Y);
             }
 
-            foreach (Pal5PlayerState player in _players.Values)
+            foreach (var (key, player) in _players)
             {
-                if (player.ModelId == 1) continue;
+                if (key == leaderKey) continue;
                 float px = leader.Position.X + player.FormationOffset.X;
                 float pz = leader.Position.Z + player.FormationOffset.Z;
                 player.Position = new Vector3(px, Scene?.ActorHeightAt(px, pz) ?? 0f, pz);
@@ -1342,6 +1556,7 @@ namespace Pal5.Core.Game
                     }
                 }
 
+                UpdatePatrol(npc, deltaSeconds);
                 AdvanceAnimation(npc, deltaSeconds);
             }
         }
@@ -1350,7 +1565,6 @@ namespace Pal5.Core.Game
         {
             if (!chained) actor.Chain?.Clear();
             if (actor is Pal5NpcState npc) npc.TurningAnimation = false;
-            actor.MovingAnimation = moving;
             var clip = Data.RoleIndex.Animation((uint)actor.ModelId, id);
             // Some shared NPC models have no running clip. Keep a valid
             // walking or idle pose instead of displaying the bind pose.
@@ -1360,6 +1574,18 @@ namespace Pal5.Core.Game
                     ? 201 : actor.IdleAnimation;
                 clip = Data.RoleIndex.Animation((uint)actor.ModelId, id);
             }
+            if (clip == null && !moving && actor.Clip != null)
+            {
+                // Retail content references action ids a role does not define
+                // (m001_4 sets 206 on Tang Yurou; her table jumps 204 -> 207).
+                // The retail engine keeps the previous pose, while recording
+                // the id with a null clip switched the renderer to the bind
+                // pose, a visible T-pose for that line. WaitForNpcAnim still
+                // completes because it also checks Animation != requested.
+                return;
+            }
+
+            actor.MovingAnimation = moving;
             actor.Animation = id;
             actor.Clip = clip;
             actor.AnimationTime = clip?.Start ?? 0f;

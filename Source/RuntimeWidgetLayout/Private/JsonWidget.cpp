@@ -93,6 +93,18 @@ namespace
 		return true;
 	}
 
+	// Device-only touch problems are hard to reproduce on a desktop, and a
+	// failing tap is silent. A console variable lets a device session turn the
+	// trace on; environment variables do not exist for Android apps.
+	TAutoConsoleVariable<int32> CVarJsonWidgetLogTouch(
+		TEXT("Slate.JsonWidget.LogTouch"), 0,
+		TEXT("Log JSON widget touch taps and drags (0/1)."), ECVF_Default);
+
+	bool ShouldLogTouch()
+	{
+		return CVarJsonWidgetLogTouch.GetValueOnAnyThread() != 0;
+	}
+
 	FMargin ParsePadding(const TSharedPtr<FJsonObject>& Object, const TCHAR* Field, const FMargin& Default)
 	{
 		const TArray<TSharedPtr<FJsonValue>>* Array = nullptr;
@@ -339,6 +351,7 @@ bool URuntimeJsonWidget::BuildFromJson(const FString& Json)
 	TouchScrollBox.Reset();
 	TouchScrollRowPrefix.Reset();
 	TouchScrollRowSpacing = 64.0f;
+	TouchScrollRowHeight = 0.0f;
 	TouchScrollRowCount = 0;
 	FString TouchScrollTargetId;
 	const TSharedPtr<FJsonObject>* TouchScrollObject = nullptr;
@@ -348,6 +361,7 @@ bool URuntimeJsonWidget::BuildFromJson(const FString& Json)
 		TouchScrollTargetId = GetString(*TouchScrollObject, TEXT("target"));
 		TouchScrollRowPrefix = GetString(*TouchScrollObject, TEXT("rowPrefix"), TEXT("row_"));
 		TouchScrollRowSpacing = (float)GetNumber(*TouchScrollObject, TEXT("rowSpacing"), 64.0);
+		TouchScrollRowHeight = (float)GetNumber(*TouchScrollObject, TEXT("rowHeight"), 0.0);
 		TouchScrollRowCount = (int32)GetNumber(*TouchScrollObject, TEXT("rowCount"), 0);
 	}
 
@@ -416,20 +430,40 @@ void URuntimeJsonWidget::EndTouchScroll(const FVector2D& ScreenPosition, bool bT
 	{
 		const FVector2D Local = TouchScrollBox->GetCachedGeometry().AbsoluteToLocal(ScreenPosition);
 		const float Offset = TouchScrollBox->GetScrollOffset();
-		const int32 Row = FMath::FloorToInt(
-			(Local.Y + Offset) / FMath::Max(1.0f, TouchScrollRowSpacing));
+		const float Spacing = FMath::Max(1.0f, TouchScrollRowSpacing);
+		const float BandHeight = TouchScrollRowHeight > 0.0f ? TouchScrollRowHeight : Spacing;
+		const float LocalY = Local.Y + Offset;
+		const int32 Row = FMath::FloorToInt(LocalY / Spacing);
+		bool bSelected = false;
 		if (Row >= 0 && Row < TouchScrollRowCount)
 		{
 			const FString RowId = TouchScrollRowPrefix + FString::FromInt(Row);
 			const UWidget* RowWidget = ElementsById.FindRef(RowId).Get();
-			// Fixed-height rows can have gaps. A tap must hit the actual row,
-			// and must not activate disabled/hidden rows in a generic layout.
-			if (RowWidget && IsActiveButton(RowWidget, true) &&
-				RowWidget->GetCachedGeometry().IsUnderLocation(ScreenPosition))
+			// Confirm the release point against the row band in the list's own
+			// coordinates instead of the row widget's cached geometry: inside a
+			// clipped scrollbox that cache can be stale or zero-sized on some
+			// platforms, and a stale test swallows the tap without a trace.
+			const float Top = Row * Spacing;
+			const bool bInsideBand = LocalY >= Top && LocalY < Top + BandHeight;
+			const bool bInsideWidth = Local.X >= 0.0f &&
+				Local.X <= TouchScrollBox->GetCachedGeometry().GetLocalSize().X;
+			// Fixed-height rows can have gaps; a tap in a gap selects nothing.
+			if (RowWidget && IsActiveButton(RowWidget, true) && bInsideBand && bInsideWidth)
 			{
 				NotifyButtonClicked(RowId);
+				bSelected = true;
 			}
 		}
+		if (ShouldLogTouch())
+		{
+			UE_LOG(LogTemp, Display,
+				TEXT("[JsonWidget] tap local=(%.1f,%.1f) offset=%.1f spacing=%.1f band=%.1f row=%d selected=%d"),
+				Local.X, Local.Y, Offset, Spacing, BandHeight, Row, bSelected ? 1 : 0);
+		}
+	}
+	else if (ShouldLogTouch() && bTap && bTouchMoved)
+	{
+		UE_LOG(LogTemp, Display, TEXT("[JsonWidget] tap suppressed after drag"));
 	}
 
 	bTouchMoved = false;
@@ -439,7 +473,15 @@ FReply URuntimeJsonWidget::NativeOnTouchStarted(const FGeometry& InGeometry,
 	const FPointerEvent& InGestureEvent)
 {
 	const FVector2D ScreenPosition = InGestureEvent.GetScreenSpacePosition();
-	if (!bTouchDragging && !bMouseDragging && IsInTouchScrollArea(ScreenPosition))
+	const bool bInArea = IsInTouchScrollArea(ScreenPosition);
+	if (ShouldLogTouch())
+	{
+		UE_LOG(LogTemp, Display,
+			TEXT("[JsonWidget] touch start s=(%.1f,%.1f) index=%d inScroll=%d dragging=%d"),
+			ScreenPosition.X, ScreenPosition.Y, InGestureEvent.GetPointerIndex(),
+			bInArea ? 1 : 0, bTouchDragging ? 1 : 0);
+	}
+	if (!bTouchDragging && !bMouseDragging && bInArea)
 	{
 		bTouchDragging = true;
 		TouchPointerIndex = InGestureEvent.GetPointerIndex();
@@ -474,6 +516,20 @@ FReply URuntimeJsonWidget::NativeOnTouchEnded(const FGeometry& InGeometry,
 		bTouchDragging = false;
 		TouchPointerIndex = INDEX_NONE;
 		EndTouchScroll(InGestureEvent.GetScreenSpacePosition(), true);
+		return FReply::Handled().ReleaseMouseCapture();
+	}
+	// A cancelled touch or a mismatched pointer used to leave the drag
+	// latched, which silently ignored every later tap. Release it instead.
+	if (bTouchDragging)
+	{
+		if (ShouldLogTouch())
+		{
+			UE_LOG(LogTemp, Display, TEXT("[JsonWidget] touch end index=%d expected=%d (release without tap)"),
+				InGestureEvent.GetPointerIndex(), TouchPointerIndex);
+		}
+		bTouchDragging = false;
+		TouchPointerIndex = INDEX_NONE;
+		EndTouchScroll(InGestureEvent.GetScreenSpacePosition(), false);
 		return FReply::Handled().ReleaseMouseCapture();
 	}
 

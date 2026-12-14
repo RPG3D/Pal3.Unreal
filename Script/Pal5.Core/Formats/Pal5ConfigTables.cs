@@ -25,6 +25,9 @@ namespace Pal5.Core.Formats
         private static readonly Regex ScaleY = new(@"y缩放=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex ScaleZ = new(@"z缩放=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex NpcNameRegex = new(@"名称=""(?<value>[^""]*)""", RegexOptions.Compiled);
+        // Interaction/touch script bound to an NPC config row (8001..). The
+        // leading whitespace avoids 创建脚本id / ai脚本id.
+        private static readonly Regex NpcScriptRegex = new(@"\s脚本id=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex StrRegex = new(@"\bstr=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex QuestNameRegex = new(@"\s名字=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex DescriptionRegex = new(@"说明=""(?<value>[^""]*)""", RegexOptions.Compiled);
@@ -38,6 +41,7 @@ namespace Pal5.Core.Formats
         public Dictionary<int, Vector3> NpcScales { get; } = new();
         public Dictionary<int, int> NpcIdleAnimations { get; } = new();
         public Dictionary<int, int> NpcModels { get; } = new();
+        public Dictionary<int, uint> NpcScripts { get; } = new();
         public Dictionary<int, string> NpcNames { get; } = new();
         public Dictionary<int, string> Strings { get; } = new();
         public Dictionary<int, string> MapNames { get; } = new();
@@ -64,6 +68,8 @@ namespace Pal5.Core.Formats
         }
 
         public int? NpcModel(int npcId) => NpcModels.TryGetValue(npcId, out int id) ? id : null;
+
+        public uint? NpcScript(int npcId) => NpcScripts.TryGetValue(npcId, out uint id) && id > 0 ? id : null;
 
         public string? NpcName(int npcId) => NpcNames.TryGetValue(npcId, out string? name) ? name : null;
 
@@ -92,6 +98,7 @@ namespace Pal5.Core.Formats
                 NpcScales[id] = new Vector3(Scale(ScaleX), Scale(ScaleY), Scale(ScaleZ));
                 if (TryAttribute(NpcIdleRegex, attrs, out int idle)) NpcIdleAnimations[id] = idle;
                 if (TryAttribute(NpcModelRegex, attrs, out int model)) NpcModels[id] = model;
+                if (TryAttribute(NpcScriptRegex, attrs, out int script) && script > 0) NpcScripts[id] = (uint)script;
                 if (TryAttribute(NpcNameRegex, attrs, out string name)) NpcNames[id] = WebUtility.HtmlDecode(name);
             }
         }

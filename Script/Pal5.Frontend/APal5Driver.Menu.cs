@@ -51,7 +51,7 @@ public partial class APal5Driver
                 menu.Saves();
                 _titleMenu.Widget.Visibility = ESlateVisibility.Collapsed;
             }
-            else menu.Main(_autoDialog, _autoStory);
+            else menu.Main(_autoDialogue, _autoStory);
             _pauseMenu = menu;
             _hud?.SetVisible(false);
             _remoteSeconds = 0;
@@ -117,7 +117,7 @@ public partial class APal5Driver
                 _seek = null;
                 if (menu.FromTitle && menu.Page == "story") menu.Saves();
                 else if (menu.FromTitle || menu.Page == "main") ClosePause();
-                else menu.Main(_autoDialog, _autoStory);
+                else menu.Main(_autoDialogue, _autoStory);
                 return "ok";
             }
             if (_seek != null) return "busy";
@@ -132,7 +132,7 @@ public partial class APal5Driver
                 case "main":
                     switch (action)
                     {
-                        case "pal4_menu_auto": _autoDialog = !_autoDialog; break;
+                        case "pal4_menu_auto": _autoDialogue = !_autoDialogue; break;
                         case "pal4_menu_diagnostics": SetAutoStory(!_autoStory); break;
                         case "pal4_menu_saves": menu.Saves(); return "ok";
                         case "pal4_menu_story": menu.Stories(); return "ok";
@@ -144,7 +144,7 @@ public partial class APal5Driver
                             return "ok";
                         default: return "unknown";
                     }
-                    menu.RefreshToggles(_autoDialog, _autoStory);
+                    menu.RefreshToggles(_autoDialogue, _autoStory);
                     return "ok";
                 case "settings": return menu.PresentationAction(action);
                 case "saves":

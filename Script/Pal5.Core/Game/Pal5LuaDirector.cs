@@ -18,6 +18,7 @@ namespace Pal5.Core.Game
         private const uint NewGameScriptId = 1;
 
         private readonly HashSet<uint> _executedScripts = new();
+        private readonly HashSet<uint> _nestedScripts = new();
         private readonly List<uint> _includes = new();
 
         private const string Harness = """
@@ -63,6 +64,13 @@ namespace Pal5.Core.Game
             local raw_pal5_choose = ui.DialogChoose
             function ui.DialogChoose(flag, callback, ...)
               raw_pal5_choose(flag, callback, ...)
+              while __pal5_choice_open() == 1 do coroutine.yield(0.05) end
+              if callback and callback > 0 then global.CallScript(callback) end
+            end
+
+            local raw_pal5_popo_choose = ui.PopoChoose
+            function ui.PopoChoose(question, flag, callback, count, ...)
+              raw_pal5_popo_choose(question, flag, callback, count, ...)
               while __pal5_choice_open() == 1 do coroutine.yield(0.05) end
               if callback and callback > 0 then global.CallScript(callback) end
             end
@@ -145,8 +153,11 @@ namespace Pal5.Core.Game
               if setup > 0 then global.CallScript(setup) end
             end
 
+            -- Some scripts redefine the global `table` helper (table.lua);
+            -- keep the library unpack before game Includes run.
+            local unpackArgs = table.unpack
             function __pal5_event()
-              return __pal5_event_entry(table.unpack(__pal5_event_args))
+              return __pal5_event_entry(unpackArgs(__pal5_event_args))
             end
 
             function __pal5_main()
@@ -323,6 +334,8 @@ namespace Pal5.Core.Game
         public Pal5ScriptContext Context { get; }
         public bool FastForward { get; set; }
         public IReadOnlySet<uint> ExecutedScripts => _executedScripts;
+        /// <summary>Scripts invoked by another script through CallScript/Include.</summary>
+        public IReadOnlySet<uint> NestedScripts => _nestedScripts;
         public bool Finished => Context.Finished || _coroutine == null;
         public int ResumeCount { get; private set; }
         public int YieldCount { get; private set; }
@@ -399,7 +412,7 @@ namespace Pal5.Core.Game
             if (guard >= maxResumes && !Finished) throw new InvalidOperationException("PAL5 script did not terminate");
         }
 
-        private LuaFunction LoadChunk(uint scriptId, out string name)
+        private LuaFunction LoadChunk(uint scriptId, out string name, bool nested = false)
         {
             Pal5ScriptEntry entry = Context.Data.Scripts.Find(scriptId)
                 ?? throw new FileNotFoundException($"PAL5 script id {scriptId} is not in scriptlist.ini");
@@ -410,8 +423,14 @@ namespace Pal5.Core.Game
             name = entry.Name;
             LuaFunction chunk = _script.Load(Pal5Gbk.Decode(source), entry.RelativePath);
             _executedScripts.Add(scriptId);
+            if (nested) _nestedScripts.Add(scriptId);
+            if (TraceLoads) Console.Error.WriteLine($"[pal5] load script {scriptId} {entry.RelativePath}" +
+                (nested ? " (nested)" : string.Empty));
             return chunk;
         }
+
+        /// <summary>CLI/debug: print every script chunk loaded, including nested calls.</summary>
+        public static bool TraceLoads { get; set; }
 
         private LuaValue LoadEntry(uint scriptId)
         {
@@ -520,7 +539,7 @@ namespace Pal5.Core.Game
             Register("player", "SetXiuWei", _ => { });
             Register("player", "AddPointLight", _ => { });
             Register("player", "SetPointLightFlash", _ => { });
-            Register("player", "SetMainPlayer", _ => { });
+            Register("player", "SetMainPlayer", a => Context.PlayerSetMainPlayer(a.Number(0)));
             Register("player", "AddMoney", _ => { });
             Register("player", "ChangeLevel", _ => { });
             Ns("player")["GetPos"] = new LuaFunction((ctx, _) =>
@@ -597,8 +616,11 @@ namespace Pal5.Core.Game
             });
             RegisterNumber("npc", "GetCurrentID", a => Context.NpcGetCurrentId(a.Number(0)));
             Register("npc", "TurnToPos", a => Context.NpcTurnToPos(a.Number(0), a.Number(1), a.Number(2)));
-            Register("npc", "AddPatrolPoint", _ => { });
-            Register("npc", "SetPatrolType", _ => { });
+            Register("npc", "AddPatrolPoint", a => Context.NpcAddPatrolPoint(
+                a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
+            Register("npc", "SetPatrolType", a => Context.NpcSetPatrolType(a.Number(0), a.Number(1)));
+            Register("npc", "StopPatrol", a => Context.NpcStopPatrol(a.Number(0)));
+            Register("npc", "ContinuePatrol", a => Context.NpcContinuePatrol(a.Number(0)));
             Register("npc", "CreateObject", _ => { });
             Register("npc", "CreateChest", _ => { });
 
@@ -649,6 +671,18 @@ namespace Pal5.Core.Game
                 for (int i = 0; i < numbers.Length; i++) numbers[i] = a.Number(i);
                 Context.UiDialogChoose(numbers);
             });
+            Register("ui", "PopoChoose", a =>
+            {
+                var numbers = new double[a.Count];
+                for (int i = 0; i < numbers.Length; i++)
+                {
+                    LuaValue value = a.Get(i);
+                    if (value.Type == LuaValueType.Number) numbers[i] = value.Read<double>();
+                    else if (value.Type == LuaValueType.String &&
+                             double.TryParse(value.Read<string>(), out double parsed)) numbers[i] = parsed;
+                }
+                Context.UiPopoChoose(numbers);
+            });
             Register("ui", "ShowHelpDlg", _ => { });
             Register("ui", "ShowSmallRender", _ => { });
             Register("ui", "SetSmallRenderPos", _ => { });
@@ -688,7 +722,7 @@ namespace Pal5.Core.Game
                 uint id = (uint)ctx.GetArgument<double>(0);
                 try
                 {
-                    LuaFunction chunk = LoadChunk(id, out string name);
+                    LuaFunction chunk = LoadChunk(id, out string name, nested: true);
                     return new(ctx.Return(chunk, name));
                 }
                 catch (Exception error) when (error is IOException or InvalidDataException)
@@ -759,6 +793,7 @@ namespace Pal5.Core.Game
                 _battleEnd = 0;
                 _coroutine = next;
                 Error = null;
+                _nestedScripts.Remove(scriptId);
                 Context.ResetFinished();
                 return true;
             }

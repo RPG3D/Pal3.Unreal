@@ -96,9 +96,19 @@ public partial class APal5Driver : AActor
     private bool _levelLightingSuppressed;
 
     private int _shownSceneVersion = -1;
+    /// <summary>Automation: advance dialogues immediately (pause menu does not use this).</summary>
     private bool _autoDialog;
+    /// <summary>Player-facing auto dialogue: wait for the voice, then a short pause.</summary>
+    private bool _autoDialogue;
+    private Pal5.Core.Game.Pal5DialogState? _timedDialog;
+    private bool _voiceGateActive;
+    private float _postVoiceSeconds;
     private float _dialogShownTime;
     private float _autoDialogSeconds;
+    // A voiced line advances this long after its voice ends; an unvoiced line
+    // waits this long from the moment it appears.
+    private const float AutoDialoguePostVoiceSeconds = 0.4f;
+    private const float AutoDialogueHoldSeconds = 1.8f;
     private bool _started;
     private bool _returnToLauncher;
     private bool _capturePaused;
@@ -251,6 +261,7 @@ public partial class APal5Driver : AActor
             System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture,
             out _autoDialogSeconds);
         _autoDialog = Environment.GetEnvironmentVariable("PAL5_AUTO_DIALOG") == "1";
+        _autoDialogue = Environment.GetEnvironmentVariable("PAL5_AUTO_DIALOGUE") == "1";
         string? storyMode = Environment.GetEnvironmentVariable("PAL5_AUTO_STORY");
         _autoStory = storyMode == "1";
         ResetExposure();
@@ -714,7 +725,7 @@ public partial class APal5Driver : AActor
         {
             // Some prompts use a visible stand-in at the trigger center and
             // leave the gameplay camera active until the choice is resolved.
-            if (_context.IsChoiceOpen && _context.Players.TryGetValue(1, out var player) && !player.Visible)
+            if (_context.IsChoiceOpen && _context.Players.TryGetValue(_context.MainPlayerId, out var player) && !player.Visible)
             {
                 foreach (var npc in _context.Npcs.Values)
                 {
@@ -1159,18 +1170,52 @@ public partial class APal5Driver : AActor
 
         if (dialog != null && _context.Choice == null)
         {
+            if (!ReferenceEquals(dialog, _timedDialog))
+            {
+                _timedDialog = dialog;
+                _dialogShownTime = 0f;
+                _voiceGateActive = false;
+                _postVoiceSeconds = 0f;
+            }
+
             _dialogShownTime += deltaTime;
             float hold = dialog.IsMessage ? MathF.Max(_autoDialogSeconds, 2.5f) : _autoDialogSeconds;
-            bool waitingForVoice = !dialog.IsMessage && hold > 0f && _audio?.HoldForVoice(deltaTime) == true;
-            if (advance || _autoDialog || (hold > 0f && _dialogShownTime >= hold && !waitingForVoice))
+            // HoldForVoice also advances its own short tail; keep calling it
+            // while the player's auto dialogue or a timed hold is active.
+            bool waitingForVoice = !dialog.IsMessage && (_autoDialogue || hold > 0f) &&
+                                   _audio?.HoldForVoice(deltaTime) == true;
+            if (waitingForVoice)
+            {
+                _voiceGateActive = true;
+                _postVoiceSeconds = 0f;
+            }
+            else if (_voiceGateActive)
+            {
+                _postVoiceSeconds += deltaTime;
+            }
+
+            bool expired = hold > 0f && !waitingForVoice && _dialogShownTime >= hold;
+            // Auto dialogue: a voiced line waits for the voice plus a short
+            // pause; an unvoiced line waits the fixed reading time.
+            bool autoTimed = _autoDialogue && !dialog.IsMessage && !waitingForVoice &&
+                (_voiceGateActive
+                    ? _postVoiceSeconds >= AutoDialoguePostVoiceSeconds
+                    : _dialogShownTime >= AutoDialogueHoldSeconds);
+            if (advance || _autoDialog || expired || autoTimed)
             {
                 _context.AdvanceDialog();
                 _dialogShownTime = 0f;
+                _timedDialog = null;
+                _voiceGateActive = false;
+                _postVoiceSeconds = 0f;
             }
         }
         else
         {
             _dialogShownTime = 0f;
+            _timedDialog = null;
+            _voiceGateActive = false;
+            _postVoiceSeconds = 0f;
         }
     }
 
@@ -1735,7 +1780,11 @@ public partial class APal5Driver : AActor
                     };
                 case "camera-avoid":
                     if (argument is "on" or "off") _avoidObstacles = argument == "on";
-                    return $"enabled={_avoidObstacles} arm={_sceneView?.CameraArm:0.000}";
+                    return $"enabled={_avoidObstacles} arm={_sceneView?.CameraArm:0.000} clear={_sceneView?.ClearArm:0.000}";
+                case "anim-log":
+                    if (argument is "on" or "off" or "1" or "0")
+                        Pal5ActorView.LogAnimations = argument is "on" or "1";
+                    return $"anim-log={(Pal5ActorView.LogAnimations ? "on" : "off")}";
                 case "skinning":
                     switch (argument.Trim().ToLowerInvariant())
                     {
@@ -1760,6 +1809,8 @@ public partial class APal5Driver : AActor
                            string.Join("\n", _sceneView.Profile.Describe());
                 case "meshcheck":
                     return _sceneView?.CheckStaticMeshes() ?? "no scene";
+                case "butterflies":
+                    return _sceneView?.ButterflyStats ?? "no scene";
                 case "ctr-probe":
                     var probeScene = (_titleDirector?.Context ?? _context)?.Scene;
                     return probeScene == null || _sceneView == null || _sceneView.BuildInProgress
@@ -1784,6 +1835,10 @@ public partial class APal5Driver : AActor
                 case "auto":
                     _autoDialog = argument is "1" or "on" or "true";
                     return $"auto={_autoDialog}";
+                case "auto-dialogue":
+                    if (argument is "1" or "on" or "true" or "0" or "off" or "false")
+                        _autoDialogue = argument is "1" or "on" or "true";
+                    return $"auto-dialogue={_autoDialogue}";
                 case "skip":
                     return Skip(int.TryParse(argument, out int frames) ? frames : 60);
                 case "step":
@@ -1941,7 +1996,8 @@ public partial class APal5Driver : AActor
         {
             bool view = _npcViews.ContainsKey(npc.Handle);
             text.Append($"{npc.Handle}:{npc.ModelId}@{npc.Position.X:0},{npc.Position.Y:0},{npc.Position.Z:0}" +
-                        $" vis={(npc.Visible ? 1 : 0)} view={(view ? 1 : 0)}; ");
+                        $" vis={(npc.Visible ? 1 : 0)} view={(view ? 1 : 0)}" +
+                        $" anim={npc.Animation} clip={(npc.HasAnimationClip ? "ok" : "bind")}; ");
         }
         return text.ToString();
     }
@@ -1961,7 +2017,7 @@ public partial class APal5Driver : AActor
     {
         if (_context == null) return "not started";
         string dialog = _context.Dialog?.VisibleText.Replace('\n', ' ') ?? "-";
-        string player = _context.Players.TryGetValue(1, out var hero)
+        string player = _context.Players.TryGetValue(_context.MainPlayerId, out var hero)
             ? $"player={hero.Position.X:0},{hero.Position.Y:0},{hero.Position.Z:0} anim={hero.Animation}" : "";
         var active = _titleDirector?.Context ?? _context;
         return $"scene={active.Scene?.Name ?? "-"} map={active.Scene?.MapId ?? 0} " +

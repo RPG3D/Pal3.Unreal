@@ -3,6 +3,7 @@ namespace Pal5.Core.Game
     using System;
     using System.Collections.Generic;
     using System.Globalization;
+    using System.IO;
     using System.Linq;
     using System.Text.RegularExpressions;
     using Pal5.Core.Formats;
@@ -16,6 +17,8 @@ namespace Pal5.Core.Game
     /// </summary>
     public static class Pal5StoryFlow
     {
+        /// <summary>A synthetic gate value the chain applied to unlock the next script.</summary>
+        public readonly record struct Pal5GateOverride(int Flag, int Value);
         private static readonly Regex MainlineRegex = new(
             @"^(m\d+_\d+)(?:_[a-z0-9]+)?$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
@@ -57,27 +60,75 @@ namespace Pal5.Core.Game
 
         internal static uint ByProgress(int progress) => (uint)(7000 + Math.Max(0, progress));
 
-        public static uint? Next(Pal5GameData data, Pal5LuaDirector director, int flag5001)
+        /// <summary>Chapter/part of a mainline script, for outlines and reports.</summary>
+        public static (int Chapter, int Part, string Variant)? Describe(Pal5GameData data, uint scriptId)
+        {
+            Pal5ScriptEntry? entry = data.Scripts.Find(scriptId);
+            if (entry == null ||
+                !entry.RelativePath.StartsWith("script/mainline/", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            Match match = OrderRegex.Match(entry.Name);
+            if (match.Success)
+            {
+                return (int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture),
+                    int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture),
+                    match.Groups[3].Value);
+            }
+
+            match = SpecialRegex.Match(entry.Name);
+            return match.Success
+                ? (int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture), 1000, match.Groups[2].Value)
+                : null;
+        }
+
+        /// <summary>The ordered mainline script list (id, name, chapter, part).</summary>
+        public static IReadOnlyList<(uint Id, string Name, int Chapter, int Part, string Variant)> Mainline(
+            Pal5GameData data) =>
+            Ordered(data).Select(item => (item.Id, data.Scripts.Find(item.Id)?.Name ?? string.Empty,
+                item.Chapter, item.Part, item.Variant)).ToList();
+
+        public static uint? Next(Pal5GameData data, Pal5LuaDirector director, int flag5001,
+            IReadOnlySet<uint>? skip = null)
         {
             // Prequel chapter flags do not encode script IDs. Only advance
             // automatically where a verified map event supplies the script.
             if (data.Profile == Pal5Profile.Prequel) return director.Context.StoryTrigger;
-            var executed = director.ExecutedScripts;
+            IReadOnlySet<uint> executed = director.ExecutedScripts;
+            bool Done(uint id) => executed.Contains(id) || skip?.Contains(id) == true;
             List<OrderedScript> ordered = Ordered(data);
 
             // Keep the story monotonic in chapter order. Flashback scripts
             // intentionally reset flag 5001 (m014_1 sets 28), which must not
-            // make the driver replay chapter 7.
+            // make the driver replay chapter 7. A script that only ran inside
+            // another script (m038_1 called by m037_6, m038_plus called by the
+            // map script) is not a sequence marker: counting it would make the
+            // chapter's auxiliary script hide its numbered parts.
+            IReadOnlySet<uint> nested = director.NestedScripts;
             OrderedScript? reached = null;
             foreach (OrderedScript item in ordered)
             {
-                if (!executed.Contains(item.Id)) continue;
+                if (!executed.Contains(item.Id) || nested.Contains(item.Id)) continue;
+                // Auxiliary scripts (part 1000: _choose/_sign/_stop/_plus) run
+                // in the middle of a chapter. They are candidates, but must not
+                // become the chapter's "last executed" marker: that marker is
+                // what hid m038_2..8 behind m038_plus, including after loading
+                // a save (nested state is not persisted).
+                if (item.Part >= 1000) continue;
                 if (reached == null || Compare(item, reached) > 0) reached = item;
             }
 
             uint flagCandidate = ByProgress(flag5001);
             OrderedScript? byFlag = ordered.FirstOrDefault(item => item.Id == flagCandidate);
-            if (byFlag != null && !executed.Contains(byFlag.Id) &&
+            // The 7000+flag shortcut only holds while chapters use the flat
+            // 7000+ ids. From chapter 25 the ids move into the 9xxx range, so
+            // flag 82 would point at m025_1 and skip m019_3..m024 entirely.
+            // Accept the shortcut only for the current or next chapter; the
+            // ordered list is authoritative otherwise.
+            bool adjacent = byFlag != null && (reached == null || byFlag.Chapter <= reached.Chapter + 1);
+            if (byFlag != null && adjacent && !Done(byFlag.Id) &&
                 (reached == null || Compare(byFlag, reached) > 0))
             {
                 return byFlag.Id;
@@ -86,7 +137,7 @@ namespace Pal5.Core.Game
             foreach (OrderedScript item in ordered)
             {
                 if (reached != null && Compare(item, reached) <= 0) continue;
-                if (executed.Contains(item.Id)) continue;
+                if (Done(item.Id)) continue;
                 return item.Id;
             }
 
@@ -138,12 +189,24 @@ namespace Pal5.Core.Game
         /// Choice scripts store the selected option in a flag other than 5001.
         /// Auto-pick the first option, then accept the next script's gate so
         /// the cutscene chain can continue without the EVT/gameplay layer.
+        /// Returns the synthetic flag when one was written, so a chain report
+        /// can tell an authored transition from a forced one.
         /// </summary>
-        public static void SatisfyGate(Pal5GameData data, Pal5ScriptContext context, uint scriptId)
+        public static Pal5GateOverride? SatisfyGate(Pal5GameData data, Pal5ScriptContext context, uint scriptId)
         {
             Pal5ScriptEntry? entry = data.Scripts.Find(scriptId);
-            if (entry == null) return;
-            string code = Pal5Gbk.Decode(data.Scripts.ReadSource(data.Vfs, scriptId));
+            if (entry == null) return null;
+            byte[] source;
+            try
+            {
+                source = data.Scripts.ReadSource(data.Vfs, scriptId);
+            }
+            catch (Exception error) when (error is IOException or FileNotFoundException)
+            {
+                return null;
+            }
+
+            string code = Pal5Gbk.Decode(source);
             var lines = code.Split('\n');
             for (int i = 0; i < lines.Length; i++)
             {
@@ -154,13 +217,14 @@ namespace Pal5.Core.Game
             code = string.Join('\n', lines);
             Match gate = GateRegex.Match(code);
             if (!gate.Success || !int.TryParse(gate.Groups[1].Value, out int flagId) || flagId == data.Profile.StoryFlag)
-                return;
-            if (context.FlagGet(flagId) != 0) return;
+                return null;
+            if (context.FlagGet(flagId) != 0) return null;
 
             Match equals = EqualsRegex.Match(code, gate.Index + gate.Length);
             int expected = equals.Success && int.TryParse(equals.Groups[1].Value, out int value) ? value : 1;
             context.FlagSet(flagId, expected);
             Console.WriteLine($"[PAL5] auto gate flag {flagId}={expected} for script {scriptId}");
+            return new Pal5GateOverride(flagId, expected);
         }
     }
 }

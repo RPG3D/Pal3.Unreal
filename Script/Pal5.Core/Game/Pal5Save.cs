@@ -19,6 +19,9 @@ public sealed record Pal5Save(
     public sealed record Actor(int Id, int Model, Vector3 Position, Vector2 Facing, bool Visible,
         int Animation, int Npc = 0, int Appear = 0, Vector3 Formation = default, Dictionary<int, int>? RefItems = null);
 
+    /// <summary>Party-slot key of the controlled leader (p_id(n) bitmask).</summary>
+    public int MainPlayer { get; init; } = 1;
+
     private static readonly JsonSerializerOptions Json = new() { IncludeFields = true };
     public string Serialize() => JsonSerializer.Serialize(this, Json);
 
@@ -29,7 +32,7 @@ public sealed record Pal5Save(
                 Items: not null, Events: not null, Executed: not null, Includes: not null } ||
             value.Game != data.Profile.GameId || data.Maps.Find(value.Map) == null ||
             value.Progress <= 0 || value.Flags.GetValueOrDefault(data.Profile.StoryFlag) != value.Progress ||
-            !value.Players.Any(a => a is { Id: 1, Visible: true }) ||
+            !value.Players.Any(a => a is { Id: > 0, Visible: true }) ||
             value.Players.Concat(value.Npcs).Any(a => a == null || a.Model <= 0 ||
                 !float.IsFinite(a.Position.LengthSquared()) || !float.IsFinite(a.Facing.LengthSquared())) ||
             value.Events.Any(e => e.Script == 0 || e.Arguments is { Length: > 32 } || !(e.Radius > 0) ||
@@ -44,7 +47,7 @@ public sealed record Pal5Save(
 public sealed partial class Pal5ScriptContext
 {
     public bool CanSave => CanExplore && !WideScreen && _playerMoveTarget == null &&
-        _players.TryGetValue(1, out var leader) && leader.Visible && Scene != null;
+        _players.TryGetValue(MainPlayerId, out var leader) && leader.Visible && Scene != null;
 
     internal Pal5Save Capture(IEnumerable<uint> executed, IEnumerable<uint> includes)
     {
@@ -52,12 +55,16 @@ public sealed partial class Pal5ScriptContext
         return new Pal5Save(2, Data.Profile.GameId, DateTime.UtcNow, Scene!.MapId, StoryProgress,
             QuestId, _mainQuestId, MusicId, MusicVolume, FilterTextureId, WeatherType, WeatherCount,
             WeatherSpeed, CameraEye, CameraLook, new(_flags), new(_items),
-            _players.Values.Select(p => new Pal5Save.Actor(p.ModelId, p.ModelId, p.Position,
-                p.Facing, p.Visible, p.IdleAnimation, Formation: p.FormationOffset)).ToArray(),
+            _players.Select(pair => new Pal5Save.Actor(pair.Key, pair.Value.ModelId, pair.Value.Position,
+                pair.Value.Facing, pair.Value.Visible, pair.Value.IdleAnimation,
+                Formation: pair.Value.FormationOffset)).ToArray(),
             _npcs.Values.Select(n => new Pal5Save.Actor(n.Handle, n.ModelId, n.Position,
                 n.Facing, n.Visible, n.MovingAnimation ? n.IdleAnimation : n.Animation, n.NpcId, n.Appear,
                 RefItems: n.RefItems == null ? null : new(n.RefItems))).ToArray(),
-            _events.ToArray(), executed.ToArray(), includes.ToArray());
+            _events.ToArray(), executed.ToArray(), includes.ToArray())
+        {
+            MainPlayer = MainPlayerId,
+        };
     }
 
     // v1 stored the trigger geometry but dropped the Lua arguments. Evaluate
@@ -102,6 +109,7 @@ public sealed partial class Pal5ScriptContext
             _players.Add(p.Id, player);
             PlayAnimation(player, player.IdleAnimation);
         }
+        _mainPlayer = _players.ContainsKey(save.MainPlayer) ? save.MainPlayer : _players.Keys.Min();
         foreach (var n in save.Npcs)
         {
             NpcCreateFloat(n.Npc, n.Id, n.Position.X, n.Position.Y, n.Position.Z);

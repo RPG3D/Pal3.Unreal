@@ -44,7 +44,16 @@
 
 - 本传移动状态初始化 0x7BA8C0、0x7BA950 读取同一角色倍率，步行和跑步基值分别为 40、100。目标点移动 0x7BB430、0x7BB4E0 同样使用这两档。角色初始化 0x7A6FD0 设倍率 1。已核对的本传脚本中，雪石路 `xueshilu.lua` 设置 1.2。这里是静态推导，未对原版实机计时。移植版按手感取本传满杆 120，前传仍为 165。手动移动按杆量线性缩放，超过 0.6 播放跑步。脚本速度独立。
 - 不指定 Y 的脚本定位在有通行网格的室外，补查 CTR 朝上的 kind 2 支撑面。移动中按脚下高度逐步取样，避免从桥底线性插值到岸上。室内保留 DFF 地板，浮空与显式三维坐标独立。初次定位时重叠可行走层仍可能选错楼层。
-- [跟随镜头](../../Script/Pal5.Frontend/Pal5SceneView.Camera.cs) 用 CTR、树冠卡片范围和植被模型的局部空间三角形检测遮挡，复用 `StaticBvh`。缩短距离后延迟回拉，不回写 Lua 相机或改变移动方向。树叶范围未精确采样风摆和纹理透明度。GameHost 的 `camera-avoid off/on` 可同机位对比，`arm` 为实际距离比例。`status` 的 `eye/look` 是未经避障处理的逻辑镜头。
+- [跟随镜头](../../Script/Pal5.Frontend/Pal5SceneView.Camera.cs) 用 CTR、树冠卡片范围和植被模型的局部空间三角形检测遮挡，复用 `StaticBvh`。收缩和回拉都做指数过渡（拉近 4.5/s、拉远 1.6/s，参数取自仙剑四的跟随臂；遮挡出现后保持 0.4s 才允许回拉，避免树干、树冠边缘抖动导致镜头抽动）。不回写 Lua 相机或改变移动方向。树叶范围未精确采样风摆和纹理透明度。GameHost 的 `camera-avoid off/on` 可同机位对比，`arm` 为实际距离比例，`clear` 为未缓动的碰撞安全值（`arm` 与 `clear` 的差即为过渡中的量）。`status` 的 `eye/look` 是未经避障处理的逻辑镜头。
+
+### 特效节点的时序（蝴蝶）
+
+苍木山等地图的 NOD 把蝴蝶拆成两类资产，原版由 PRT 粒子系统驱动（`Config/Particle.tb` 引用 `Model/spline/EX_hudielujing*.rws`），静态渲染只会停在绑定姿势：
+
+- `Effect/LHuiling/EX_hudie0N.dff`：8 顶点、6 三角形、5 骨骼的贴图翅膀，ANM 0 号动作 0.33 s 循环扇动。
+- `Effect/LHuiling/EX_hudie0N_path[_long].dff`：不可见导引架（几何无 UV，静态路径不产生 section），2 骨骼，ANM 0 号动作 30/60 s 循环。`boneframes=[1,2]`，track 0 的平移是一条飞行回路，父帧 0 带旋转基（约 11 单位抬高），关键帧间隔不均匀，原版本来就有快速折返段。
+
+[Pal5SceneView.Butterflies.cs](../../Script/Pal5.Frontend/Pal5SceneView.Butterflies.cs) 在物件阶段结束时扫描 `_buildNodes`，按翅膀模型把所有实例合并成一个 CPU deforming mesh（本传地图 14 = 3 个 mesh / 129 只，其中 72 只沿导引飞行；地图 24 = 2 / 15；地图 7 = 2 / 5）。姿势在构建时按 24 帧预采样；每帧叠加导引 track 0 的平移（先乘父帧绑定世界），NOD 缩放/旋转仍走 `Pal5DffUtil.NodeMatrix`，翅膀模型与导引共用同一 `Material` 缓存键。实例相位由节点坐标生成的确定性哈希给出，避免整群同步扇动。`butterflies` 诊断命令输出 `groups/butterflies/path/probe/flap`：`probe` 是最后一只导引蝴蝶的 PAL 坐标，`flap` 是第一组首顶点的 UE 坐标，用于确认运动；导引架本身不再产生静态网格。
 
 ## 验证
 

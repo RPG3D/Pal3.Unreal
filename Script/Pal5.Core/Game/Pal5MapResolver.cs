@@ -3,6 +3,7 @@ namespace Pal5.Core.Game
     using System;
     using System.Collections.Generic;
     using System.Globalization;
+    using System.IO;
     using System.Text.RegularExpressions;
     using Pal5.Core.Formats;
 
@@ -34,9 +35,21 @@ namespace Pal5.Core.Game
             var key = (data.Vfs.Root, scriptId, currentMap);
             if (Cache.TryGetValue(key, out int cached)) return cached > 0 ? cached : null;
 
-            Pal5ScriptEntry entry = data.Scripts.Find(scriptId)
-                ?? throw new KeyNotFoundException($"PAL5 script id {scriptId} is not in scriptlist.ini");
-            string source = Pal5Gbk.Decode(data.Scripts.ReadSource(data.Vfs, scriptId));
+            if (data.Scripts.Find(scriptId) == null) return null;
+            string source;
+            try
+            {
+                source = Pal5Gbk.Decode(data.Scripts.ReadSource(data.Vfs, scriptId));
+            }
+            catch (Exception error) when (error is IOException or FileNotFoundException)
+            {
+                // Listed but absent on disk (e.g. 7097 m026_back.lua in the
+                // Steam distribution). The chain skips it; keep the resolver
+                // from turning that into a fatal error.
+                Cache[key] = 0;
+                return null;
+            }
+
             string code = StripComments(source);
 
             // Scripts that change the map in their opening lines load it

@@ -52,6 +52,15 @@ internal sealed partial class Pal5SceneView
     private Vector3 _previousEye, _previousLook;
     private float _clearArm = 1;
 
+    // Both boom directions are eased like PAL4's free-follow camera: the
+    // retraction stays faster so a wall is not visible for long, the
+    // extension is slower to avoid pumping when an occluder flickers, and a
+    // short hold after an occlusion keeps nearby trunks from pulsing.
+    private const float ArmRetractRate = 4.5f;
+    private const float ArmExtendRate = 1.6f;
+    private const float ArmOcclusionDrop = 0.04f;
+    private const float ArmOcclusionHold = 0.4f;
+
     private void FinishCameraIndex()
     {
         if (_plants.Count != 0) _plantIndex = new StaticBvh(_plants.Select(p => p.World).ToArray());
@@ -124,16 +133,31 @@ internal sealed partial class Pal5SceneView
             _previousLook = look;
         }
 
-        if (_clearArm < _cameraArm)
+        if (_clearArm < _cameraArm - ArmOcclusionDrop)
         {
-            _cameraArm = _clearArm;
-            _returnDelay = 0.18f;
+            // Only a real occlusion restarts the hold; the probe jitter while
+            // walking must not keep the boom pinned at the short distance.
+            _returnDelay = ArmOcclusionHold;
         }
-        else if (_returnDelay > 0) _returnDelay -= dt;
-        else _cameraArm = Math.Min(_clearArm, _cameraArm + dt * 1.3f);
+        else
+        {
+            _returnDelay = Math.Max(0f, _returnDelay - Math.Clamp(dt, 0f, 0.1f));
+        }
+
+        // Retract immediately (but eased) toward the obstacle; extend only
+        // after the hold, and never feed the shortened arm back into the probe.
+        float goal = _clearArm < _cameraArm || _returnDelay <= 0f ? _clearArm : _cameraArm;
+        if (goal != _cameraArm)
+        {
+            float rate = goal < _cameraArm ? ArmRetractRate : ArmExtendRate;
+            float alpha = 1f - MathF.Exp(-rate * Math.Clamp(dt, 0f, 0.1f));
+            _cameraArm += (goal - _cameraArm) * alpha;
+            if (Math.Abs(_cameraArm - goal) < 0.002f) _cameraArm = goal;
+        }
+        _cameraArm = Math.Clamp(_cameraArm, 0.24f, 1f);
         // Keep the player's screen position and authored heading. Never
         // feed the shortened arm back into movement, Lua or save games.
-        if (_cameraArm >= 1) return;
+        if (_cameraArm >= 1f) return;
         eye = Vector3.Lerp(target, eye, _cameraArm);
         look = Vector3.Lerp(target, look, _cameraArm);
     }
@@ -146,4 +170,6 @@ internal sealed partial class Pal5SceneView
     }
 
     public float CameraArm => _cameraArm;
+    /// <summary>Collision-safe arm before easing, for camera diagnostics.</summary>
+    public float ClearArm => _clearArm;
 }

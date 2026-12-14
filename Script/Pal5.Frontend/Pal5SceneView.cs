@@ -423,6 +423,7 @@ internal sealed partial class Pal5SceneView : IDisposable
             BuildDetail = $"场景物件 {_buildNodeCursor}/{_buildNodes.Count}";
             if (_buildNodeCursor >= _buildNodes.Count)
             {
+                BuildButterflies(_buildData!);
                 _placements.Clear();
                 FinishCameraIndex();
                 _buildPhase = BuildPhase.Trees;
@@ -768,6 +769,9 @@ internal sealed partial class Pal5SceneView : IDisposable
         using var measure = Pal5LoadProfile.Measure("Pal5.Load.PlaceObject", node.Name);
         Pal5AssetItem? item = data.FindAsset(node.AssetId);
         if (item == null || !item.FilePath.EndsWith(".dff", StringComparison.OrdinalIgnoreCase)) return true;
+        // Butterflies are rebuilt at the end of the object phase as animated
+        // deforming meshes; skipping them here avoids a frozen static copy.
+        if (ButterflyFlapPath(item.NormalizedPath) != null) return true;
         StaticModel? model = LoadModel(data, node.AssetId, item.NormalizedPath);
         if (model == null) return true;
 
@@ -1011,6 +1015,7 @@ internal sealed partial class Pal5SceneView : IDisposable
     {
         foreach (var rotor in _rotors)
             rotor.Mesh.SetWorldRotation(new FRotator(time * rotor.Rate % 360f, rotor.Yaw, 0), false, out _, true);
+        UpdateButterflies(time);
     }
 
     private sealed record Rotor(Vector3 Pivot, float Rate, Pal5ActorSection[] Sections);
@@ -1735,6 +1740,7 @@ internal sealed partial class Pal5SceneView : IDisposable
         _grassSteps?.Dispose();
         _grassSteps = null;
         _rotors.Clear();
+        ClearButterflies();
         _waterCards = _sprayCount = 0;
         _buildPhase = BuildPhase.Idle;
         _buildData = null;

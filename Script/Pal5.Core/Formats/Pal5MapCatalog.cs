@@ -167,6 +167,7 @@ namespace Pal5.Core.Formats
                         if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out float vl)) visLenScale = vl;
                         break;
                     case "scriptID":
+                    case "ScriptID":
                         uint.TryParse(value, out scriptId);
                         break;
                     case "MusicId":

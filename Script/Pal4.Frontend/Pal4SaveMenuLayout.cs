@@ -49,6 +49,9 @@ internal static class Pal4SaveMenuLayout
                 target = "save_slots",
                 rowPrefix = "slot_",
                 rowSpacing = RowSpacing * scale,
+                // The touch hit test uses the real row band, not the spacing;
+                // taps in the gap between rows select nothing.
+                rowHeight = RowHeight * scale,
                 rowCount = manualSlots + 1,
             },
             root = new

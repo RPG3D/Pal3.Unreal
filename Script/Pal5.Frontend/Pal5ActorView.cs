@@ -19,6 +19,8 @@ internal sealed class Pal5ActorMesh
     public uint ModelId { get; }
     public string Path { get; }
     public int BoneCount => _model.BoneCount;
+    /// <summary>False for props (buildings, plants): their bind pose is final.</summary>
+    public bool Skinned => _model.Sections.Any(s => s.IsSkinned);
     public bool TrySocket(int slot, Pal4Animation? clip, float time, out Matrix4x4 pose) =>
         _model.TrySocket(slot, clip, time, out pose);
     public IReadOnlyList<Pal5ActorSection> Sections => _model.Sections;
@@ -100,6 +102,7 @@ internal sealed class Pal5ActorView : IDisposable
     private Vector2? _facing;
     private Pal4Animation? _uploadedClip;
     private float _uploadedTime;
+    private int _loggedAnimation = int.MinValue;
     public uint ModelId => _model.ModelId;
 
     public Pal5ActorView(AActor owner, Pal5ActorMesh model, Pal5TextureCache textures, Pal5GameData data, Pal5SkinCache skins)
@@ -211,6 +214,7 @@ internal sealed class Pal5ActorView : IDisposable
         if (_skins.Enabled && _skin != null && _skin.Clips.TryGetValue(actor.Animation, out int clipId))
         {
             stats.Gpu++;
+            LogAnimationState(actor.Animation, null, gpu: true);
             _gpu!.SetSkinPose(clipId, actor.AnimationTime, true);
             if (!_gpuActive)
             {
@@ -229,6 +233,7 @@ internal sealed class Pal5ActorView : IDisposable
                 _gpuActive = false;
             }
             var clip = actor.Animation >= 0 ? loadClip(ModelId, actor.Animation, _model.BoneCount) : null;
+            LogAnimationState(actor.Animation, clip, gpu: false);
             ApplyCpuPose(clip, actor.AnimationTime, ref stats);
         }
         if (_props.Count != 0 || actor is Pal5NpcState { RefItems.Count: > 0 })
@@ -309,6 +314,25 @@ internal sealed class Pal5ActorView : IDisposable
                 ?? throw new InvalidDataException(path));
         }
         UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] attached {path} to model {ModelId}");
+    }
+
+    // A missing clip leaves the CPU mesh at the bind pose (a visible T-pose).
+    // Log the transition once; the full timeline is opt-in because a crowded
+    // cutscene changes these ids every few seconds.
+    public static bool LogAnimations;
+
+    private void LogAnimationState(int animation, Pal4Animation? clip, bool gpu)
+    {
+        if (animation == _loggedAnimation) return;
+        _loggedAnimation = animation;
+        if (clip == null && !gpu && _model.Skinned)
+        {
+            UnrealSharp.Log.UnrealLogger.LogWarning("Pal5",
+                $"[pal5] model {ModelId} animation {animation} has no clip (bind pose)");
+        }
+        if (!LogAnimations) return;
+        string state = gpu ? "gpu" : clip == null ? "bind" : $"clip={clip.Duration:0.00}s";
+        UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] anim model={ModelId} id={animation} {state}");
     }
 
     private void ApplyCpuPose(Pal4Animation? clip, float animationTime, ref Pal5ActorStats stats)

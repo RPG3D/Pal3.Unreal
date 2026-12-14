@@ -11,6 +11,7 @@ public sealed class Pal5Profile
         TitleMap = 29,
         ManualMoveSpeed = 120f,
         FallbackTitleMusic = (46, "map/046.mp3"),
+        EndingFlag = 177,
         Routes = { [("kuangfengshanlu", 2)] = (7002, "path1") },
     };
 
@@ -20,12 +21,14 @@ public sealed class Pal5Profile
         ManualMoveSpeed = 165f,
         FallbackTitleMusic = (151, "event/gs01.mp3"),
         ScriptedTitle = true,
+        EndingFlag = 451,
         Routes = { [("mingzhou", 12)] = (7003, null), [("mingzhou", 13)] = (12010, null) },
     };
 
     private Pal5Profile(string gameId, int storyFlag) => (GameId, StoryFlag) = (gameId, storyFlag);
     public string GameId { get; }
     public int StoryFlag { get; }
+    public int EndingFlag { get; private init; }
     public float ManualMoveSpeed { get; private init; }
     public int TitleMap { get; private init; }
     internal (int Id, string Path) FallbackTitleMusic { get; private init; }
