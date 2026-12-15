@@ -8,7 +8,7 @@ namespace Pal5.Core.Formats;
 // Keep PAL5's interpretation out of the shared RenderWare reader. Material
 // names and texture atlases alone do not identify a shader permutation.
 public readonly record struct Pal5DffSurface(string? NormalMap, float Bump, float Specular,
-    float Exponent, bool MaterialFloor, bool AlphaSpecular, bool SoftEdge)
+    float Exponent, bool MaterialFloor, bool AlphaSpecular, bool SoftEdge, bool AlphaIsSpecularOnly)
 {
     // A skinned world object can have the same MatFX lighting as a
     // character but take its shadow floor from ENV (e.g. the chest).
@@ -58,7 +58,15 @@ public readonly record struct Pal5DffSurface(string? NormalMap, float Bump, floa
         // PAL5 actor PS c13, matched against fabric, leather and jewellery.
         float specular = normal != null && float.IsFinite(surface.Y) ? Math.Clamp(surface.Y, 0, 1) * 10 : 0;
         float exponent = normal != null && float.IsFinite(surface.X) ? 100 * (1 - Math.Clamp(surface.X, 0, 1)) : 0;
-        return new(normal, bump, specular, exponent, materialFloor, normal != null && flags.Contains('a'),
-            (materialFloor || normal != null) && flags.Contains('*'));
+        // Prequel main-character bodies use the 'b' shader variant: their
+        // diffuse alpha stores a gloss/specular mask rather than coverage
+        // (e.g. Xiahou's arm/coat sections sample 34-75% of alpha below 200). Keep those
+        // surfaces opaque and modulate specular by alpha instead of clipping
+        // them. The '*' fringe variant still uses alpha as coverage.
+        bool softEdge = (materialFloor || normal != null) && flags.Contains('*');
+        bool alphaIsSpecularOnly = normal != null && flags.Contains('b') && !flags.Contains('*');
+        bool alphaSpecular = normal != null && (flags.Contains('a') || flags.Contains('b'));
+        return new(normal, bump, specular, exponent, materialFloor, alphaSpecular, softEdge,
+            alphaIsSpecularOnly);
     }
 }

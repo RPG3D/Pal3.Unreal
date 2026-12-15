@@ -135,7 +135,8 @@ internal static class Pal5SurfaceMaterial
             new FLinearColor(projected.Z, -projected.X, projected.Y, 0));
         material.SetVectorParameterValue(new FName("ActorGloss"), new FLinearColor(
             normal ? surface.Specular : 0, surface.Exponent, normal ? 1 : 0, surface.AlphaSpecular ? 1 : 0));
-        material.SetScalarParameterValue(new FName("AlphaCut"), surface.SoftEdge ? 250f / 255 : 200f / 255);
+        float alphaCut = surface.AlphaIsSpecularOnly ? -1f : surface.SoftEdge ? 250f / 255 : 200f / 255;
+        material.SetScalarParameterValue(new FName("AlphaCut"), alphaCut);
         ApplyDistanceFog(material, map);
     }
 

@@ -390,11 +390,12 @@ namespace Pal5.Cli
             var leather = parts.First(s => s.Positions.Length == 170).Surface;
             Check(cloth.MaterialFloor && cloth.NormalMap == "JYF_N" && leather.NormalMap == cloth.NormalMap &&
                 MathF.Abs(cloth.Specular - 0.1f) < 0.001f && cloth.Exponent == 50 &&
-                MathF.Abs(leather.Specular - 0.3f) < 0.001f && leather.Exponent == 70,
+                MathF.Abs(leather.Specular - 0.3f) < 0.001f && leather.Exponent == 70 &&
+                !cloth.AlphaIsSpecularOnly && !cloth.AlphaSpecular && !cloth.SoftEdge,
                 "shared atlas retains distinct cloth and leather gloss");
             Check(parts.Any(s => s.Positions.Length == 957 && s.Surface is { MaterialFloor: true, NormalMap: null }) &&
-                parts.Any(s => s.Positions.Length == 1132 && s.Surface.SoftEdge) &&
-                parts.Any(s => s.Positions.Length == 52 && s.Surface.AlphaSpecular),
+                parts.Any(s => s.Positions.Length == 1132 && s.Surface is { SoftEdge: true, AlphaIsSpecularOnly: false }) &&
+                parts.Any(s => s.Positions.Length == 52 && s.Surface is { AlphaSpecular: true, AlphaIsSpecularOnly: false }),
                 "skin, hair and earring variants");
             Pal5SkinChecks.Check(data, 2, 200);
             var chest = Pal5ActorModel.Read(data.LoadModel(3858, out _)!);
@@ -406,7 +407,8 @@ namespace Pal5.Cli
             var yurou = Pal5ActorModel.Read(data.LoadModel(2, out _)!);
             Check(yurou.Sections.Any(s => s.Surface.NormalMap == "yoyo1_n") &&
                 yurou.Sections.Any(s => s.Surface.NormalMap == "yoyo2_n") &&
-                yurou.Sections.Any(s => s.Positions.Length == 736 && s.Surface.NormalMap == null),
+                yurou.Sections.Any(s => s.Positions.Length == 736 && s.Surface.NormalMap == null) &&
+                yurou.Sections.Any(s => s.Positions.Length == 307 && s.Surface is { SoftEdge: true, AlphaIsSpecularOnly: false }),
                 "Yurou normal maps are per part");
             var playing = Pal4.Core.Formats.Pal4Animation.Read(data.LoadAnimation(2, 237, out _)!);
             Check(yurou.TrySocket(49, playing, 0, out var first) &&
@@ -811,6 +813,19 @@ namespace Pal5.Cli
             Pal5SkinChecks.Check(data, 13581, 0, 1); // Two ships, different clips.
             Pal5SkinChecks.Check(data, 662, 200);    // Multiple inverse-bind tables.
             Pal5SkinChecks.Check(data, 10132, 0);    // Rigid attachment.
+            // Prequel main-character bodies use the 'b' variant: diffuse
+            // alpha is a gloss mask, not coverage. Xiahou, Xia, Jiang Cheng
+            // and Muchang Lan each have normal-mapped body parts (opaque,
+            // alpha-modulated specular) plus separate soft-edge head parts.
+            foreach (uint hero in new uint[] { 1, 2, 4, 8 })
+            {
+                var parts = Pal5ActorModel.Read(data.LoadModel(hero, out _)!).Sections;
+                Check(parts.Any(s => s.Surface is
+                    { NormalMap: not null, AlphaSpecular: true, AlphaIsSpecularOnly: true, SoftEdge: false }),
+                    $"body gloss alpha {hero}");
+                Check(parts.Any(s => s.Surface is { SoftEdge: true, AlphaIsSpecularOnly: false }),
+                    $"soft fringe {hero}");
+            }
             using (var title = Pal5LuaDirector.CreateTitle(data))
             {
                 int waves = 0;
