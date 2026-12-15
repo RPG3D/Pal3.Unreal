@@ -226,7 +226,8 @@ internal sealed class Pal5TitleMenu : IDisposable
     {
         if (Widget.ConsumeClickedButton(out FName id))
         {
-            action = id.ToString();
+            // FName display casing can be inherited from unrelated objects.
+            action = id.ToString().ToLowerInvariant();
             return true;
         }
 

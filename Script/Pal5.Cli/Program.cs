@@ -74,7 +74,7 @@ namespace Pal5.Cli
                     --single | --once           run only the first script (old behaviour)
                     --from <scriptId>           start at a script instead of NewGame
                     --until <flag>              stop after flag 5001 reaches this value
-                    --limit <n>                 maximum segments (default 400)
+                    --limit <n>                 maximum segments (default 400, prequel 2000)
                     --report <path>             write the per-segment JSON outline
                     --snapshots <path>          record quest-update snapshots (.gz for embedded resource format)
                     --explain                   explain why the chain stopped
@@ -644,9 +644,17 @@ namespace Pal5.Cli
 
         private static void CheckSnapshotCoverage(Pal5GameData data, IReadOnlyList<Pal5StoryPoint> points)
         {
+            // Only enforce current recording invariants on the embedded catalog.
+            // Legacy snapshots predate the Disabled field.
+            if (data.Profile == Pal5Profile.Original &&
+                !points.Any(p => p.Map == 14 && p.Progress == 2 &&
+                    p.Snapshot!.Npcs.Any(n => n.Id == 61 && n.Model == 603 && n.Visible)))
+                throw new InvalidDataException("Opening snapshot missing Ma Cheng");
+            if (!points.Any(p => p.Snapshot!.Npcs.Any(n => n.Disabled)))
+                throw new InvalidDataException("Snapshot catalog lost NPC interaction flags");
             var keys = points.Select(point => (point.Map, point.Progress)).ToHashSet();
             (int Map, int Progress)[] required = data.Profile == Pal5Profile.Prequel
-                ? [(1065, 12)]
+                ? [(1065, 12), (1085, 51), (28, 52), (1068, 82), (1059, 118), (34, 143)]
                 : [(24, 11), (11, 17)];
             foreach (var key in required)
                 if (!keys.Contains(key))
@@ -718,7 +726,7 @@ namespace Pal5.Cli
                     if (a[i].Id != b[i].Id || a[i].Model != b[i].Model ||
                         a[i].Position != b[i].Position || a[i].Facing != b[i].Facing ||
                         a[i].Visible != b[i].Visible || a[i].Animation != b[i].Animation ||
-                        a[i].Npc != b[i].Npc || a[i].Appear != b[i].Appear ||
+                        a[i].Npc != b[i].Npc || a[i].Appear != b[i].Appear || a[i].Disabled != b[i].Disabled ||
                         a[i].Formation != b[i].Formation ||
                         RefItemsKey(a[i].RefItems) != RefItemsKey(b[i].RefItems))
                         return false;
@@ -764,7 +772,7 @@ namespace Pal5.Cli
 
             using var loaded = Pal5LuaDirector.FromSave(data, save);
             var context = loaded.Context;
-            var roundtrip = loaded.CaptureSave();
+            var roundtrip = Pal5Save.Parse(data, loaded.CaptureSave().Serialize());
             if (!context.CanSave || context.Scene?.MapId != map || context.StoryProgress != progress ||
                 context.QuestId != quest ||
                 context.MainPlayerId != save.MainPlayer ||
@@ -791,6 +799,74 @@ namespace Pal5.Cli
                 !save.Executed.OrderBy(id => id).SequenceEqual(roundtrip.Executed.OrderBy(id => id)) ||
                 !save.Includes.OrderBy(id => id).SequenceEqual(roundtrip.Includes.OrderBy(id => id)))
                 throw new InvalidDataException($"快照 {index} ({label}) 恢复不一致。");
+
+            if (data.Profile == Pal5Profile.Prequel && (map, progress) is (1085, 51) or (28, 52))
+                CheckPrequelFormation(context);
+            if (data.Profile == Pal5Profile.Prequel && (map, progress) is (1068, 82) or (1059, 118) or (34, 143))
+                CheckPartyTurn(context);
+        }
+
+        private static void CheckPartyTurn(Pal5ScriptContext context)
+        {
+            // A U-turn crosses the followers. No nearby actor should warp
+            // just because the leader walked through their personal space.
+            const float dt = 1f / 60;
+            context.MovePlayer(default, dt);
+            var members = context.Players.Where(p => p.Key != context.MainPlayerId && p.Value.Visible)
+                .Select(p => p.Value).ToArray();
+            if (members.Length == 0) throw new InvalidDataException("No followers in turn fixture");
+            var before = new System.Numerics.Vector3[members.Length];
+            for (int frame = 0; frame < 360; frame++)
+            {
+                for (int i = 0; i < members.Length; i++) before[i] = members[i].Position;
+                float axis = frame < 120 ? 1 : frame < 300 ? -1 : 0;
+                var gate = context.MovePlayer(new(0, axis), dt);
+                for (int i = 0; i < members.Length; i++)
+                {
+                    var delta = members[i].Position - before[i];
+                    if (delta.X * delta.X + delta.Z * delta.Z > 4f * 4f)
+                        throw new InvalidDataException($"Follower jumped on map {context.Scene?.MapId} frame {frame}");
+                }
+                if (gate.HasValue && frame >= 240) break;
+            }
+        }
+
+        private static void CheckPrequelFormation(Pal5ScriptContext context)
+        {
+            // Script slots 2 and 4 are Xia and Jiang Cheng. Older snapshots
+            // assigned both the same offset when Muchang Lan was leading.
+            var leader = context.Players[context.MainPlayerId];
+            var origin = leader.Position;
+            // New recordings already have distinct positions. Reproduce the old save.
+            context.Players[4].FormationOffset = context.Players[2].FormationOffset;
+            context.Players[4].Position = context.Players[2].Position;
+            void CheckSpacing()
+            {
+                var delta = context.Players[2].Position - context.Players[4].Position;
+                if (delta.X * delta.X + delta.Z * delta.Z < 20f * 20f)
+                    throw new InvalidDataException("Xia and Jiang Cheng overlap");
+            }
+            context.MovePlayer(default, 1f / 60);
+            CheckSpacing();
+            if (leader.Position != origin) throw new InvalidDataException("Formation repair moved the leader");
+            context.PlayerRemove(2);
+            context.PlayerAdd(2, origin.X, origin.Z);
+            context.PlayerSetMainPlayer(1);
+            context.PlayerRemove(1);
+            context.PlayerAdd(1, origin.X, origin.Z);
+            if (context.Players[1].Position.X != origin.X || context.Players[1].Position.Z != origin.Z)
+                throw new InvalidDataException("Rejoining leader moved away from the script position");
+            context.PlayerSetPos(origin.X, origin.Z);
+            var followers = context.Players.Where(p => p.Key != context.MainPlayerId)
+                .Select(p => p.Value.FormationOffset).ToArray();
+            if (followers.Contains(default) || followers.Distinct().Count() != followers.Length)
+                throw new InvalidDataException("Duplicate formation slots after party change");
+            CheckSpacing();
+            for (int i = 0; i < 180; i++)
+            {
+                context.MovePlayer(i < 120 ? System.Numerics.Vector2.UnitY : default, 1f / 60);
+                CheckSpacing();
+            }
         }
 
         private static int CheckPrequel(string path)
@@ -993,13 +1069,13 @@ namespace Pal5.Cli
             bool single = args.Contains("--single") || args.Contains("--once");
             bool quiet = args.Contains("--quiet");
             int until = ArgInt(args, "--until", int.MaxValue);
-            int limit = Math.Max(1, ArgInt(args, "--limit", 400));
             uint from = (uint)Math.Max(1, ArgInt(args, "--from", 1));
             string? reportPath = ArgValue(args, "--report");
             string? snapshotPath = ArgValue(args, "--snapshots");
             Pal5LuaDirector.TraceLoads = args.Contains("--trace-loads");
 
             Pal5GameData data = Pal5GameData.Load(path);
+            int limit = Math.Max(1, ArgInt(args, "--limit", data.Profile == Pal5Profile.Prequel ? 2000 : 400));
             var context = new Pal5ScriptContext(data) { AutoAdvanceDialogs = !realTime, AutoChoose = true };
             using var director = new Pal5LuaDirector(context, fastForward: !realTime);
             var segments = new List<StorySegment>();
@@ -1033,7 +1109,8 @@ namespace Pal5.Cli
                 long startedAt = Stopwatch.GetTimestamp();
 
                 bool readable = entry != null && data.Vfs.Exists("/" + entry.RelativePath.Replace('\\', '/'));
-                bool launched = readable && director.StartScript(script, pendingArgs);
+                // The constructor already prepared NewGame just like the frontend.
+                bool launched = readable && ((index == 0 && script == 1) || director.StartScript(script, pendingArgs));
                 pendingArgs = null;
                 if (!launched)
                 {

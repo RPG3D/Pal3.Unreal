@@ -123,6 +123,7 @@ namespace Pal5.Core.Game
         private readonly Dictionary<int, int> _flags = new();
         private readonly Dictionary<int, Pal5NpcState> _npcs = new();
         private readonly Dictionary<int, Pal5PlayerState> _players = new();
+        private bool _formationDirty = true;
         private readonly Stack<(Vector3 Eye, Vector3 Look)> _savedCameras = new();
         private readonly List<Pal5ScriptEffect> _scriptEffects = new();
         private int _nextEffectSerial = 1;
@@ -413,12 +414,14 @@ namespace Pal5.Core.Game
             var position = new Vector3((float)x, Scene?.ActorHeightAt((float)x, (float)z) ?? 0f, (float)z);
             var player = new Pal5PlayerState { ModelId = PlayerModelId(slot), Position = position };
             _players[slot] = player;
+            _formationDirty = true;
             PlayAnimation(player, player.IdleAnimation);
         }
 
         public void PlayerSetPos(double x, double z)
         {
             PlayerStop();
+            EnsureFormation();
             int leader = MainPlayerId;
             foreach (var (key, player) in _players)
             {
@@ -441,6 +444,7 @@ namespace Pal5.Core.Game
         public void PlayerMoveTo(double x, double z, bool backwards = false)
         {
             if (!_players.TryGetValue(MainPlayerId, out Pal5PlayerState? leader)) return;
+            EnsureFormation();
             var target = new Vector3((float)x, Scene?.ActorHeightAt((float)x, (float)z) ?? 0f, (float)z);
             if (!backwards)
                 leader.Facing = NormalizeFacing(target.X - leader.Position.X, target.Z - leader.Position.Z);
@@ -489,7 +493,10 @@ namespace Pal5.Core.Game
             if (_players.TryGetValue((int)modelId, out Pal5PlayerState? player)) player.Visible = visible != 0;
         }
 
-        public void PlayerRemove(double modelId) => _players.Remove((int)modelId);
+        public void PlayerRemove(double modelId)
+        {
+            if (_players.Remove((int)modelId)) _formationDirty = true;
+        }
 
         public void PlayerSetAt(double modelId, double dx, double dz)
         {
@@ -647,8 +654,65 @@ namespace Pal5.Core.Game
             FollowAnchor = actor.Position;
         }
 
+        // Reserve existing slots even when a party member is temporarily hidden.
+        // A legacy save must still round-trip unchanged until gameplay resumes.
+        private void EnsureFormation()
+        {
+            if (!_formationDirty) return;
+            _formationDirty = false;
+            int leader = MainPlayerId;
+            var occupied = new HashSet<Vector3> { Vector3.Zero };
+            foreach (var (id, player) in _players.OrderBy(pair => pair.Key))
+            {
+                if (id == leader)
+                {
+                    player.FormationOffset = default;
+                    continue;
+                }
+                if (occupied.Add(player.FormationOffset)) continue;
+                player.FormationOffset = FreeFormationOffset();
+                occupied.Add(player.FormationOffset);
+            }
+        }
+
+        private Vector3 FreeFormationOffset()
+        {
+            int leader = MainPlayerId;
+            for (int slot = 0; ; slot++)
+            {
+                // First row: left/right. Subsequent rows: center, left, right.
+                int row = (slot + 1) / 3 + 1;
+                int side = (slot % 3) switch { 0 => -1, 1 => 1, _ => 0 };
+                var offset = new Vector3(side * 28f * row, 0, 38f * row);
+                if (!_players.Any(pair => pair.Key != leader && pair.Value.FormationOffset == offset))
+                    return offset;
+            }
+        }
+
+        private const float PartyGap = 20f;
+
+        // Within the separation radius, return the nearest neighbour and its
+        // distance. Compare only horizontal movement, as in the walk grid.
+        private float PartyClearance(Pal5PlayerState member, Vector3 position, out Vector2 away)
+        {
+            away = default;
+            float best = PartyGap * PartyGap;
+            foreach (var other in _players.Values)
+            {
+                if (other == member || !other.Visible) continue;
+                var delta = new Vector2(position.X - other.Position.X, position.Z - other.Position.Z);
+                float squared = delta.LengthSquared();
+                if (squared >= best) continue;
+                best = squared;
+                away = delta;
+            }
+            return MathF.Sqrt(best);
+        }
+
         private void FollowParty(Pal5Scene scene, Pal5PlayerState leader, float dt)
         {
+            bool firstStep = _formationDirty;
+            EnsureFormation();
             const float warpDistance = 200f;
             foreach (var member in _players.Values)
             {
@@ -660,7 +724,9 @@ namespace Pal5.Core.Game
                 float excess = distance - spacing;
                 bool far = delta.LengthSquared() > warpDistance * warpDistance;
                 member.RetrySeconds = Math.Max(0, member.RetrySeconds - dt);
-                if (!far && excess <= 0.01f && Math.Abs(delta.Y) < spacing)
+                float gap = PartyClearance(member, member.Position, out var away);
+                bool crowded = gap < PartyGap;
+                if (!far && !crowded && excess <= 0.01f && Math.Abs(delta.Y) < spacing)
                 {
                     member.BlockedSeconds = 0;
                     if (member.MovingAnimation) PlayAnimation(member, member.IdleAnimation);
@@ -668,7 +734,10 @@ namespace Pal5.Core.Game
                 }
 
                 bool stuck = member.BlockedSeconds >= 1f;
-                if ((far || stuck) && member.RetrySeconds == 0)
+                // Repair coincident spawns once. Passing through a follower
+                // on a U-turn must never cause an instant regroup.
+                bool overlap = firstStep && gap < 0.01f;
+                if ((far || stuck || overlap) && member.RetrySeconds == 0)
                 {
                     if (TryRegroup(scene, leader, member, spacing))
                     {
@@ -682,12 +751,34 @@ namespace Pal5.Core.Game
                 }
 
                 var before = member.Position;
-                float step = Math.Min(excess, 190f * dt);
-                if (step > 0)
-                    member.Position = scene.MoveAndSlide(before, toward * (step / distance));
+                var direction = crowded ? away : toward;
+                if (crowded && direction.LengthSquared() < 0.0001f)
+                    direction = new Vector2(member.FormationOffset.X, member.FormationOffset.Z);
+                // Clear the boundary by a small margin. A sub-millimetre
+                // remainder can otherwise round back to the same world position.
+                float step = Math.Min(crowded ? PartyGap + 0.5f - gap : excess, 190f * dt);
+                if (step > 0 && direction.LengthSquared() > 0)
+                {
+                    // A crowded follower may need several steps to get clear.
+                    // Allow partial progress, then try either side if blocked.
+                    var advance = Vector2.Normalize(direction) * step;
+                    float angle = member.FormationOffset.X < 0 ? -MathF.PI / 4 : MathF.PI / 4;
+                    for (int i = 0; i < 3; i++)
+                    {
+                        var move = i == 0 ? advance : Vector2.Transform(advance,
+                            Matrix3x2.CreateRotation(i == 1 ? angle : -angle));
+                        var next = scene.MoveAndSlide(before, move);
+                        float clearance = PartyClearance(member, next, out _);
+                        if (crowded ? clearance <= gap : clearance < PartyGap) continue;
+                        if (next == before) continue;
+                        member.Position = next;
+                        break;
+                    }
+                }
                 var motion = new Vector2(member.Position.X - before.X, member.Position.Z - before.Z);
-                bool closing = step > 0 && Vector2.Dot(motion, toward) > 0.1f * step * distance;
-                member.BlockedSeconds = !closing && (excess > 12f || Math.Abs(delta.Y) >= spacing)
+                bool progress = crowded ? motion.LengthSquared() > 0.000001f :
+                    step > 0 && Vector2.Dot(motion, toward) > 0.1f * step * distance;
+                member.BlockedSeconds = !progress && (crowded || excess > 12f || Math.Abs(delta.Y) >= spacing)
                     ? member.BlockedSeconds + dt : 0;
                 if (motion.LengthSquared() < 0.000001f)
                 {
@@ -716,14 +807,7 @@ namespace Pal5.Core.Game
                 var candidate = scene.MoveAndSlide(leader.Position, direction);
                 var point = new Vector2(candidate.X, candidate.Z);
                 if (scene.WalkGrid?.Allows(point) == false) continue;
-                bool free = true;
-                foreach (var other in _players.Values)
-                {
-                    if (other == member || !other.Visible) continue;
-                    var separation = point - new Vector2(other.Position.X, other.Position.Z);
-                    if (separation.LengthSquared() < 20f * 20f) { free = false; break; }
-                }
-                if (!free) continue;
+                if (PartyClearance(member, candidate, out _) < PartyGap) continue;
                 member.Position = candidate;
                 member.Facing = forward;
                 return true;
@@ -747,7 +831,11 @@ namespace Pal5.Core.Game
         public void PlayerSetMainPlayer(double slotId)
         {
             int id = (int)slotId;
-            if (id > 0) _mainPlayer = id;
+            if (id > 0 && id != _mainPlayer)
+            {
+                _mainPlayer = id;
+                _formationDirty = true;
+            }
         }
 
         public double PlayerGetWeaponModelId() => 0;
@@ -757,23 +845,15 @@ namespace Pal5.Core.Game
             int id = (int)modelId;
             if (_players.ContainsKey(id)) return;
 
-            // Party members stand in a loose V behind the leader; the script
-            // passes the leader's position when a member joins.
-            Vector3 offset = _players.Count switch
-            {
-                1 => new Vector3(-28f, 0f, 38f),
-                2 => new Vector3(28f, 0f, 38f),
-                3 => new Vector3(0f, 0f, 76f),
-                _ => new Vector3(-56f, 0f, 76f),
-            };
-            float fx = (float)x + offset.X, fz = (float)z + offset.Z;
-            _players[id] = new Pal5PlayerState
-            {
-                ModelId = PlayerModelId(id),
-                Position = new Vector3(fx, Scene?.ActorHeightAt(fx, fz) ?? 0f, fz),
-                FormationOffset = offset,
-            };
-            PlayAnimation(_players[id], _players[id].IdleAnimation);
+            // Adding the selected player back can change MainPlayerId. Resolve
+            // that first so the leader gets the exact Lua position.
+            var player = new Pal5PlayerState { ModelId = PlayerModelId(id) };
+            _players.Add(id, player);
+            if (id != MainPlayerId) player.FormationOffset = FreeFormationOffset();
+            float fx = (float)x + player.FormationOffset.X, fz = (float)z + player.FormationOffset.Z;
+            player.Position = new Vector3(fx, Scene?.ActorHeightAt(fx, fz) ?? 0f, fz);
+            _formationDirty = true;
+            PlayAnimation(player, player.IdleAnimation);
         }
 
         // Lua uses percentages (m001_5 ends its slow-motion sequence with 100).

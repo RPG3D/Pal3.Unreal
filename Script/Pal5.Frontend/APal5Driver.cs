@@ -1197,7 +1197,8 @@ public partial class APal5Driver : AActor
             _dialogWidget.ConsumeClickedButton(out var dialogId))
         {
             string clicked = dialogId.ToString();
-            clickedAdvance |= clicked is "dialog_advance" or "dialog_advance_area";
+            clickedAdvance |= string.Equals(clicked, "dialog_advance", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(clicked, "dialog_advance_area", StringComparison.OrdinalIgnoreCase);
         }
 
         APlayerController? controller = UGameplayStatics.GetPlayerController(0);
@@ -1771,7 +1772,8 @@ public partial class APal5Driver : AActor
                 : float.PositiveInfinity;
             if (worldDistance > 320f) continue;
             FVector world = Pal5SceneView.Pal5ToUnreal(npc.Position.X, npc.Position.Y + 22f, npc.Position.Z);
-            if (!UWidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(pc, world, out FVector2D screen, false))
+            // Mouse and touch positions are viewport pixels, before UMG DPI scaling.
+            if (!pc.ConvertWorldLocationToScreenLocation(world, out FVector2D screen, false))
                 continue;
             float dx = (float)screen.X - x;
             float dy = (float)screen.Y - y;
@@ -1838,7 +1840,7 @@ public partial class APal5Driver : AActor
             if (!CanInteract(npc)) continue;
             FVector world = Pal5SceneView.Pal5ToUnreal(npc.Position.X, npc.Position.Y + 22f, npc.Position.Z);
             string screen = pc != null &&
-                UWidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(pc, world, out FVector2D pos, false)
+                pc.ConvertWorldLocationToScreenLocation(world, out FVector2D pos, false)
                 ? $"screen={pos.X:0},{pos.Y:0}" : "screen=-";
             lines.Add($"npc {npc.Handle} config={npc.NpcId} script={_data!.Config.NpcScript(npc.NpcId)} " +
                       $"pos={npc.Position.X:0},{npc.Position.Z:0} {screen}");

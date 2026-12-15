@@ -1,6 +1,5 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
-using System.IO;
 using UnrealBuildTool;
 
 public class SharpDemo : ModuleRules
@@ -32,8 +31,6 @@ public class SharpDemo : ModuleRules
 			}
 		}
 
-		// Desktop UAT writes its standard archive layout. Stage those project
-		// outputs without copying Game DLLs over the editor's development output.
 		if (!Target.bBuildEditor && (Target.Platform == UnrealTargetPlatform.Win64 || Target.Platform == UnrealTargetPlatform.Mac))
 		{
 			if (Target.Platform == UnrealTargetPlatform.Win64)
@@ -44,13 +41,6 @@ public class SharpDemo : ModuleRules
 			{
 				PublicFrameworks.Add("AppKit");
 			}
-
-			string ProjectDir = Target.ProjectFile!.Directory.FullName;
-			string Managed = Path.Combine(ProjectDir, "Content", "Managed", Target.Platform.ToString(), "Binaries", "Managed", "net10.0");
-			ExternalDependencies.Add(Path.Combine(ProjectDir, "Intermediate", "UnrealSharp", "Publish", Target.Platform + ".stamp"));
-			if (Directory.Exists(Managed))
-				foreach (string File in Directory.EnumerateFiles(Managed, "*", SearchOption.AllDirectories))
-					RuntimeDependencies.Add(File, StagedFileType.NonUFS);
 		}
 
 

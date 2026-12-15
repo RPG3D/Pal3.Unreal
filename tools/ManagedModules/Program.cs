@@ -24,9 +24,7 @@ string destination = plan.IsEditor ? Path.Combine(root, "Binaries/Managed", plan
 if (options.ContainsKey("plan")) { Console.WriteLine(JsonSerializer.Serialize(new { plan, destination }, new JsonSerializerOptions { WriteIndented = true })); return; }
 string publishDestination = destination;
 string publishDirectory = Path.Combine(root, "Intermediate/UnrealSharp/Publish");
-// Project-owned publish manifest record. UBT never reads this file. Android
-// managed content is staged by UAT via DirectoriesToAlwaysStageAsUFS, so a
-// managed publish must not touch UBT's Android.stamp makefile dependency.
+// Diagnostic only. UAT scans each publish directory at staging time.
 string publishFlagPath = Path.Combine(publishDirectory, plan.Store + ".publish");
 if (!options.ContainsKey("verify"))
 {
@@ -56,7 +54,11 @@ if (!options.ContainsKey("verify"))
     else
     {
         command.AddRange(["-TargetPlatform=" + plan.Platform, "-TargetArchitecture=" + plan.Architecture, "-UETargetType=" + plan.TargetType, "-UEBuildConfig=" + plan.Configuration]);
-        if (!plan.IsMobile) command.Add("-ArchiveDirectory=" + Path.Combine(root, "Content/Managed", plan.Platform));
+        if (!plan.IsMobile)
+        {
+            Directory.CreateDirectory(destination);
+            command.Add("-ArchiveDirectory=" + destination);
+        }
     }
     Run(uat, command, root);
     if (plan.IsEditor)
@@ -73,9 +75,6 @@ var games = GameCatalogReader.ReadGames(File.ReadAllText(Path.Combine(root, Game
 ManagedPackage.Verify(destination, plan.IsEditor, games);
 if (!options.ContainsKey("verify"))
 {
-    // Record the staged manifest for project diagnostics only; do not write
-    // Intermediate/UnrealSharp/Publish/<Store>.stamp. UBT no longer tracks it
-    // for Android, so managed publishes leave native incremental state intact.
     string manifestAfter = Directory.Exists(publishDestination)
         ? ManagedManifest(publishDestination) : string.Empty;
     string manifestHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(manifestAfter)));

@@ -17,7 +17,8 @@ public sealed record Pal5Save(
     Pal5Save.Actor[] Players, Pal5Save.Actor[] Npcs, Pal5MapEvent[] Events, uint[] Executed, uint[] Includes)
 {
     public sealed record Actor(int Id, int Model, Vector3 Position, Vector2 Facing, bool Visible,
-        int Animation, int Npc = 0, int Appear = 0, Vector3 Formation = default, Dictionary<int, int>? RefItems = null);
+        int Animation, int Npc = 0, int Appear = 0, Vector3 Formation = default, Dictionary<int, int>? RefItems = null,
+        bool Disabled = false);
 
     /// <summary>Party-slot key of the controlled leader (p_id(n) bitmask).</summary>
     public int MainPlayer { get; init; } = 1;
@@ -60,7 +61,7 @@ public sealed partial class Pal5ScriptContext
                 Formation: pair.Value.FormationOffset)).ToArray(),
             _npcs.Values.Select(n => new Pal5Save.Actor(n.Handle, n.ModelId, n.Position,
                 n.Facing, n.Visible, n.MovingAnimation ? n.IdleAnimation : n.Animation, n.NpcId, n.Appear,
-                RefItems: n.RefItems == null ? null : new(n.RefItems))).ToArray(),
+                RefItems: n.RefItems == null ? null : new(n.RefItems), Disabled: n.Disabled)).ToArray(),
             _events.ToArray(), executed.ToArray(), includes.ToArray())
         {
             MainPlayer = MainPlayerId,
@@ -116,6 +117,7 @@ public sealed partial class Pal5ScriptContext
             var npc = _npcs[n.Id];
             npc.Facing = n.Facing;
             npc.Visible = n.Visible;
+            npc.Disabled = n.Disabled;
             npc.Appear = n.Appear;
             if (n.RefItems != null) npc.RefItems = new(n.RefItems);
             PlayAnimation(npc, n.Animation);

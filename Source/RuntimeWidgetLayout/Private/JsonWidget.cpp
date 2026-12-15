@@ -30,6 +30,7 @@
 #include "Components/ButtonSlot.h"
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
+#include "HAL/PlatformMisc.h"
 
 namespace
 {
@@ -431,7 +432,8 @@ void URuntimeJsonWidget::UpdateTouchScroll(const FVector2D& ScreenPosition)
 	const FVector2D Delta = ScreenPosition - TouchDragStart;
 	// Finger jitter on a tap is routinely 10-20 physical pixels; only a real
 	// drag should suppress the row click.
-	if (Delta.SizeSquared() > 576.0) bTouchMoved = true;
+	constexpr double TapSlop = 24.0;
+	if (Delta.SizeSquared() > TapSlop * TapSlop) bTouchMoved = true;
 	const FVector2D Local = TouchScrollBox->GetCachedGeometry().AbsoluteToLocal(ScreenPosition);
 	const float Offset = FMath::Clamp(TouchDragStartOffset - (Local.Y - TouchDragStartLocal.Y), 0.0f,
 		FMath::Max(0.0f, TouchScrollBox->GetScrollOffsetOfEnd()));
@@ -473,16 +475,11 @@ void URuntimeJsonWidget::EndTouchScroll(const FVector2D& ScreenPosition, bool bT
 		}
 		if (ShouldLogTouch())
 		{
-			UE_LOG(LogTemp, Display,
+			FPlatformMisc::LowLevelOutputDebugStringf(
 				TEXT("[JsonWidget] tap local=(%.1f,%.1f) offset=%.1f spacing=%.1f band=%.1f row=%d selected=%d"),
 				Local.X, Local.Y, Offset, Spacing, BandHeight, Row, bSelected ? 1 : 0);
 		}
 	}
-	else if (ShouldLogTouch() && bTap && bTouchMoved)
-	{
-		UE_LOG(LogTemp, Display, TEXT("[JsonWidget] tap suppressed after drag"));
-	}
-
 	bTouchMoved = false;
 }
 
@@ -491,13 +488,6 @@ FReply URuntimeJsonWidget::NativeOnTouchStarted(const FGeometry& InGeometry,
 {
 	const FVector2D ScreenPosition = InGestureEvent.GetScreenSpacePosition();
 	const bool bInArea = IsInTouchScrollArea(ScreenPosition);
-	if (ShouldLogTouch())
-	{
-		UE_LOG(LogTemp, Display,
-			TEXT("[JsonWidget] touch start s=(%.1f,%.1f) index=%d inScroll=%d dragging=%d"),
-			ScreenPosition.X, ScreenPosition.Y, InGestureEvent.GetPointerIndex(),
-			bInArea ? 1 : 0, bTouchDragging ? 1 : 0);
-	}
 	if (!bTouchDragging && !bMouseDragging && bInArea)
 	{
 		bTouchDragging = true;
@@ -539,11 +529,6 @@ FReply URuntimeJsonWidget::NativeOnTouchEnded(const FGeometry& InGeometry,
 	// latched, which silently ignored every later tap. Release it instead.
 	if (bTouchDragging)
 	{
-		if (ShouldLogTouch())
-		{
-			UE_LOG(LogTemp, Display, TEXT("[JsonWidget] touch end index=%d expected=%d (release without tap)"),
-				InGestureEvent.GetPointerIndex(), TouchPointerIndex);
-		}
 		bTouchDragging = false;
 		TouchPointerIndex = INDEX_NONE;
 		EndTouchScroll(InGestureEvent.GetScreenSpacePosition(), false);
@@ -644,7 +629,8 @@ void URuntimeJsonWidget::NotifyButtonClicked(const FString& ElementId)
 	LastNotifiedId = ElementId;
 	LastNotifySeconds = Now;
 	LastClickedId = ElementId;
-	UE_LOG(LogTemp, Display, TEXT("[RuntimeWidgetLayout] button clicked: %s"), *ElementId);
+	if (ShouldLogTouch())
+		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[JsonWidget] click %s"), *ElementId);
 }
 
 void URuntimeJsonWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)

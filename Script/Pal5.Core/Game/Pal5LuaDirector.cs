@@ -157,15 +157,12 @@ namespace Pal5.Core.Game
               coroutine.yield(0)
             end
 
-            -- The map initialization script runs after the story script that
-            -- requested the change returns. Story scripts own the temporary
-            -- NPC handles during the cutscene (e.g. m001_6 destroys 1/3/11);
-            -- the map script then installs the actors for the next beat.
             local changeMap = map.Change
             function map.Change(variant, id)
               changeMap(variant, id)
               coroutine.yield(0)
-              __pal5_request_map_script()
+              local setup = __pal5_request_map_script()
+              if setup > 0 then global.CallScript(setup) end
             end
 
             -- Some scripts redefine the global `table` helper (table.lua);
@@ -186,6 +183,7 @@ namespace Pal5.Core.Game
         private LuaState? _coroutine;
         private bool _disposed;
         private uint _battleEnd;
+        private bool _startingGame;
         private bool _mapScriptPending;
         private bool _mapScriptRunning;
         private readonly PriorityQueue<uint, double>? _titleTimers;
@@ -229,6 +227,7 @@ namespace Pal5.Core.Game
                     _coroutine = _script.CreateCoroutine(LoadEntry(id).Read<LuaFunction>());
                 else
                 {
+                    _startingGame = true;
                     LoadEntry(NewGameScriptId);
                     _coroutine = _script.CreateCoroutine(_script.Environment["__pal5_main"].Read<LuaFunction>());
                 }
@@ -332,6 +331,7 @@ namespace Pal5.Core.Game
         {
             // Lua-CSharp rejects Dispose on a suspended stack. Drop that
             // managed thread for GC without resuming it into more gameplay.
+            _startingGame = false;
             var thread = _coroutine;
             _coroutine = null;
             _results.Clear();
@@ -773,8 +773,16 @@ namespace Pal5.Core.Game
                 RememberInclude((uint)ctx.GetArgument<double>(0));
                 return new(ctx.Return());
             });
-            env["__pal5_map_script"] = Number(_ => Context.MapScript);
-            env["__pal5_request_map_script"] = Number(_ => { _mapScriptPending = true; return 0; });
+            env["__pal5_request_map_script"] = Number(_ =>
+            {
+                // PAL5's NewGame needs map actors before m001_1 advances the flag.
+                // Later transitions can chain ChangeNoScript before handoff.
+                // The prequel also destroys temporary actors before map setup.
+                if (_startingGame && Context.Data.Profile == Pal5Profile.Original)
+                    return Context.MapScript;
+                _mapScriptPending = true;
+                return 0;
+            });
             env["__pal5_camera_se_active"] = Number(a =>
                 Context.CameraSeActive(a.Count > 0 ? a.Number(0) : 0) ? 1 : 0);
             env["__pal5_load"] = new LuaFunction((ctx, _) =>
@@ -852,6 +860,7 @@ namespace Pal5.Core.Game
                 ReleaseCoroutine();
                 _mapScriptRunning = false;
                 _battleEnd = 0;
+                _startingGame = scriptId == NewGameScriptId;
                 _coroutine = next;
                 Error = null;
                 _nestedScripts.Remove(scriptId);

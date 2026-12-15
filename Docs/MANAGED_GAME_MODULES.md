@@ -59,11 +59,24 @@ dotnet run --project tools/ManagedModules/ModulePublisher.csproj -- Editor all -
 
 如果编辑器输出缺少 `RuntimeBinkVideo.dll` 等 Glue DLL，可单独执行 `BuildUserGlue -TargetType=Editor -OutputDirectory=Binaries/Managed/net10.0` 重发绑定。若用户代码发布的增量清理移除了绑定，可将 `BuildUserSolution` 输出到独立目录，再同步用户程序集及其启动清单。2026-11-29 曾验证过 `BuildUserSolution` 自动重发缺失 DLL 的补丁。该补丁重建后仍校验旧清单，可能在 Glue 模块移除后误报，现已撤回。[当时的恢复日志](../Saved/Logs/unrealsharp-editor-glue-recovery-2026-11-29.log)
 
-发布工具通过标准 `-ScriptsForProject` 将 UAT 构建记录归属到当前项目，与 Cook 子进程使用同一上下文；`-ScriptDir` 仍限定为当前插件的 `Build/Scripts`，避免扫描 Saved 中的历史源码备份。
+发布工具使用 `-ScriptsForProject` 和项目根目录的 `-ScriptDir`，与 Cook 子进程共享一份 UAT 构建记录。不要同时传入插件脚本目录，避免重复发现同一个 Automation 工程。
 
 独立 Cook 与 UAT 托管 Cook 都保留 automation 模块的正常发现和编译。托管上下文按 UAT 自带的继承环境识别，仅跳过运行中 UAT 主程序的自编译，用户 C# 仍照常构建；空缓存与错误退出验证见 [Cook 兼容性修复记录](PAL3A_COOK_COMPATIBILITY_2026-11-25.md)。
 
-移动端通过 SDK 既有规则从 Content/Managed/Android 或 IOS 收录标准 DLL/PDB/LoadOrder。桌面沿用普通 UAT archive 的 Binaries/Managed 布局，由项目 staging 映射；不把 Game 输出复制到 Editor 输出。未使用哈希 DLL 名、模块 schema、HostAssemblies/FrameworkAssemblies 清单、private ALC 或 caller-owned prepared 输出接口。
+## C# 发布与原生增量编译
+
+UE 5.9 的 UAT 在 Stage 时读取目标平台的 Game.ini，扫描当次发布目录。项目 DLL、PDB、启动清单和文件列表不进入 UBT 的依赖图。`Intermediate/UnrealSharp/Publish/*.publish` 仅记录相对文件名列表的哈希，UBT 不读取它。
+
+| 目标 | 发布位置 | 收录方式 |
+|---|---|---|
+| Editor | `Binaries/Managed/net10.0` | 编辑器直接加载 |
+| Android | `Content/Managed/Android` | UnrealSharp 的 AndroidGame.ini，以 UFS 入包 |
+| iOS 设备和模拟器 | `Content/Managed/IOS` | UnrealSharp 的 IOSGame.ini，以 UFS 入包 |
+| Win64、Mac | `Content/Managed/<平台>/Binaries/Managed/net10.0` | 项目的 WindowsGame.ini、MacGame.ini，以 NonUFS 映射到 `SharpDemo/Binaries/Managed/net10.0` |
+
+移动端 `PackageProjectMobile` 选择与目标引擎配置匹配的 Mono 或 CoreCLR，在临时目录中合入 SDK 的 BCL，再整体替换发布目录。iOS 模拟器使用 IOSSimulator/arm64 的 SDK。每次切换后端、架构或设备类型都要重新发布。桌面 Mono 的 SDK 运行时文件、原生链接和移动端签名仍由原生构建负责。
+
+有可用的原生目标和绑定后，只改业务 C# 就重新发布并执行 Stage 和打包。首次构建、修改 C++、反射接口、编译规则或运行时后端时仍需构建对应的原生目标。回归时先将同一目标构建到 0 action，再发布、增删测试程序集并复跑 UBT，核查原生动作数和 Stage 文件清单。不同平台的输出可共存，Game 和 Editor 的 Glue 构建仍应串行。
 
 ## 回归
 

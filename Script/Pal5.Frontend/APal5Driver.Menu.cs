@@ -128,6 +128,8 @@ public partial class APal5Driver
     {
         try
         {
+            // Cooked FNames can reuse the display casing of another name (Slot_1).
+            action = action.ToLowerInvariant();
             if (action == "open" && _pauseMenu == null)
             {
                 OpenPause();

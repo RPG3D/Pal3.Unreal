@@ -52,7 +52,7 @@ rem target through Build.bat and runs UAT with -NoCompile (no -Build).
 set "UE_USE_SYSTEM_DOTNET=1"
 
 rem mobile20261120 publishes application assemblies independently of the runtime.
-rem DotNetRuntimeSDK stages the matching Mono/CoreCLR BCL and native library.
+rem PackageProjectMobile copies the SDK BCL. UBT links the native runtime.
 set "PACKAGE_CMD=PackageProjectMobile"
 
 
@@ -170,21 +170,10 @@ if %ERRORLEVEL% neq 0 (
 )
 echo [ OK ] Android target complete.
 
-rem Stage the Mono BCL (System.Private.CoreLib.dll etc.) into
-rem Content\Managed\Android before cook. UBT normally maps these as UFS
-rem runtime dependencies, but the -NoCompile packaging path (and a plain
-rem Build.bat target build) leaves the folder without them; UnrealPak then
-rem warns "Missing file ... will not be added" and the APK crashes at startup
-rem with "Mono runtime files are missing". Stage after the target build,
-rem because that build can re-publish Content\Managed\Android.
-set "MONO_BCL=%PLUGIN_DIR%\Source\ThirdParty\DotNetRuntimeSDK\Mono\Android\arm64\runtime"
-if exist "%MONO_BCL%\System.Private.CoreLib.dll" (
-    if not exist "%PROJ_DIR%\Content\Managed\Android" mkdir "%PROJ_DIR%\Content\Managed\Android"
-    xcopy /y /d /q "%MONO_BCL%\*.dll" "%PROJ_DIR%\Content\Managed\Android\" >nul
-    xcopy /y /d /q "%MONO_BCL%\*.pdb" "%PROJ_DIR%\Content\Managed\Android\" >nul
-    echo [ OK ] Staged Mono Android BCL into Content\Managed\Android.
-) else (
-    echo [WARN] Mono Android BCL payload not found at %MONO_BCL%
+rem PackageProjectMobile already chose the BCL for the target backend.
+if not exist "%PROJ_DIR%\Content\Managed\Android\System.Private.CoreLib.dll" (
+    echo [FAIL] Missing Android BCL after managed publish
+    exit /b 1
 )
 
 echo.

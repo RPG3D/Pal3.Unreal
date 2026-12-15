@@ -144,8 +144,9 @@ internal sealed class Pal5Hud : IDisposable
         while (Widget.ConsumeClickedButton(out FName id))
         {
             string clicked = id.ToString();
-            if (clicked == Menu) menu = true;
-            else if (clicked == Interact && _interactVisible) _interactClicked = true;
+            if (string.Equals(clicked, Menu, StringComparison.OrdinalIgnoreCase)) menu = true;
+            else if (string.Equals(clicked, Interact, StringComparison.OrdinalIgnoreCase) && _interactVisible)
+                _interactClicked = true;
         }
         return menu;
     }
