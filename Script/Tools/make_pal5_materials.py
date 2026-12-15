@@ -1,6 +1,7 @@
 """Create the PAL5 material assets used by the managed frontend."""
 
 import math
+import os
 import sys
 
 import unreal
@@ -895,6 +896,40 @@ def title_reveal(name):
         raise RuntimeError(f"Cannot save material {DIRECTORY}/{name}")
 
 
+def effect_material(name, additive=True):
+    """Per-component SETable effect model: scrolled diffuse, tint and alpha."""
+    material = get_or_create(name)
+    mel = unreal.MaterialEditingLibrary
+    material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    material.set_editor_property("blend_mode",
+                                 unreal.BlendMode.BLEND_ADDITIVE if additive
+                                 else unreal.BlendMode.BLEND_TRANSLUCENT)
+    material.set_editor_property("two_sided", True)
+    texture = node(material, unreal.MaterialExpressionTextureSampleParameter2D, -820, -220,
+                   parameter_name="Diffuse", texture=unreal.load_asset(WHITE_TEXTURE))
+    tint = node(material, unreal.MaterialExpressionVectorParameter, -820, 120,
+                parameter_name="Tint", default_value=unreal.LinearColor(1, 1, 1, 1))
+    scroll = node(material, unreal.MaterialExpressionVectorParameter, -1160, 420,
+                  parameter_name="Scroll", default_value=unreal.LinearColor(0, 0, 0, 0))
+    seconds = node(material, unreal.MaterialExpressionTime, -1160, 620)
+    uv = node(material, unreal.MaterialExpressionTextureCoordinate, -1160, 760, coordinate_index=0)
+    coords = custom_expression(material, -560, 280, "Effect UV scroll", {
+        "UV": (uv, ""), "Scroll": (scroll, "RGB"), "Seconds": (seconds, "")
+    }, "return UV + Scroll.xy * Seconds;")
+    coords.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT2)
+    mel.connect_material_expressions(coords, "", texture, "UVs")
+    opacity = node(material, unreal.MaterialExpressionMultiply, -300, 80)
+    mel.connect_material_expressions(texture, "A", opacity, "A")
+    mel.connect_material_expressions(tint, "A", opacity, "B")
+    mel.connect_material_property(opacity, "", unreal.MaterialProperty.MP_OPACITY)
+    energy = custom_expression(material, -300, -220, "Effect tinted colour", {
+        "Texel": (texture, "RGB"), "Tint": (tint, "RGB")
+    }, "return Texel * Tint;")
+    mel.connect_material_property(energy, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    if not unreal.EditorAssetLibrary.save_loaded_asset(material):
+        raise RuntimeError("Cannot save material " + DIRECTORY + "/" + name)
+
+
 GENERATORS = {
     "M_Pal5Actor": (actor_material, {}),
     "M_Pal5ActorEdge": (actor_material, {"edge": True}),
@@ -902,6 +937,8 @@ GENERATORS = {
     "M_Pal5Surface": (surface, {}),
     "M_Pal5Masked": (surface, {"masked": True}),
     "M_Pal5Trans": (surface, {"translucent": True}),
+    "M_Pal5Effect": (effect_material, {"additive": True}),
+    "M_Pal5EffectAlpha": (effect_material, {"additive": False}),
     "M_Pal5Sky": (surface, {"sky": True}),
     "M_Pal5SurfaceLit": (surface_lit, {}),
     "M_Pal5MaskedLit": (surface_lit, {"masked": True}),
@@ -920,7 +957,14 @@ GENERATORS = {
     "M_Pal5Tree": (tree_material, {}),
 }
 
-for asset_name in sys.argv[1:] or GENERATORS:
+env_names = os.environ.get("PAL5_MATERIAL_NAMES", "")
+if env_names:
+    requested = [name.strip() for name in env_names.split(",") if name.strip()]
+elif len(sys.argv) > 1:
+    requested = sys.argv[1:]
+else:
+    requested = list(GENERATORS)
+for asset_name in requested:
     generate, options = GENERATORS[asset_name]
     generate(asset_name, **options)
     unreal.log(f"Saved PAL5 material {asset_name}")

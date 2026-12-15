@@ -178,6 +178,11 @@ public partial class APal5Driver
         _weather = new Pal5WeatherView(this);
         _director = ready;
         _context = ready.Context;
+        // Pal5StorySeek uses a throwaway AutoChoose context to replay the
+        // original scripts. Once it becomes the live session, choices must
+        // wait for the UI again (otherwise every dialogue option picks 1).
+        _context.AutoChoose = false;
+        _context.ChoiceSelector = null;
         BindStoryAudio();
         _autoStory = false;
         _startedStoryScripts.Clear();

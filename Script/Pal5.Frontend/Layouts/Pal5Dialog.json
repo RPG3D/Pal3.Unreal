@@ -15,10 +15,10 @@
           210
         ],
         "color": [
-          0.06,
-          0.045,
-          0.03,
-          0.9
+          0,
+          0,
+          0,
+          0
         ],
         "child": {
           "type": "canvas",
@@ -42,6 +42,23 @@
               "size": [
                 540,
                 36
+              ],
+              "outlineSize": 3,
+              "outlineColor": [
+                0.02,
+                0.015,
+                0.01,
+                1
+              ],
+              "shadowOffset": [
+                1,
+                2
+              ],
+              "shadowColor": [
+                0,
+                0,
+                0,
+                0.75
               ]
             },
             {
@@ -64,6 +81,23 @@
               "size": [
                 540,
                 120
+              ],
+              "outlineSize": 3,
+              "outlineColor": [
+                0.02,
+                0.015,
+                0.01,
+                1
+              ],
+              "shadowOffset": [
+                1,
+                2
+              ],
+              "shadowColor": [
+                0,
+                0,
+                0,
+                0.75
               ]
             },
             {
@@ -73,9 +107,37 @@
               "fontSize": 24,
               "align": "left",
               "wrap": true,
-              "color": [0.96, 0.94, 0.88, 1],
-              "position": [48, 66],
-              "size": [930, 136]
+              "color": [
+                0.96,
+                0.94,
+                0.88,
+                1
+              ],
+              "position": [
+                48,
+                66
+              ],
+              "size": [
+                930,
+                136
+              ],
+              "outlineSize": 3,
+              "outlineColor": [
+                0.02,
+                0.015,
+                0.01,
+                1
+              ],
+              "shadowOffset": [
+                1,
+                2
+              ],
+              "shadowColor": [
+                0,
+                0,
+                0,
+                0.75
+              ]
             },
             {
               "type": "button",

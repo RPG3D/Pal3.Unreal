@@ -71,6 +71,25 @@
 - 水平抖动为 `(rand - 0.5) * 10`（±5 单位，`sub_6D3D80` 把该范围初值设为 10），高度为 `H + 10 * randH`，yaw 为 `randYaw * 2π`，风权重为 `clamp(randYaw, 0.5, 1)`。[Pal5GrassRandom](../../Script/Pal5.Core/Formats/Pal5GrassRandom.cs) 读取 `randommap.tga`，`Pal5SceneView.BuildGrass` 据此计算位置；文件缺失时回退到确定性哈希。
 - 此前移植版用自定义哈希且把 `(rand - 0.5)` 乘了整格 20（±10），苍木山剧情点 7002 的高草被挪到镜头与马成之间挡住 NPC。修正后对照原版 trace 的草顶点缓冲切片（调用 31851932，68 丛 26112 字节）逐丛误差 < 0.001 单位；本地 1280×720 截图 `Saved/Review/Pal5FixVerify/ma_grassfix.png` 与原版最后一帧一致，马成清晰可见。
 
+### 场景切换箭头（NPC 1375）
+
+场景切换提示模型 `10132`（`Effect/Screen/EX_RMjiantou1.dff`）只有 0 号 ANM（1 秒、2 条轨道、Z 轴位移动画），配置默认动作 200 没有片段。原版这样会停在绑定姿势，所以 `NpcCreateFloat` 在默认动作缺失时回退到 0 号片段（`IdleAnimation == 0`）。箭头节点还带透明 `mofazhen` 用户数据，不能当成普通角色 200 动作处理。`check-actors` 验证 `RoleIndex.Animation(10132, 200) == null && Animation(10132, 0) != null` 并检查新建 NPC 的回退动作。
+
+### 场景特效（SETable type 3）与休息点光柱
+
+`Config/SETable.tb` 的尾部索引按 12 字节 `(offset, length, id)` 定位记录；记录偏移相对 16 字节 SED 头，实际记录在 `offset + 4`。类型 3 记录头 40 字节（`+8` 为持续时间，0 表示常驻；`+12` 为组件数），随后是固定 216 字节组件；组件 `+56 > 0` 时紧跟对应数量的 48 字节关键帧。解析见 [Pal5EffectTable](../../Script/Pal5.Core/Formats/Pal5EffectTable.cs)，`Pal5GameData.EffectTable` 提供懒加载查询；`Pal5.Cli effect <id>` 可列出组件。
+
+- 组件 `Kind=1` 是模型，`Kind=3` 是嵌套 SETable 特效；每个组件字段包括起始延迟、偏移、生命周期、初始颜色/缩放/旋转/位移、最终内联关键帧和额外关键帧。旋转元组按 PAL 局部 (Z, X, Y) 顺序应用；缩放与位移的静态标志决定是否按时间插值。`Kind=2` 粒子与 type 7 子特效尚未解析渲染。
+- [Pal5EffectView](../../Script/Pal5.Frontend/Pal5EffectView.cs) 把 `npc.CreateSE`/`global.CreateSE` 等登记在 `Pal5ScriptContext.ScriptEffects` 的请求转换为运行时静态网格组件，最多递归两层 `Kind=3`。组件使用 `Pal5TextureCache.CreateEffectMaterial` 当前统一走 `M_Pal5Effect`（加色；`M_Pal5EffectAlpha` 透明材质已生成但尚无组件分派依据）和 `Pal5UvAnimation` 的 UV 滚动速度，每帧写入 `Tint` 与组件变换。`npc.StopSE`、`npc.SetSEVisible`、`global.ClearSE` 与 `npc.CreateScaledSE` 均已接入；切图时清空。
+- 休息点脚本 `kuangfengzhaishinei.lua` 的 `npc.CreateSE(101,2259)` 解析为 10 个组件：模型 `8399`（无可渲染面，跳过）、`11757/11756/11758×2/11759` 五个光柱模型，以及嵌套 `2174/2175/2218/2219`；其中 `2175` 继续带入 `8107/8112/8108/8109/8111/8073` 等前 3 秒法阵/扩散光效。效果 2259 持续时间为 0（常驻），挂在恢复点 NPC 101（模型 `11753` 不可见圆柱）上。`check-actors` 校验 2259 的时长、组件和嵌套 2175；本地 UE 验证见 `Saved/Review/Pal5EffectVerify/rest_room_clean.png`（`effects` 输出 `parts=26 visible=13→7`：3 秒后嵌套效果消失，只留光柱）。
+- 新增材质由 [make_pal5_materials.py](../../Script/Tools/make_pal5_materials.py) 的 `effect_material` 生成，参数为 `Diffuse`、`Tint`、`Scroll`。可用 `PAL5_MATERIAL_NAMES=M_Pal5Effect,M_Pal5EffectAlpha` 只重建这两个资产。
+
+### 交互、对白样式与休息点脚本
+
+- [APal5Driver](../../Script/Pal5.Frontend/APal5Driver.cs) 支持按 E、点击/触摸屏幕上的 NPC、或点击右下角「交互」按钮触发交互；按钮只在 `CanExplore` 且 120 单位内有可交互对象时显示，同一时刻只触发最近目标。可交互条件是 NPC 可见、未 `npc.Disable`、未 `SetAppear(2)` 且 `npcdata.xml` 配置了非零 `脚本id`。触发时主角转向目标、记录 `CurrentNpcHandle` 并以该 handle 作为参数启动脚本，`npc.GetCurrentID()` 返回该 handle。触摸使用按下/抬起位移 ≤28 px 且 ≤0.7 s 的点击判定，屏幕拾取阈值取 `max(72, viewportY * 0.13)`，最远 320 单位。
+- 恢复点 NPC 101（配置 4351，`脚本id=9081` → `m007_e04_touch`）交互后进入 `ui.DialogChoose(8000, 9082, 70097, 70098)`（`DialogChoose` 的第二个参数是结果脚本编号，不是第二选项）。选项「再逛逛吧……」走 `m007_e04_touch_result` 的 `SetWideScreen(0)`/`EndScene` 返回；选择休息走 `player_sleep` 并触发恢复效果/`精、神回复满值`。`interact` / `interact-info` RC 命令可直接验证。
+- 对白框 `Pal5Dialog.json` 去掉全屏背景框（`dialog_root` 透明）并取消独立「继续」按钮，直接点击对话框区域或按空格/回车/鼠标左键推进；保留左右头像切图（`bq-*@` 5×4 表情图集，主角度量仍按 `SyncPortrait` 映射；实测 `dialog_portrait.png` 中姜云凡头像正常显示）。文字改为 `outlineSize=3` + `outlineColor` 的字体描边（`RuntimeWidgetLayout` 支持 `outlineSize`/`outlineColor`）加轻阴影，避免在亮场景上文字与背景颜色混淆。`Pal5StorySeek` 准备剧情点时使用的 `AutoChoose=true` 上下文在 `ResumeFrom` 接管现场时清零，否则读剧情点后所有 `DialogChoose` 会自动选中第一项（交互休息会被直接执行）。
+
 ## 验证
 
 在项目根目录把 `--data` 指向对应游戏的原版数据目录。以下命令使用 PowerShell 环境变量。
@@ -79,6 +98,8 @@
 dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- --data "$env:PAL5_DATA" check-spatial
 dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- --data "$env:PAL5Q_DATA" check-spatial
 dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- --data "$env:PAL5_DATA" trace 101 860 200 788 860 -10 788
+dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- --data "$env:PAL5_DATA" effect 2259
+dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- --data "$env:PAL5_DATA" check-actors
 ```
 
 `check-spatial` 扫描当前游戏 v8 文件，检查负坐标、未对齐边界、空树和多层命中，抽样对照 BVH 与全量遍历。本传另对照床面、床边、厅堂、台阶的 CTR 与 DFF 采高。`trace` 后依次给出地图编号、起点 XYZ、终点 XYZ。示例床面约为 22.90。另用 `check-actors` 验证苍木山 7002、狂风寨与猿啼峰出入口、采药和唐家对峙。苍木山使用移动输入，后续用测试坐标检查原版地图事件和控制权交接。用 `check-prequel` 通过手动移动接口触发 7003 和 12010。回府路线走场景楼梯和上层街道，原先的直线捷径会穿过墙面。

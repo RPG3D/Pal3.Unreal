@@ -43,6 +43,8 @@ namespace Pal5.Core.Game
         internal bool MoveRun;
         internal bool FloatingMove;
         public int Appear;
+        /// <summary>npc.Disable(handle): hide the touch interaction; the model stays visible.</summary>
+        public bool Disabled;
         internal Vector2? TurnTarget;
         internal bool TurningAnimation;
         public bool IsMoving => MoveTarget.HasValue;
@@ -98,6 +100,20 @@ namespace Pal5.Core.Game
         public float Elapsed;
     }
 
+    /// <summary>An effect spawned by npc.CreateSE / global.CreateSE.</summary>
+    public sealed class Pal5ScriptEffect
+    {
+        public int Serial { get; init; }
+        public int EffectId { get; init; }
+        /// <summary>0 for a world effect; otherwise the owning NPC handle.</summary>
+        public int NpcHandle { get; init; }
+        public Vector3 Position { get; internal set; }
+        public float Rotation { get; init; }
+        public float Scale { get; init; } = 1f;
+        public bool Visible { get; internal set; } = true;
+        public bool Running { get; internal set; } = true;
+    }
+
     /// <summary>
     /// PAL5 story state and command implementations. The Lua bridge calls
     /// these methods; the frontend polls the public state each frame.
@@ -108,7 +124,10 @@ namespace Pal5.Core.Game
         private readonly Dictionary<int, Pal5NpcState> _npcs = new();
         private readonly Dictionary<int, Pal5PlayerState> _players = new();
         private readonly Stack<(Vector3 Eye, Vector3 Look)> _savedCameras = new();
+        private readonly List<Pal5ScriptEffect> _scriptEffects = new();
+        private int _nextEffectSerial = 1;
         private int _mainPlayer = 1;
+        private int _currentNpcHandle = -1;
 
         private float _pendingLerpMs;
         private Pal5CameraLerp? _lerp;
@@ -137,6 +156,7 @@ namespace Pal5.Core.Game
         public Pal5Scene? Scene { get; private set; }
         public IReadOnlyDictionary<int, Pal5NpcState> Npcs => _npcs;
         public IReadOnlyDictionary<int, Pal5PlayerState> Players => _players;
+        public IReadOnlyList<Pal5ScriptEffect> ScriptEffects => _scriptEffects;
 
         // Script-side player ids are party-slot bitmasks (p_id(n) = 2^(n-1)),
         // while the actor model comes from the NPC config row for slot n.
@@ -445,8 +465,13 @@ namespace Pal5.Core.Game
             return (0, 0);
         }
 
-        public double NpcGetCurrentId(double handle) =>
-            _npcs.TryGetValue((int)handle, out Pal5NpcState? npc) ? npc.NpcId : -1;
+        /// <summary>Handle of the NPC whose touch script is currently running.</summary>
+        public int CurrentNpcHandle => _currentNpcHandle;
+
+        public void SetCurrentNpc(double handle) => _currentNpcHandle = (int)handle;
+
+        /// <summary>Scripts call npc.GetCurrentID() with no arguments inside touch results.</summary>
+        public double NpcGetCurrentId() => _currentNpcHandle;
 
         public void PlayerSetVisible(double modelId, double visible)
         {
@@ -777,6 +802,12 @@ namespace Pal5.Core.Game
         {
             int id = (int)npcId;
             int modelId = Data.Config.NpcModel(id) ?? id;
+            int idleAnimation = Data.Config.NpcIdleAnimations.GetValueOrDefault(id, 200);
+            // Effect/prop NPCs (e.g. the scene-transition arrow 1375) have no
+            // character action 200; their model carries only animation 0.
+            if (Data.RoleIndex.Animation((uint)modelId, idleAnimation) == null &&
+                Data.RoleIndex.Animation((uint)modelId, 0) != null)
+                idleAnimation = 0;
             var npc = new Pal5NpcState
             {
                 Handle = (int)handle,
@@ -785,7 +816,7 @@ namespace Pal5.Core.Game
                 // leave one side of a confrontation at this default.
                 Facing = Vector2.UnitY,
                 Scale = Data.Config.NpcScales.GetValueOrDefault(id, Vector3.One),
-                IdleAnimation = Data.Config.NpcIdleAnimations.GetValueOrDefault(id, 200),
+                IdleAnimation = idleAnimation,
                 ModelId = modelId,
                 Position = new Vector3((float)x, (float)y, (float)z),
             };
@@ -869,7 +900,81 @@ namespace Pal5.Core.Game
             if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) npc.Visible = visible != 0;
         }
 
-        public void NpcDestroy(double handle) => _npcs.Remove((int)handle);
+        public Pal5ScriptEffect AddScriptEffect(int effectId, Vector3 position, int npcHandle,
+            float rotation, float scale)
+        {
+            if (_scriptEffects.Count >= 256) _scriptEffects.RemoveAt(0);
+            var effect = new Pal5ScriptEffect
+            {
+                Serial = _nextEffectSerial++,
+                EffectId = effectId,
+                NpcHandle = npcHandle,
+                Position = position,
+                Rotation = rotation,
+                Scale = float.IsFinite(scale) && scale > 0f ? scale : 1f,
+            };
+            _scriptEffects.Add(effect);
+            return effect;
+        }
+
+        private Vector3 NpcEffectPosition(int handle) =>
+            _npcs.TryGetValue(handle, out Pal5NpcState? npc) ? npc.Position : Vector3.Zero;
+
+        public void NpcCreateSe(double handle, double effectId, double scale = 1, double rotation = 0)
+        {
+            int key = (int)handle;
+            AddScriptEffect((int)effectId, NpcEffectPosition(key), key, (float)rotation, (float)scale);
+        }
+
+        public void NpcCreateScaledSe(double handle, double effectId, double scale) =>
+            NpcCreateSe(handle, effectId, scale, 0);
+
+        public void GlobalCreateSe(double effectId, double x, double y, double z,
+            double rotation = 0, double scale = 1) =>
+            AddScriptEffect((int)effectId, new Vector3((float)x, (float)y, (float)z), 0,
+                (float)rotation, (float)scale);
+
+        public void NpcStopSe(double handle, double effectId = 0)
+        {
+            int key = (int)handle, id = (int)effectId;
+            foreach (Pal5ScriptEffect effect in _scriptEffects)
+            {
+                if (effect.NpcHandle != key || (id > 0 && effect.EffectId != id)) continue;
+                effect.Running = false;
+            }
+        }
+
+        public void NpcSetSeVisible(double handle, double visible)
+        {
+            int key = (int)handle;
+            bool on = visible != 0;
+            foreach (Pal5ScriptEffect effect in _scriptEffects)
+                if (effect.NpcHandle == key) effect.Visible = on;
+        }
+
+        public void ClearSe(double effectId = 0)
+        {
+            int id = (int)effectId;
+            if (id <= 0) _scriptEffects.Clear();
+            else _scriptEffects.RemoveAll(effect => effect.EffectId == id);
+        }
+
+        public void NpcDisable(double handle)
+        {
+            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) npc.Disabled = true;
+        }
+
+        public void NpcEnable(double handle)
+        {
+            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) npc.Disabled = false;
+        }
+
+        public void NpcDestroy(double handle)
+        {
+            int key = (int)handle;
+            _npcs.Remove(key);
+            _scriptEffects.RemoveAll(effect => effect.NpcHandle == key);
+        }
 
         public double NpcIsCreated(double handle) => _npcs.ContainsKey((int)handle) ? 1 : 0;
 
@@ -1463,6 +1568,7 @@ namespace Pal5.Core.Game
             Trail = null;
             _insideEvents.Clear();
             StoryTrigger = ExitTrigger = null;
+            _scriptEffects.Clear();
             if (MapScript != 0) _npcs.Clear();
         }
 

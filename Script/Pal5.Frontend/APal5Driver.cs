@@ -28,6 +28,7 @@ public partial class APal5Driver : AActor
     private Pal5AudioPlayback? _audio;
     private Pal5MoviePlayback? _movies;
     private Pal5SceneView? _sceneView;
+    private Pal5EffectView? _effects;
     private readonly Dictionary<int, ActorEntry> _npcViews = new();
     private readonly Dictionary<int, ActorEntry> _playerViews = new();
     private readonly Dictionary<(uint ModelId, int AnimationId), Pal4Animation?> _clips = new();
@@ -42,7 +43,6 @@ public partial class APal5Driver : AActor
     private URuntimeJsonWidget? _dialogWidget;
     private URuntimeJsonWidget? _fadeWidget;
     private URuntimeJsonWidget? _filterWidget;
-    private URuntimeJsonWidget? _advanceWidget;
     private Pal5TitleMenu? _titleMenu;
     private Pal5LuaDirector? _titleDirector;
     private Pal5ScreenEffect? _mapNameEffect;
@@ -53,6 +53,14 @@ public partial class APal5Driver : AActor
     private Vector2 _remoteMove;
     private float _remoteSeconds;
     private bool _manualRoad;
+    // PAL5 interaction is click/tap on an NPC (or E / the HUD 交互 button when
+    // one is in range). Track raw touch taps like Pal4TouchStick tracks drags.
+    private const float InteractRange = 120f;
+    private readonly bool[] _touchWasDown = new bool[10];
+    private readonly float[] _touchStartX = new float[10];
+    private readonly float[] _touchStartY = new float[10];
+    private readonly float[] _touchStartTime = new float[10];
+    private int _nearInteractHandle = -1;
     private bool _avoidObstacles = true;
     private IEnumerator<(float Progress, string Detail)>? _titleBuild;
     private string? _titleIndexStats;
@@ -222,6 +230,7 @@ public partial class APal5Driver : AActor
                 return;
             }
             _actorLoading = false;
+            _effects?.Tick(_context, dt);
             UpdateCamera(dt);
             SyncOverlays(dt);
             if (_dismissSceneCover)
@@ -359,54 +368,14 @@ public partial class APal5Driver : AActor
     {
         try
         {
-            // Above the HUD (101): the HUD's full-screen canvas otherwise
-            // swallows touch before the dialog's 继续 button sees it.
+            // Above the HUD (101): the dialog root's transparent click area
+            // receives direct clicks/taps to advance without a separate button.
             _dialogWidget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
                 LayoutFolder + "Pal5Dialog.json", 110, true);
         }
         catch (Exception error)
         {
             UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] dialog layout missing: {error.Message}");
-        }
-
-        try
-        {
-            double dpi = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
-            float s = (float)(1.0 / dpi);
-            var advance = new JsonObject
-            {
-                ["root"] = new JsonObject
-                {
-                    ["type"] = "canvas",
-                    ["children"] = new JsonArray
-                    {
-                        new JsonObject
-                        {
-                            ["type"] = "button",
-                            ["id"] = "dialog_advance",
-                            ["anchor"] = "bottom_right",
-                            ["position"] = new JsonArray(-40 * s, -40 * s),
-                            ["size"] = new JsonArray(230 * s, 74 * s),
-                            ["text"] = "继续",
-                            ["fontSize"] = 28 * s,
-                            ["align"] = "center",
-                            ["color"] = new JsonArray(0.95, 0.88, 0.68, 1),
-                            ["normalColor"] = new JsonArray(0.10f, 0.26f, 0.24f, 0.88f),
-                            ["hoverColor"] = new JsonArray(0.18f, 0.42f, 0.34f, 0.95f),
-                            ["pressedColor"] = new JsonArray(0.26f, 0.54f, 0.42f, 1),
-                        },
-                    },
-                },
-            };
-            // Separate interactive widget: the dialog layout is a display
-            // widget and a passive-layer touch never reached its button.
-            _advanceWidget = URuntimeJsonWidgetLibrary.CreateJsonWidget(
-                advance.ToJsonString(), 112);
-            _advanceWidget?.SetElementVisible("dialog_advance", false);
-        }
-        catch (Exception error)
-        {
-            UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] advance button missing: {error.Message}");
         }
 
         try
@@ -426,7 +395,7 @@ public partial class APal5Driver : AActor
             try
             {
                 // m001_4 starts with voices over black. Fade the world and HUD
-                // (up to 105), keeping dialogue (110), advance (112) and CG (125) visible.
+                // (up to 105), keeping dialogue (110) and CG (125) visible.
                 _fadeWidget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
                     LayoutFolder + "Pal5Fade.json", 108, false);
                 // Both borders are opaque until the first overlay sync.
@@ -452,9 +421,12 @@ public partial class APal5Driver : AActor
         _npcViews.Clear();
         _playerViews.Clear();
         _failedModels.Clear();
+        _effects?.Dispose();
+        _effects = null;
         _textures?.Dispose();
         _sceneView ??= new Pal5SceneView(this);
         _textures = _sceneView.CreateActorCache(scene);
+        _effects = new Pal5EffectView(this, _textures, _data);
 
         // .env Ambient is authored as an RGB ambience; MapInfo Ambient/PreLit
         // are per-map scalars. The original terrain shader adds MapInfo
@@ -1134,21 +1106,15 @@ public partial class APal5Driver : AActor
         _hud?.ShowMap(_hudMapName, MathF.Min(1f, _hudMapTimer));
         _hud?.ShowQuest(_context.PlayerControlled && !_context.WideScreen && !_context.MoviePlaying &&
             dialog == null && !_context.IsChoiceOpen ? _context.MainQuestHint : null);
+        _nearInteractHandle = _context.CanExplore && _pauseMenu == null &&
+            dialog == null && !_context.IsChoiceOpen && !_context.MoviePlaying && !_context.WideScreen
+            ? NearestInteractable(_context, out _) : -1;
+        _hud?.ShowInteract(_nearInteractHandle >= 0);
         SyncFilter();
         _fadeWidget?.SetElementRenderOpacity("fade", _context.FadeWhite ? 0f : _context.FadeAlpha);
         _fadeWidget?.SetElementRenderOpacity("fade_white", _context.FadeWhite ? _context.FadeAlpha : 0f);
 
         bool clickedAdvance = false;
-        if (_advanceWidget != null)
-        {
-            _advanceWidget.SetElementVisible("dialog_advance", dialog != null);
-            if (dialog != null && _advanceWidget.ConsumeClickedButton(out var advanceId) &&
-                advanceId.ToString() == "dialog_advance")
-            {
-                clickedAdvance = true;
-            }
-        }
-
         if (dialog != null && _dialogWidget != null &&
             _dialogWidget.ConsumeClickedButton(out var dialogId))
         {
@@ -1628,6 +1594,9 @@ public partial class APal5Driver : AActor
             return false;
         }
 
+        if (pc != null && TickInteractionInput(pc))
+            return true;
+
         Vector2 axis = stick.Movement;
         if (pc != null)
         {
@@ -1655,6 +1624,148 @@ public partial class APal5Driver : AActor
             UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] player entered story trigger {script}");
         }
         return true;
+    }
+
+    private bool CanInteract(Pal5NpcState npc) =>
+        _data != null && npc.Visible && !npc.Disabled && npc.Appear != 2 &&
+        _data.Config.NpcScript(npc.NpcId) is uint script && script > 0;
+
+    private int NearestInteractable(Pal5ScriptContext context, out float distance)
+    {
+        distance = float.PositiveInfinity;
+        if (!context.Players.TryGetValue(context.MainPlayerId, out Pal5PlayerState? leader)) return -1;
+        int best = -1;
+        foreach (Pal5NpcState npc in context.Npcs.Values)
+        {
+            if (!CanInteract(npc)) continue;
+            float dx = npc.Position.X - leader.Position.X;
+            float dz = npc.Position.Z - leader.Position.Z;
+            float d2 = dx * dx + dz * dz;
+            if (!float.IsFinite(d2) || d2 > InteractRange * InteractRange || d2 >= distance * distance) continue;
+            distance = MathF.Sqrt(d2);
+            best = npc.Handle;
+        }
+        return best;
+    }
+
+    private bool TryInteractNearest()
+    {
+        if (_context == null || _director == null || !_context.CanExplore) return false;
+        int handle = NearestInteractable(_context, out _);
+        return handle >= 0 && TryInteractNpc(handle);
+    }
+
+    private bool TryInteractNpc(int handle)
+    {
+        if (_context == null || _director == null || _data == null) return false;
+        if (!_context.CanExplore || _director.Error != null) return false;
+        if (!_context.Npcs.TryGetValue(handle, out Pal5NpcState? npc) || !CanInteract(npc)) return false;
+        if (_data.Config.NpcScript(npc.NpcId) is not uint script) return false;
+        if (_context.Players.TryGetValue(_context.MainPlayerId, out Pal5PlayerState? leader))
+        {
+            float dx = npc.Position.X - leader.Position.X;
+            float dz = npc.Position.Z - leader.Position.Z;
+            if (dx * dx + dz * dz > 0.001f)
+                _context.PlayerSetAt(_context.MainPlayerId, dx, dz);
+        }
+        _context.SetCurrentNpc(handle);
+        if (!_director.StartScript(script, new double[] { handle })) return false;
+        _remoteSeconds = 0;
+        _manualRoad = false;
+        _audio?.StopLoop();
+        UnrealSharp.Log.UnrealLogger.Log("Pal5",
+            $"[pal5] interact npc handle={handle} config={npc.NpcId} script={script}");
+        return true;
+    }
+
+    private bool TryInteractScreen(APlayerController pc, float x, float y)
+    {
+        if (_context == null || _data == null || !_context.CanExplore) return false;
+        float threshold = MathF.Max(72f, (float)UWidgetLayoutLibrary.ViewportSize.Y * 0.13f);
+        float bestPixels = threshold * threshold;
+        int bestHandle = -1;
+        foreach (Pal5NpcState npc in _context.Npcs.Values)
+        {
+            if (!CanInteract(npc)) continue;
+            float worldDistance = _context.Players.TryGetValue(_context.MainPlayerId, out Pal5PlayerState? leader)
+                ? Vector2.Distance(new Vector2(npc.Position.X, npc.Position.Z),
+                    new Vector2(leader.Position.X, leader.Position.Z))
+                : float.PositiveInfinity;
+            if (worldDistance > 320f) continue;
+            FVector world = Pal5SceneView.Pal5ToUnreal(npc.Position.X, npc.Position.Y + 22f, npc.Position.Z);
+            if (!UWidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(pc, world, out FVector2D screen, false))
+                continue;
+            float dx = (float)screen.X - x;
+            float dy = (float)screen.Y - y;
+            float pixels = dx * dx + dy * dy;
+            if (pixels >= bestPixels) continue;
+            bestPixels = pixels;
+            bestHandle = npc.Handle;
+        }
+        return bestHandle >= 0 && TryInteractNpc(bestHandle);
+    }
+
+    private bool TickInteractionInput(APlayerController pc)
+    {
+        bool interacted = false;
+        if (pc.WasInputKeyJustPressed(Keys.E) || (_hud?.ConsumeInteractClick() ?? false))
+            interacted |= TryInteractNearest();
+        if (pc.WasInputKeyJustPressed(Keys.LeftMouseButton) &&
+            pc.GetMousePosition(out float mx, out float my))
+            interacted |= TryInteractScreen(pc, mx, my);
+
+        float now = _elapsed;
+        for (int finger = (int)ETouchIndex.Touch1; finger <= (int)ETouchIndex.Touch10; finger++)
+        {
+            int slot = Math.Clamp(finger, 0, _touchWasDown.Length - 1);
+            pc.GetInputTouchState((ETouchIndex)finger, out float tx, out float ty, out bool down);
+            if (down)
+            {
+                if (_touchWasDown[slot]) continue;
+                _touchWasDown[slot] = true;
+                _touchStartX[slot] = tx;
+                _touchStartY[slot] = ty;
+                _touchStartTime[slot] = now;
+            }
+            else if (_touchWasDown[slot])
+            {
+                _touchWasDown[slot] = false;
+                float dx = tx - _touchStartX[slot];
+                float dy = ty - _touchStartY[slot];
+                if (dx * dx + dy * dy <= 28f * 28f && now - _touchStartTime[slot] <= 0.7f)
+                    interacted |= TryInteractScreen(pc, _touchStartX[slot], _touchStartY[slot]);
+            }
+        }
+
+        if (interacted)
+        {
+            _remoteSeconds = 0;
+            _manualRoad = false;
+            _stick.Tick(pc, false, false);
+        }
+        return interacted;
+    }
+
+    private string InteractInfo()
+    {
+        if (_context == null) return "not started";
+        APlayerController? pc = UGameplayStatics.GetPlayerController(0);
+        float threshold = MathF.Max(72f, (float)UWidgetLayoutLibrary.ViewportSize.Y * 0.13f);
+        var lines = new List<string>
+        {
+            $"viewport={UWidgetLayoutLibrary.ViewportSize.X:0}x{UWidgetLayoutLibrary.ViewportSize.Y:0} scale={UWidgetLayoutLibrary.ViewportScale:0.00} threshold={threshold:0} near={_nearInteractHandle}",
+        };
+        foreach (Pal5NpcState npc in _context.Npcs.Values)
+        {
+            if (!CanInteract(npc)) continue;
+            FVector world = Pal5SceneView.Pal5ToUnreal(npc.Position.X, npc.Position.Y + 22f, npc.Position.Z);
+            string screen = pc != null &&
+                UWidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(pc, world, out FVector2D pos, false)
+                ? $"screen={pos.X:0},{pos.Y:0}" : "screen=-";
+            lines.Add($"npc {npc.Handle} config={npc.NpcId} script={_data!.Config.NpcScript(npc.NpcId)} " +
+                      $"pos={npc.Position.X:0},{npc.Position.Z:0} {screen}");
+        }
+        return string.Join("\n", lines);
     }
 
     private string MoveInput(string argument)
@@ -1965,6 +2076,18 @@ public partial class APal5Driver : AActor
                     return $"sun {sunIntensity:0.00}";
                 case "move":
                     return MoveInput(argument);
+                case "interact":
+                    if (_context == null || _director == null) return "not started";
+                    if (string.IsNullOrWhiteSpace(argument))
+                        return TryInteractNearest() ? "ok" : "no target";
+                    if (int.TryParse(argument, out int interactHandle))
+                        return TryInteractNpc(interactHandle) ? $"ok {interactHandle}" : "cannot interact";
+                    return "usage: interact [handle]";
+                case "interact-info":
+                    return InteractInfo();
+                case "effects":
+                    if (_context == null) return "not started";
+                    return $"context={_context.ScriptEffects.Count} {_effects?.Describe() ?? "no view"}";
                 case "warp":
                     return Warp(argument);
                 case "exec":
@@ -2151,7 +2274,6 @@ public partial class APal5Driver : AActor
         _shownNameRevision = 0;
         _hud?.Dispose();
         _hud = null;
-        RemoveOverlay(ref _advanceWidget);
         RemoveOverlay(ref _dialogWidget);
         RemoveOverlay(ref _fadeWidget);
         RemoveOverlay(ref _filterWidget);
@@ -2175,6 +2297,8 @@ public partial class APal5Driver : AActor
         foreach (ActorEntry entry in _playerViews.Values) entry.Dispose();
         _npcViews.Clear();
         _playerViews.Clear();
+        _effects?.Dispose();
+        _effects = null;
         _sceneView?.Dispose();
         _sceneView = null;
         _textures?.Dispose();

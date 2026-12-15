@@ -59,6 +59,19 @@ internal sealed class Pal5TextureCache(Pal5DdsBatch scene, Pal5Scene map) : IDis
         return result;
     }
 
+    /// <summary>Per-component scene effect material with independent tint and UV scroll.</summary>
+    public UMaterialInstanceDynamic? CreateEffectMaterial(Pal5GameData data, string modelPath,
+        Pal5ActorSection section, bool additive)
+    {
+        DffMaterial material = section.Material;
+        string textureName = material.TextureName.Length > 0
+            ? material.TextureName : material.AlphaTextureName;
+        if (textureName.Length == 0) return null;
+        Pal5TextureInfo info = _textures.Get(data, ActorPath(data, modelPath, textureName));
+        if (info.Texture == null) return null;
+        return Pal5SurfaceMaterial.Create(additive ? "effect" : "effectAlpha", info.Texture);
+    }
+
     public void Dispose()
     {
         _textures.Dispose();

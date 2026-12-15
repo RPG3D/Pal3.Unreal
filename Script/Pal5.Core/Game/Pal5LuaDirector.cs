@@ -511,11 +511,12 @@ namespace Pal5.Core.Game
             Register("global", "PlaySound", a => Context.PlaySound(a.Number(0), a.Number(1)));
             Register("global", "StopLastSound", _ => Context.StopLastSound());
             Register("global", "PlayCg", a => Context.PlayCg(a.Number(0)));
-            // Scene entity/effect emitters; the ids are neither role models nor
-            // sound.lst entries, so keep them inert until the SE table is RE'd.
-            Register("global", "CreateSE", _ => { });
-            Register("global", "CreateSERot", _ => { });
-            Register("global", "ClearSE", _ => { });
+            // Scene effects reference Config/SETable.tb type-3 records.
+            Register("global", "CreateSE", a =>
+                Context.GlobalCreateSe(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
+            Register("global", "CreateSERot", a =>
+                Context.GlobalCreateSe(a.Number(0), a.Number(1), a.Number(2), a.Number(3), a.Number(4)));
+            Register("global", "ClearSE", a => Context.ClearSe(a.Count > 0 ? a.Number(0) : 0));
             Register("global", "PlaySoundLoop", a => Context.PlaySoundLoop(a.Number(0), a.Number(1)));
             Register("global", "SetSoundVolume", _ => { });
             // End-of-story "restart" is a launcher concern; keep the coroutine
@@ -587,8 +588,8 @@ namespace Pal5.Core.Game
             Register("npc", "AddRefItem", a => Context.NpcAddRefItem(a.Number(0), a.Number(1), a.Number(2)));
             Register("npc", "RemoveRefItem", a => Context.NpcRemoveRefItem(a.Number(0), a.Number(1)));
             Register("npc", "SetVisible", a => Context.NpcSetVisible(a.Number(0), a.Number(1)));
-            Register("npc", "Disable", _ => { });
-            Register("npc", "Enable", _ => { });
+            Register("npc", "Disable", a => Context.NpcDisable(a.Number(0)));
+            Register("npc", "Enable", a => Context.NpcEnable(a.Number(0)));
             Register("npc", "Destroy", a => Context.NpcDestroy(a.Number(0)));
             RegisterNumber("npc", "IsCreated", a => Context.NpcIsCreated(a.Number(0)));
             Register("npc", "SetSpeed", a => Context.NpcSetSpeed(a.Number(0), a.Number(1)));
@@ -603,18 +604,18 @@ namespace Pal5.Core.Game
             Register("npc", "SetRot", a => Context.NpcSetRot(a.Number(0), a.Number(1)));
             Register("npc", "SetAppear", a => Context.NpcSetAppear(a.Number(0), a.Number(1)));
             Register("npc", "SetCollisionType", _ => { });
-            Register("npc", "StopSE", _ => { });
-            Register("npc", "SetSEVisible", _ => { });
-            Register("npc", "CreateScaledSE", _ => { });
+            Register("npc", "StopSE", a => Context.NpcStopSe(a.Number(0), a.Count > 1 ? a.Number(1) : 0));
+            Register("npc", "SetSEVisible", a => Context.NpcSetSeVisible(a.Number(0), a.Number(1)));
+            Register("npc", "CreateScaledSE", a => Context.NpcCreateScaledSe(a.Number(0), a.Number(1), a.Number(2)));
             // An attached effect never owns the NPC. m002_3 uses effects 178 and 4
             // on both speakers. Disappearance is signalled separately by SetAppear.
-            Register("npc", "CreateSE", _ => { });
+            Register("npc", "CreateSE", a => Context.NpcCreateSe(a.Number(0), a.Number(1)));
             Ns("npc")["GetAt"] = new LuaFunction((ctx, _) =>
             {
                 (double x, double z) = Context.NpcGetAt(new Arguments(ctx.Arguments).Number(0));
                 return new(ctx.Return(x, z));
             });
-            RegisterNumber("npc", "GetCurrentID", a => Context.NpcGetCurrentId(a.Number(0)));
+            RegisterNumber("npc", "GetCurrentID", _ => Context.NpcGetCurrentId());
             Register("npc", "TurnToPos", a => Context.NpcTurnToPos(a.Number(0), a.Number(1), a.Number(2)));
             Register("npc", "AddPatrolPoint", a => Context.NpcAddPatrolPoint(
                 a.Number(0), a.Number(1), a.Number(2), a.Number(3)));

@@ -11,7 +11,11 @@ using UnrealSharp.UMG;
 internal sealed class Pal5Hud : IDisposable
 {
     public const string Menu = "hud_menu";
+    public const string Interact = "hud_interact";
     private string _shownQuest = string.Empty;
+    private bool _interactVisible;
+    private bool _interactClicked;
+    private bool _hudVisible = true;
 
     private Pal5Hud(URuntimeJsonWidget widget) => Widget = widget;
 
@@ -74,13 +78,30 @@ internal sealed class Pal5Hud : IDisposable
                         ["hoverColor"] = new JsonArray(0.14f, 0.34f, 0.30f, 0.9f),
                         ["pressedColor"] = new JsonArray(0.22f, 0.48f, 0.40f, 1),
                     },
+                    new JsonObject
+                    {
+                        ["type"] = "button",
+                        ["id"] = Interact,
+                        ["anchor"] = "bottom_right",
+                        ["position"] = new JsonArray(-28 * s, -92 * s),
+                        ["size"] = new JsonArray(150 * s, 66 * s),
+                        ["text"] = "交 互",
+                        ["fontSize"] = 27 * s,
+                        ["align"] = "center",
+                        ["color"] = new JsonArray(0.93, 0.90, 0.80, 1),
+                        ["normalColor"] = new JsonArray(0.20f, 0.16f, 0.06f, 0.78f),
+                        ["hoverColor"] = new JsonArray(0.42f, 0.34f, 0.14f, 0.94f),
+                        ["pressedColor"] = new JsonArray(0.62f, 0.50f, 0.22f, 1),
+                    },
                 },
             },
         };
 
         URuntimeJsonWidget? widget = URuntimeJsonWidgetLibrary.CreateJsonWidget(
             document.ToJsonString(), 101);
-        return widget == null ? null : new Pal5Hud(widget);
+        if (widget == null) return null;
+        widget.SetElementVisible(Interact, false);
+        return new Pal5Hud(widget);
     }
 
     public void ShowQuest(string? hint)
@@ -97,16 +118,44 @@ internal sealed class Pal5Hud : IDisposable
         Widget.SetElementRenderOpacity("hud_map", Math.Clamp(alpha, 0f, 1f));
     }
 
+    public void ShowInteract(bool visible)
+    {
+        if (_interactVisible != visible)
+        {
+            _interactVisible = visible;
+            Widget.SetElementVisible(Interact, visible && _hudVisible);
+            if (!visible) _interactClicked = false;
+        }
+    }
+
     /// <summary>The retail title screen has no HUD; hide it until gameplay.</summary>
     public void SetVisible(bool visible)
     {
+        _hudVisible = visible;
         Widget.SetElementVisible("hud_map", visible);
         Widget.SetElementVisible(Menu, visible);
         Widget.SetElementVisible("task_hint", visible);
+        Widget.SetElementVisible(Interact, visible && _interactVisible);
     }
 
-    public bool ConsumeMenuClick() => Widget.ConsumeClickedButton(out FName id) &&
-                                      id.ToString() == Menu;
+    public bool ConsumeMenuClick()
+    {
+        bool menu = false;
+        while (Widget.ConsumeClickedButton(out FName id))
+        {
+            string clicked = id.ToString();
+            if (clicked == Menu) menu = true;
+            else if (clicked == Interact && _interactVisible) _interactClicked = true;
+        }
+        return menu;
+    }
+
+    public bool ConsumeInteractClick()
+    {
+        if (!_interactClicked) return false;
+        _interactClicked = false;
+        return true;
+    }
 
     public void Dispose() => URuntimeJsonWidgetLibrary.RemoveJsonWidget(Widget);
 }

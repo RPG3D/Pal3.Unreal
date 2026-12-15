@@ -44,6 +44,7 @@ namespace Pal5.Cli
                     "model" => Model(data, rest.Skip(1).ToArray()),
                     "anim" => Anim(data, rest.Skip(1).ToArray()),
                     "actor" => Actor(data, rest.Skip(1).ToArray()),
+                    "effect" => Effect(data, rest.Skip(1).ToArray()),
                     "texture" => Texture(data, rest.Skip(1).ToArray()),
                     "scan" => Scan(data, rest.Skip(1).ToArray()),
                     "props" => Props(data, rest.Skip(1).ToArray()),
@@ -91,6 +92,7 @@ namespace Pal5.Cli
                   trace <mapId> x y z x2 y2 z2  nearest explicit CTR triangle on a segment
                   model <assetId>               DFF clump/geometry stats
                   anim <modelId> <animId>       ANM duration/track count
+                  effect <id>                    SETable type-3 effect components
                   texture <modelPath> <name>    resolve a DFF texture
                   scan <namespace>              count script API calls
                 """);
@@ -325,6 +327,39 @@ namespace Pal5.Cli
             room.NpcFloatTo(63, 2423, 48, 900);
             room.Update(0.5f);
             Check(room.Npcs[63].Position.Y == 48, "explicit float height");
+            // Rest point: touch script, npc.Disable/Enable, attached SETable effect.
+            room.NpcCreate(4351, 101, 987, 839);
+            Check(room.Npcs[101].ModelId == 11753, "rest point invisible model");
+            room.NpcDisable(101);
+            Check(room.Npcs[101].Disabled, "npc.Disable");
+            room.NpcEnable(101);
+            Check(!room.Npcs[101].Disabled, "npc.Enable");
+            room.NpcCreateSe(101, 2259);
+            Check(room.ScriptEffects.Count == 1 && room.ScriptEffects[0].EffectId == 2259 &&
+                room.ScriptEffects[0].NpcHandle == 101, "npc.CreateSE");
+            room.NpcStopSe(101);
+            Check(!room.ScriptEffects[0].Running, "npc.StopSE");
+            room.ClearSe();
+            Check(room.ScriptEffects.Count == 0, "global.ClearSE");
+            Pal5EffectDefinition? restEffect = data.EffectTable.Find(2259);
+            Check(restEffect is { Duration: 0f } && restEffect.Components.Count == 10,
+                "SETable effect 2259");
+            if (restEffect == null) throw new InvalidDataException("missing effect 2259");
+            Check(restEffect.Components.Any(c => c.Kind == 1 && c.Id == 11756) &&
+                restEffect.Components.Any(c => c.Kind == 1 && c.Id == 11757) &&
+                restEffect.Components.Any(c => c.Kind == 1 && c.Id == 11758) &&
+                restEffect.Components.Any(c => c.Kind == 1 && c.Id == 11759) &&
+                restEffect.Components.Any(c => c.Kind == 3 && c.Id == 2175),
+                "rest point pillar components");
+            Check(data.EffectTable.Find(2175) is { Duration: > 0f } nested && nested.Components.Count > 0,
+                "nested type-3 effect 2175");
+            // Scene transition arrow: prop model 10132 only carries animation 0.
+            room.NpcCreateFloat(1375, 77, 954, 10, 2304);
+            Check(data.RoleIndex.Animation(10132, 200) == null &&
+                data.RoleIndex.Animation(10132, 0) != null &&
+                room.Npcs[77].IdleAnimation == 0, "arrow idle animation fallback");
+            room.SetCurrentNpc(101);
+            Check(room.NpcGetCurrentId() == 101, "npc.GetCurrentID handle");
             var road = new Pal5ScriptContext(data) { AutoChoose = true };
             using var run = new Pal5LuaDirector(road, fastForward: true);
             run.RunToCompletion();
@@ -1828,6 +1863,32 @@ namespace Pal5.Cli
                         Console.WriteLine($"  t={t:0.00} bounds x[{minX:0},{maxX:0}] y[{minY:0},{maxY:0}] z[{minZ:0},{maxZ:0}]");
                     }
                 }
+            }
+            return 0;
+        }
+
+        private static int Effect(string path, string[] args)
+        {
+            if (args.Length == 0 || !int.TryParse(args[0], out int id)) return Usage();
+            Pal5GameData data = Pal5GameData.Load(path);
+            Pal5EffectDefinition? effect = data.EffectTable.Find(id);
+            if (effect == null)
+            {
+                Console.Error.WriteLine($"effect {id} not found (or not a type-3 record)");
+                return 1;
+            }
+            Console.WriteLine($"effect {id}: duration={effect.Duration:0.###} components={effect.Components.Count}");
+            for (int i = 0; i < effect.Components.Count; i++)
+            {
+                Pal5EffectComponent c = effect.Components[i];
+                string extra = c.Kind switch
+                {
+                    1 => data.RoleIndex.Find((uint)c.Id)?.NormalizedPath ?? "<missing model>",
+                    3 => data.EffectTable.Find(c.Id) != null ? $"type3 duration={data.EffectTable.Find(c.Id)!.Duration:0.###}" : "nested",
+                    _ => string.Empty,
+                };
+                Console.WriteLine($"  [{i}] kind={c.Kind} id={c.Id} delay={c.Delay:0.###} offset={c.Offset} life={c.Life:0.###} " +
+                                  $"scale={c.InitialScale} rot={c.InitialRotation} color={c.InitialColor} keys={c.Keyframes.Count} {extra}");
             }
             return 0;
         }

@@ -36,6 +36,8 @@ internal static class Pal5SurfaceMaterial
                 ? (normal != null ? "M_Pal5MaskedLitNormal" : "M_Pal5MaskedLit")
                 : "M_Pal5Masked",
             "translucent" => "M_Pal5Trans",
+            "effect" => "M_Pal5Effect",
+            "effectAlpha" => "M_Pal5EffectAlpha",
             _ => lit
                 ? (normal != null ? "M_Pal5SurfaceLitNormal" : "M_Pal5SurfaceLit")
                 : "M_Pal5Surface",
@@ -53,6 +55,8 @@ internal static class Pal5SurfaceMaterial
                 "sky" => "M_Pal4Surface_Sky",
                 "masked" or "tree" => "M_Pal4Surface_Masked",
                 "translucent" or "titleFlow" or "titleScan" or "falls" or "spray" or "beam" => "M_Pal4Surface_Trans",
+                "effect" => "M_Pal4Effect",
+                "effectAlpha" => "M_Pal4Effect_Alpha",
                 _ => "M_Pal4Surface",
             };
             parent = UObject.StaticLoadObject<UMaterialInterface>($"/Game/PAL4/Materials/{fallback}.{fallback}");

@@ -6,6 +6,7 @@
 
 #include "Blueprint/WidgetTree.h"
 #include "Engine/Font.h"
+#include "Fonts/SlateFontInfo.h"
 #include "Blueprint/SlateBlueprintLibrary.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Components/Border.h"
@@ -80,6 +81,20 @@ namespace
 		const float A = Array->Num() > 3 ? (float)(*Array)[3]->AsNumber() : 1.0f;
 		Out = FLinearColor(R, G, B, A);
 		return true;
+	}
+
+	void ApplyFontOutline(const TSharedPtr<FJsonObject>& Element, FSlateFontInfo& Font)
+	{
+		const int32 OutlineSize = FMath::Max(0, (int32)GetNumber(Element, TEXT("outlineSize"), 0.0));
+		if (OutlineSize == 0)
+		{
+			return;
+		}
+		FLinearColor OutlineColor(0.0f, 0.0f, 0.0f, 1.0f);
+		GetColor(Element, TEXT("outlineColor"), OutlineColor);
+		Font.OutlineSettings.OutlineSize = OutlineSize;
+		Font.OutlineSettings.OutlineColor = OutlineColor;
+		Font.OutlineSettings.bApplyOutlineToDropShadows = true;
 	}
 
 	bool GetVector2(const TSharedPtr<FJsonObject>& Object, const TCHAR* Field, FVector2D& Out)
@@ -219,6 +234,7 @@ namespace
 			Font.FontObject = FontAsset;
 			Font.TypefaceFontName = NAME_None;
 		}
+		ApplyFontOutline(Element, Font);
 		Text->SetFont(Font);
 
 		FVector2D ShadowOffset;
@@ -270,6 +286,7 @@ namespace
 			Font.FontObject = FontAsset;
 			Font.TypefaceFontName = NAME_None;
 		}
+		ApplyFontOutline(Element, Font);
 		Text->SetDefaultFont(Font);
 
 		FVector2D ShadowOffset;
