@@ -25,6 +25,7 @@ internal sealed class Pal5SkinCache
 
     public Job? Begin(Pal5GameData data, Pal5ActorModel model, uint id, int[] actions)
     {
+        if (!Enabled) return null;
         int budget = Math.Min(ModelBudget, SceneBudget - Bytes);
         if (budget <= 0 || !URuntimeSkinComponent.SupportsRuntimeSkin()) return null;
         var token = (_cancel ??= new()).Token;

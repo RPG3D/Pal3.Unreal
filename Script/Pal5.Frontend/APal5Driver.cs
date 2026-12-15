@@ -46,7 +46,9 @@ public partial class APal5Driver : AActor
     private Pal5TitleMenu? _titleMenu;
     private Pal5LuaDirector? _titleDirector;
     private Pal5ScreenEffect? _mapNameEffect;
+    private Pal5ScreenEffect? _cameraSeEffect;
     private int _shownNameRevision;
+    private int _shownCameraSeRevision;
     private Vector3 _titleCenter;
     private bool _titleOrbit;
     private readonly Pal4TouchStick _stick = new();
@@ -79,8 +81,12 @@ public partial class APal5Driver : AActor
     private Pal5LoadingScreen? _loading;
     private Pal5WeatherView? _weather;
     private bool _sceneLoading;
+    private bool _storyLoadingPrepared;
+    private float _loadingSceneBase;
+    private float _loadingSceneScale = 0.9f;
     private bool _actorLoading;
     private bool _dismissSceneCover;
+    private float _mapSetupWait;
     private int _loadingSceneVersion;
     private UTexture2D? _filterTexture;
     private int _shownFilterId = -1;
@@ -125,6 +131,8 @@ public partial class APal5Driver : AActor
     private uint? _nextStoryScript;
     private float _nextStoryDelay;
     private bool _autoStory;
+    private bool _diag;
+    private float _diagSeconds;
 
     public bool ReturnToLauncherRequested => _returnToLauncher;
 
@@ -151,6 +159,24 @@ public partial class APal5Driver : AActor
             if (_capturePaused || UGameplayStatics.IsGamePaused()) return;
             float dt = Math.Min(deltaTime, 0.1f);
             _elapsed += dt;
+            if (_diag)
+            {
+                _diagSeconds += deltaTime;
+                if (deltaTime > 0.5f || _diagSeconds >= 1f)
+                {
+                    _diagSeconds = 0f;
+                    var player = _context.Players.TryGetValue(_context.MainPlayerId, out var leader)
+                        ? leader.Position : Vector3.Zero;
+                    Console.WriteLine(
+                        $"[PAL5DIAG] t={_elapsed:F2} rawDt={deltaTime:F3} map={_context.Scene?.MapId} " +
+                        $"sceneVer={_context.SceneVersion}/{_shownSceneVersion} loading={_sceneLoading} " +
+                        $"cover={_dismissSceneCover} actorLoad={_actorLoading} canExplore={_context.CanExplore} " +
+                        $"control={_context.PlayerControlled} finished={_context.Finished} controlInput={_context.CanExplore} " +
+                        $"eye={_context.CameraEye.X:0},{_context.CameraEye.Y:0},{_context.CameraEye.Z:0} " +
+                        $"look={_context.CameraLook.X:0},{_context.CameraLook.Y:0},{_context.CameraLook.Z:0} " +
+                        $"player={player.X:0},{player.Y:0},{player.Z:0} stats=[{_actorStats}]");
+                }
+            }
             if (_titleBuild != null)
             {
                 UpdateTitleCamera(dt);
@@ -221,6 +247,23 @@ public partial class APal5Driver : AActor
                 return;
             }
 
+            // A map.Change defers the new map's initialization script until
+            // the story script returns. Keep the loading cover up for that
+            // resume so the first revealed frame already has the map's NPCs,
+            // events and camera instead of flashing the previous map's view.
+            if (_dismissSceneCover && !_actorLoading && _director.MapScriptRunning)
+            {
+                _mapSetupWait += deltaTime;
+                if (_mapSetupWait < 2f)
+                {
+                    _loading?.SetProgress(0.9f, "正在初始化场景");
+                    return;
+                }
+                if (_diag)
+                    Console.WriteLine($"[PAL5DIAG] map script wait timeout map={_context.Scene?.MapId}");
+            }
+            else if (!_director.MapScriptRunning) _mapSetupWait = 0f;
+
             if (!SyncActors())
             {
                 _actorLoading = true;
@@ -230,11 +273,21 @@ public partial class APal5Driver : AActor
                 return;
             }
             _actorLoading = false;
+            if (_dismissSceneCover) _context.SnapFollowCamera();
             _effects?.Tick(_context, dt);
             UpdateCamera(dt);
             SyncOverlays(dt);
             if (_dismissSceneCover)
             {
+                if (_diag)
+                {
+                    var leader = _context.Players.TryGetValue(_context.MainPlayerId, out var current)
+                        ? current.Position : Vector3.Zero;
+                    Console.WriteLine(
+                        $"[PAL5DIAG] reveal map={_context.Scene?.MapId} eye={_context.CameraEye.X:0},{_context.CameraEye.Y:0},{_context.CameraEye.Z:0} " +
+                        $"look={_context.CameraLook.X:0},{_context.CameraLook.Y:0},{_context.CameraLook.Z:0} " +
+                        $"player={leader.X:0},{leader.Y:0},{leader.Z:0} npcs={_context.Npcs.Count} stats=[{_actorStats}]");
+                }
                 _loading?.Dispose();
                 _loading = null;
                 _sceneView?.Profile.Log(_sceneView.SceneName);
@@ -414,6 +467,9 @@ public partial class APal5Driver : AActor
         if (_data == null || _context?.Scene is not { } scene) return;
         _mapNameEffect?.Dispose();
         _mapNameEffect = null;
+        _cameraSeEffect?.Dispose();
+        _cameraSeEffect = null;
+        _shownCameraSeRevision = _context.CameraSeRevision;
         _loadingSceneVersion = _context.SceneVersion;
         _actorLoading = false;
         foreach (ActorEntry entry in _npcViews.Values) entry.Dispose();
@@ -433,8 +489,17 @@ public partial class APal5Driver : AActor
         // Ambient to the sun term and multiplies by the baked vertex color.
         float ambientScale = ConfigureSurfaceAmbient(scene);
 
-        _loading?.Dispose();
-        _loading = Pal5LoadingScreen.Create(_data, scene);
+        // A direct story point already created a loading screen for this map;
+        // keep it alive across the phase switch instead of flashing a new 0% UI.
+        bool reuseStoryLoading = _storyLoadingPrepared && _loading != null && _loading.MapId == scene.MapId;
+        if (!reuseStoryLoading)
+        {
+            _loading?.Dispose();
+            _loading = Pal5LoadingScreen.Create(_data, scene);
+            _loadingSceneBase = 0f;
+            _loadingSceneScale = 0.9f;
+        }
+        _storyLoadingPrepared = false;
         _titleIndexStats = null;
         _sceneView.BeginBuild(_data, scene, ambientScale);
         _hudMapName = _data.Config.MapName(scene.MapId) ?? scene.Info?.DisplayName ?? scene.Name;
@@ -548,7 +613,8 @@ public partial class APal5Driver : AActor
         }
 
         bool done = _sceneView.StepBuild();
-        _loading?.SetProgress(_sceneView.BuildProgress * 0.9f, done ? "正在准备角色" : _sceneView.BuildDetail);
+        _loading?.SetProgress(_loadingSceneBase + _sceneView.BuildProgress * _loadingSceneScale,
+            done ? "正在准备角色" : _sceneView.BuildDetail);
         if (!done) return;
 
         Pal5Scene? scene = _context?.Scene;
@@ -1090,6 +1156,18 @@ public partial class APal5Driver : AActor
             _dialogWidget?.SetElementVisible("portrait_right", false);
         }
 
+        if (_cameraSeEffect != null && _context.CameraSeId == 0)
+        {
+            _cameraSeEffect.Dispose();
+            _cameraSeEffect = null;
+        }
+        if (_data != null && _context.CameraSeRevision != _shownCameraSeRevision && !_sceneLoading)
+        {
+            _shownCameraSeRevision = _context.CameraSeRevision;
+            _cameraSeEffect?.Dispose();
+            _cameraSeEffect = _context.CameraSeId > 0
+                ? Pal5ScreenEffect.CreateCameraEffect(_data, _context.CameraSeId) : null;
+        }
         if (_mapNameEffect?.ShouldDismiss() == true)
         {
             _mapNameEffect.Dispose();
@@ -1872,6 +1950,13 @@ public partial class APal5Driver : AActor
             MathF.Pow(env.FogColor.Z, 2.2f), 1f);
     }
 
+    private string SetDiag(bool on)
+    {
+        _diag = on;
+        _diagSeconds = 0f;
+        return $"diag={(on ? "on" : "off")}";
+    }
+
     public string ExecutePal5Command(string command, string argument)
     {
         try
@@ -1896,15 +1981,39 @@ public partial class APal5Driver : AActor
                     if (argument is "on" or "off" or "1" or "0")
                         Pal5ActorView.LogAnimations = argument is "on" or "1";
                     return $"anim-log={(Pal5ActorView.LogAnimations ? "on" : "off")}";
-                case "skinning":
-                    switch (argument.Trim().ToLowerInvariant())
+                case "diag":
+                    return argument switch
                     {
-                        case "gpu": _skins.Enabled = true; break;
-                        case "cpu": _skins.Enabled = false; break;
-                        case "stats": case "": break;
-                        default: return "usage: skinning gpu|cpu|stats";
+                        "1" or "on" => SetDiag(true),
+                        "0" or "off" => SetDiag(false),
+                        _ => $"diag={(_diag ? "on" : "off")}",
+                    };
+                case "skinning":
+                {
+                    string requested = argument.Trim().ToLowerInvariant();
+                    if (requested is not ("gpu" or "cpu" or "stats" or ""))
+                        return "usage: skinning gpu|cpu|stats";
+                    bool changed = false;
+                    if (requested is "gpu" or "cpu")
+                    {
+                        bool enable = requested == "gpu";
+                        changed = _skins.Enabled != enable;
+                        _skins.Enabled = enable;
                     }
-                    goto case "actorstats";
+                    // Models built in CPU mode never create a SkinJob. Switching
+                    // back to GPU therefore needs a fresh map/actor build.
+                    if (changed && _skins.Enabled && _context?.Scene != null &&
+                        _titleMenu == null && _titleBuild == null &&
+                        !_sceneLoading && !_dismissSceneCover && !_actorLoading)
+                    {
+                        BeginSceneLoad();
+                        return $"mode=gpu reloading={_context.Scene.MapId}";
+                    }
+                    if (changed && _skins.Enabled && (_titleMenu != null || _titleBuild != null))
+                        return "mode=gpu (title actors keep previous mode until next map)";
+                    return $"mode={(_skins.Enabled ? "gpu" : "cpu")} models={_actorMeshes.Count} " +
+                           $"skinMiB={_skins.Bytes / 1048576d:F1} {_actorStats}";
+                }
                 case "voice-stats":
                     return _audio?.VoiceStats ?? "no audio";
                 case "actorstats":
@@ -2131,9 +2240,12 @@ public partial class APal5Driver : AActor
         bool visible = false;
         if (_dialogWidget != null)
             visible = _dialogWidget.TryGetElementViewportRect("dialog_root", out origin, out size);
+        string speaker = string.Empty;
+        if (_context?.Dialog is { Speaker: int handle } && _context.Npcs.TryGetValue(handle, out var npc))
+            speaker = $"{handle}:{_data?.Config.NpcName(npc.NpcId)}";
         return $"widget={_dialogWidget != null} visible={visible} origin={origin.X:0},{origin.Y:0} " +
                $"size={size.X:0},{size.Y:0} dialog={_context?.Dialog != null} " +
-               $"text='{_context?.Dialog?.VisibleText}' fade={_context?.FadeAlpha:0.00}";
+               $"speaker='{speaker}' text='{_context?.Dialog?.VisibleText}' fade={_context?.FadeAlpha:0.00}";
     }
 
     private string Status()
@@ -2149,8 +2261,8 @@ public partial class APal5Driver : AActor
                $"eye={_context.CameraEye.X:0},{_context.CameraEye.Y:0},{_context.CameraEye.Z:0} " +
                $"look={_context.CameraLook.X:0},{_context.CameraLook.Y:0},{_context.CameraLook.Z:0} " +
                $"flag{_context.Data.Profile.StoryFlag}={_context.StoryProgress} finished={_context.Finished} " +
-               $"lastmsg='{_context.LastMessage}' filter={_context.FilterTextureId} " +
-               $"events={_context.EventCount} choices={_context.Choice?.Options.Count ?? 0} menu={_pauseMenu?.Page ?? "none"} seeking={(_seek == null ? 0 : 1)} " +
+               $"lastmsg='{_context.LastMessage}' filter={_context.FilterTextureId} cameraSe={_context.CameraSeId} " +
+               $"events={_context.EventCount} choices={_context.Choice?.Options.Count ?? 0} menu={_pauseMenu?.Page ?? "none"} " +
                $"quest={_context.QuestId} party={_context.Players.Count} trigger={_context.StoryTrigger ?? 0} exit={_context.ExitTrigger ?? 0} " +
                (_director?.Error is { } error ? $"error='{error.Message}' " : "") +
                $"control={(_manualRoad ? 1 : 0)} {player} loading={(_sceneLoading || _dismissSceneCover || _titleBuild != null ? 1 : 0)} {CaptureStatus()}";
@@ -2258,6 +2370,9 @@ public partial class APal5Driver : AActor
         ReleaseTitleActors();
         _titleBuild?.Dispose();
         _titleBuild = null;
+        _storyLoadingPrepared = false;
+        _loadingSceneBase = 0f;
+        _loadingSceneScale = 0.9f;
         _loading?.Dispose();
         _loading = null;
         _sceneLoading = false;
@@ -2271,7 +2386,10 @@ public partial class APal5Driver : AActor
         _choiceMenu = null;
         _mapNameEffect?.Dispose();
         _mapNameEffect = null;
+        _cameraSeEffect?.Dispose();
+        _cameraSeEffect = null;
         _shownNameRevision = 0;
+        _shownCameraSeRevision = 0;
         _hud?.Dispose();
         _hud = null;
         RemoveOverlay(ref _dialogWidget);

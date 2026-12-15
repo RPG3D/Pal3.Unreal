@@ -1,6 +1,7 @@
 namespace Pal5.Cli
 {
     using System.Diagnostics;
+    using System.IO.Compression;
     using System.Text.Json;
     using Pal5.Core.Formats;
     using Pal5.Core.Game;
@@ -34,13 +35,13 @@ namespace Pal5.Cli
                     "info" => Info(data),
                     "map" => Map(data, rest.Skip(1).ToArray()),
                     "check-saves" => CheckSaves(data, rest.Skip(1).ToArray()),
+                    "check-snapshots" => CheckSnapshots(data, rest.Skip(1).ToArray()),
                     "check-actors" => CheckActors(data),
                     "check-textures" => CheckTextures(data),
                     "check-spatial" => Pal5SpatialChecks.Run(data),
                     "trace" => Pal5SpatialChecks.Trace(data, rest.Skip(1).ToArray()),
                     "check-prequel" => CheckPrequel(data),
                     "story" => Story(data, rest.Skip(1).ToArray()),
-                    "story-points" => StoryPoints(data, rest.Skip(1).ToArray()),
                     "model" => Model(data, rest.Skip(1).ToArray()),
                     "anim" => Anim(data, rest.Skip(1).ToArray()),
                     "actor" => Actor(data, rest.Skip(1).ToArray()),
@@ -75,17 +76,15 @@ namespace Pal5.Cli
                     --until <flag>              stop after flag 5001 reaches this value
                     --limit <n>                 maximum segments (default 400)
                     --report <path>             write the per-segment JSON outline
+                    --snapshots <path>          record quest-update snapshots (.gz for embedded resource format)
                     --explain                   explain why the chain stopped
                     --trace-loads               print every nested script chunk load
                     --real-time                 honor Lua waits instead of fast-forward
                     --quiet                     print only the summary
-                  story-points <report.json>    print Pal5StoryPoint entries for chapter starts
-                    --from <chapter>            first chapter (default 1)
-                    --to <chapter>              last chapter (default 38)
-                  check-prequel                 verify Mingzhou and walk into the street performance
-                  check-saves [options]         round-trip playable story points and resume their next Lua event
-                    --chain                     replay all checkpoints in one original-chain pass
+                  check-prequel                 verify Mingzhou through Xiahou chapter 1 and poem 3890
+                  check-saves [options]         validate embedded collected story snapshots via FromSave
                     --start <index>             skip the first N story points
+                  check-snapshots <file>        restore every recorded quest-update snapshot from JSON
                   check-actors                  opening positions, clips and animation transitions
                   check-textures                verify DDS paths, case and ambiguous fallbacks
                   check-spatial                 validate terrain seams, CTR files and BVH hits
@@ -116,6 +115,15 @@ namespace Pal5.Cli
             Pal5MapInfo? map24 = data.Maps.Find(24);
             Console.WriteLine($"map 24          {map24?.Name ?? "<missing>"}");
             Console.WriteLine($"map 14          {data.Maps.Find(14)?.Name ?? "<missing>"}");
+            try
+            {
+                var snapshots = data.StorySnapshots;
+                Console.WriteLine($"story snapshots {snapshots.Count} ({snapshots[0].Label} .. {snapshots[^1].Label})");
+            }
+            catch (Exception error)
+            {
+                Console.WriteLine($"story snapshots <error: {error.Message}>");
+            }
             foreach (uint id in new uint[] { 1, 2, 4, 8, 104, 106, 594, 6506, 2003 })
             {
                 Console.WriteLine($"asset {id,-5}     {data.RoleIndex.Find(id)?.NormalizedPath ?? "<missing>"}");
@@ -575,110 +583,155 @@ namespace Pal5.Cli
         private static int CheckSaves(string path, string[] args)
         {
             var data = Pal5GameData.Load(path);
-            // The chain shortcut replays the original's ordered flow; the
-            // prequel needs door/rest/touch handoffs, so validate its points
-            // individually even when --chain is passed.
-            if (args.Contains("--chain") && data.Profile != Pal5Profile.Prequel) return CheckSavesChain(data);
-            int start = Math.Max(0, ArgInt(args, "--start", 0));
-            foreach (var point in Pal5StoryPoint.For(data.Profile).Skip(start))
+            var points = data.StorySnapshots;
+            int start = Math.Clamp(ArgInt(args, "--start", 0), 0, points.Count);
+            CheckSnapshotCoverage(data, points);
+            var timer = Stopwatch.StartNew();
+            for (int i = start; i < points.Count; i++)
             {
-                Console.WriteLine($"Check {point.Map}/{point.Progress} {point.Label}");
-                using var seek = new Pal5StorySeek(data, point);
-                Pal5LuaDirector? ready;
-                do ready = seek.Step(); while (ready == null);
-                using var original = ready;
-                ValidatePoint(data, point, original);
+                var point = points[i];
+                if (point.Snapshot is not { } save)
+                    throw new InvalidDataException($"剧情点 {i + 1} 缺少采集快照。");
+                ValidateSnapshot(data, i + 1, point.Map, point.Progress, point.Quest, point.Label, save);
+                if ((i + 1) % 25 == 0 || i + 1 == points.Count)
+                    Console.WriteLine($"restored {i + 1}/{points.Count} snapshots " +
+                                      $"({timer.Elapsed.TotalSeconds:0.0}s)");
             }
+            if (points.Count > 0 && points[0].Snapshot is { } first)
+                CheckContinuationSmoke(data, points[0], first);
+            Console.WriteLine($"snapshots restorable: {points.Count - start}/{points.Count} in " +
+                              $"{timer.Elapsed.TotalSeconds:0.0}s");
             return 0;
         }
 
         /// <summary>
-        /// Validates every point from one chain pass: the state at the matching
-        /// segment end is identical to what the menu's seek produces, but the
-        /// replay is shared instead of restarting from NewGame per point.
+        /// Restores every CLI-recorded quest-update snapshot through the same
+        /// parse/FromSave path the in-game story menu uses. Nothing is written
+        /// to disk; the disposable director only proves the snapshot is usable.
         /// </summary>
-        private static int CheckSavesChain(Pal5GameData data)
+        private static int CheckSnapshots(string path, string[] args)
         {
-            var points = Pal5StoryPoint.For(data.Profile).ToDictionary(p => (p.Map, p.Progress));
-            var validated = new HashSet<(int, int)>();
-            var skipped = new HashSet<uint>();
-            var context = new Pal5ScriptContext(data) { AutoAdvanceDialogs = true, AutoChoose = true };
-            using var director = new Pal5LuaDirector(context);
-            int segments = 0;
-            for (; segments < 400 && validated.Count < points.Count; ++segments)
+            if (args.Length == 0) return Usage();
+            var data = Pal5GameData.Load(path);
+            using var document = JsonDocument.Parse(ReadSnapshotJson(args[0]));
+            var root = document.RootElement;
+            if (root.GetProperty("schema").GetInt32() != 1 ||
+                root.GetProperty("game").GetString() != data.Profile.GameId ||
+                root.GetProperty("profile").GetString() !=
+                    (data.Profile == Pal5Profile.Prequel ? "prequel" : "original"))
+                throw new InvalidDataException("快照文件版本、游戏或 profile 不匹配。");
+            var points = root.GetProperty("points").EnumerateArray().ToArray();
+            if (points.Length == 0)
+                throw new InvalidDataException("快照文件为空。");
+            var timer = Stopwatch.StartNew();
+            for (int i = 0; i < points.Length; i++)
             {
-                try { director.RunToCompletion(200000); }
-                catch (Exception error)
-                {
-                    Console.Error.WriteLine($"chain stopped: {error.GetBaseException().Message}");
-                    break;
-                }
-
-                context.CloseDialog();
-                context.CompleteCameraLerp();
-                if (context.Scene is { } scene && context.CanSave &&
-                    points.TryGetValue((scene.MapId, context.StoryProgress), out var point) &&
-                    validated.Add((point.Map, point.Progress)))
-                {
-                    ValidatePoint(data, point, director);
-                }
-
-                uint? next = context.CanExplore && context.StoryTrigger == null ? context.ExitTrigger : null;
-                if (next == null)
-                {
-                    next = Pal5StoryFlow.Next(data, director, context.StoryProgress);
-                    if (next is uint story)
-                    {
-                        if (context.StoryTrigger != story) Pal5StoryFlow.SatisfyGate(data, context, story);
-                        if (context.StoryTrigger != story &&
-                            Pal5MapResolver.Resolve(data, story, context.Scene?.MapId ?? 0) is int storyMap &&
-                            context.Scene?.MapId != storyMap)
-                            context.MapChange(0, storyMap);
-                    }
-                }
-
-                while (next is uint script && !director.StartScript(script))
-                {
-                    skipped.Add(script);
-                    Console.Error.WriteLine($"skip script {script} (cannot start)");
-                    next = Pal5StoryFlow.Next(data, director, context.StoryProgress, skipped);
-                    if (next is uint sameAsFailed && sameAsFailed == script)
-                    {
-                        // A prequel hint can resolve back to the failed script.
-                        next = null;
-                        break;
-                    }
-                    if (next is uint retry)
-                    {
-                        if (context.StoryTrigger != retry) Pal5StoryFlow.SatisfyGate(data, context, retry);
-                        if (context.StoryTrigger != retry &&
-                            Pal5MapResolver.Resolve(data, retry, context.Scene?.MapId ?? 0) is int retryMap &&
-                            context.Scene?.MapId != retryMap)
-                            context.MapChange(0, retryMap);
-                    }
-                }
-
-                if (next == null) break;
+                var element = points[i];
+                int index = element.GetProperty("Index").GetInt32();
+                int map = element.GetProperty("Map").GetInt32();
+                int progress = element.GetProperty("Progress").GetInt32();
+                int quest = element.GetProperty("Quest").GetInt32();
+                string label = element.GetProperty("Label").GetString() ?? string.Empty;
+                var save = Pal5Save.Parse(data, element.GetProperty("Save").GetRawText());
+                ValidateSnapshot(data, index, map, progress, quest, label, save);
+                if ((i + 1) % 25 == 0 || i + 1 == points.Length)
+                    Console.WriteLine($"restored {i + 1}/{points.Length} snapshots ({timer.Elapsed.TotalSeconds:0.0}s)");
             }
-
-            var missing = points.Keys.Where(key => !validated.Contains(key)).OrderBy(key => key.Progress).ToList();
-            Console.WriteLine($"checkpoints validated: {validated.Count}/{points.Count} in {segments} segments");
-            if (missing.Count != 0)
-            {
-                Console.Error.WriteLine("missing: " + string.Join(", ", missing.Select(key => $"{key.Map}/{key.Progress}")));
-                return 2;
-            }
-
+            Console.WriteLine($"snapshots restorable: {points.Length}/{points.Length} in " +
+                              $"{timer.Elapsed.TotalSeconds:0.0}s");
             return 0;
         }
 
-        /// <summary>Round-trips one checkpoint and proves the story can continue.</summary>
-        private static void ValidatePoint(Pal5GameData data, Pal5StoryPoint point, Pal5LuaDirector original)
+        private static void CheckSnapshotCoverage(Pal5GameData data, IReadOnlyList<Pal5StoryPoint> points)
         {
-            var save = original.CaptureSave();
-            var snapshot = Pal5Save.Parse(data, save.Serialize());
-            if (point is { Map: 24, Progress: 11 }) CheckPartyRecovery(data, snapshot);
-            if (point is { Map: 11, Progress: 17 })
+            var keys = points.Select(point => (point.Map, point.Progress)).ToHashSet();
+            (int Map, int Progress)[] required = data.Profile == Pal5Profile.Prequel
+                ? [(1065, 12)]
+                : [(24, 11), (11, 17)];
+            foreach (var key in required)
+                if (!keys.Contains(key))
+                    throw new InvalidDataException($"采集快照缺少回归点 {key.Map}/{key.Progress}");
+        }
+
+        private static void CheckContinuationSmoke(Pal5GameData data, Pal5StoryPoint point, Pal5Save save)
+        {
+            using var loaded = Pal5LuaDirector.FromSave(data, save);
+            loaded.Context.AutoChoose = true;
+            var context = loaded.Context;
+            uint? next = context.StoryTrigger ?? context.ExitTrigger;
+            if (next == null)
+            {
+                next = Pal5StoryFlow.Next(data, loaded, context.StoryProgress);
+                if (next is uint story)
+                {
+                    if (context.StoryTrigger != story) Pal5StoryFlow.SatisfyGate(data, context, story);
+                    if (context.StoryTrigger != story &&
+                        Pal5MapResolver.Resolve(data, story, context.Scene?.MapId ?? 0) is int storyMap &&
+                        context.Scene?.MapId != storyMap)
+                        context.MapChange(0, storyMap);
+                }
+            }
+            if (next is not uint script)
+            {
+                Console.WriteLine($"continuation smoke skipped: {point.Label}");
+                return;
+            }
+            if (!loaded.StartScript(script))
+                throw new InvalidDataException($"续播冒烟失败：{point.Label} 无法启动脚本 {script}");
+            loaded.RunToCompletion(6000);
+            if (loaded.Error != null)
+                throw new InvalidDataException($"续播冒烟失败：{point.Label} -> {script}", loaded.Error);
+            Console.WriteLine($"continuation smoke OK: {point.Label} -> {script}");
+        }
+
+        private static string ReadSnapshotJson(string path)
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            if (bytes.Length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b)
+            {
+                using var input = new MemoryStream(bytes);
+                using var gzip = new GZipStream(input, CompressionMode.Decompress);
+                using var output = new MemoryStream();
+                gzip.CopyTo(output);
+                return System.Text.Encoding.UTF8.GetString(output.ToArray());
+            }
+            return System.Text.Encoding.UTF8.GetString(bytes);
+        }
+
+        /// <summary>
+        /// Verifies one snapshot by restoring it and comparing the re-captured
+        /// state. Also keeps the legacy save-format regressions on the matching
+        /// collected points (party recovery, v1 map-event conversion).
+        /// </summary>
+        private static void ValidateSnapshot(Pal5GameData data, int index, int map, int progress,
+            int quest, string label, Pal5Save save)
+        {
+            static string RefItemsKey(Dictionary<int, int>? items) =>
+                items == null ? "-" : string.Join(",", items.OrderBy(pair => pair.Key)
+                    .Select(pair => $"{pair.Key}={pair.Value}"));
+            static bool SameActors(Pal5Save.Actor[] left, Pal5Save.Actor[] right)
+            {
+                if (left.Length != right.Length) return false;
+                var a = left.OrderBy(actor => actor.Id).ToArray();
+                var b = right.OrderBy(actor => actor.Id).ToArray();
+                for (int i = 0; i < a.Length; i++)
+                    if (a[i].Id != b[i].Id || a[i].Model != b[i].Model ||
+                        a[i].Position != b[i].Position || a[i].Facing != b[i].Facing ||
+                        a[i].Visible != b[i].Visible || a[i].Animation != b[i].Animation ||
+                        a[i].Npc != b[i].Npc || a[i].Appear != b[i].Appear ||
+                        a[i].Formation != b[i].Formation ||
+                        RefItemsKey(a[i].RefItems) != RefItemsKey(b[i].RefItems))
+                        return false;
+                return true;
+            }
+            static string EventKey(Pal5MapEvent entry) =>
+                $"{entry.Script}|{entry.Center.X:R}|{entry.Center.Y:R}|{entry.Radius:R}|" +
+                (entry.Arguments == null ? "-" : string.Join(",",
+                    entry.Arguments.Select(value => value.ToString("R",
+                        System.Globalization.CultureInfo.InvariantCulture))));
+
+            if (map == 24 && progress == 11) CheckPartyRecovery(data, save);
+            if (map == 11 && progress == 17)
             {
                 var old = save with { Version = 1, Events = [] };
                 using var upgraded = Pal5LuaDirector.FromSave(data, Pal5Save.Parse(data, old.Serialize()));
@@ -686,9 +739,9 @@ namespace Pal5.Cli
                 if (upgraded.Context.StoryTrigger != 7017 || !upgraded.Context.Npcs.ContainsKey(101))
                     throw new InvalidDataException("Missing legacy cellar events");
             }
-            if (point is { Map: 1065, Progress: 12 })
+            if (map == 1065 && progress == 12)
             {
-                var door = snapshot.Events.Single(e => e.Script == 12037 && e.Arguments is [1]);
+                var door = save.Events.Single(e => e.Script == 12037 && e.Arguments is [1]);
                 // Legacy v1 doors had geometry but no argument lists.
                 var old = save with
                 {
@@ -709,132 +762,35 @@ namespace Pal5.Cli
                 if (restored.Context.Scene?.MapId != 112) throw new InvalidDataException("Mingzhou event argument");
             }
 
-            using var loaded = Pal5LuaDirector.FromSave(data, snapshot);
-            loaded.Context.AutoChoose = true;
+            using var loaded = Pal5LuaDirector.FromSave(data, save);
             var context = loaded.Context;
-            if (!context.CanSave || context.Scene?.MapId != point.Map || context.StoryProgress != point.Progress ||
-                context.QuestId != original.Context.QuestId || context.Players.Count != original.Context.Players.Count ||
+            var roundtrip = loaded.CaptureSave();
+            if (!context.CanSave || context.Scene?.MapId != map || context.StoryProgress != progress ||
+                context.QuestId != quest ||
+                context.MainPlayerId != save.MainPlayer ||
                 !context.Players.Keys.OrderBy(key => key).SequenceEqual(
-                    original.Context.Players.Keys.OrderBy(key => key)) ||
-                context.Npcs.Count != original.Context.Npcs.Count || context.PlayerGetItemCount(304) != original.Context.PlayerGetItemCount(304) ||
-                !context.Players.TryGetValue(context.MainPlayerId, out var restoredLeader) ||
-                !original.Context.Players.TryGetValue(original.Context.MainPlayerId, out var originalLeader) ||
-                context.MainPlayerId != original.Context.MainPlayerId ||
-                restoredLeader.Position != originalLeader.Position ||
-                context.StoryTrigger != original.Context.StoryTrigger || context.ExitTrigger != original.Context.ExitTrigger)
-                throw new InvalidDataException($"Restore failed at {point.Label}");
-
-            // A checkpoint can hand off through an event hint, or (later
-            // chapters) through the ordered flow. Chapters also run zero-dialog
-            // helper scripts that leave the flag unchanged, so follow jumps
-            // until the story actually moves.
-            uint? hint = context.StoryTrigger ?? context.ExitTrigger;
-            bool flow = false;
-            uint next = 0;
-            double[]? resumeArgs = null;
-            bool moved = false;
-            var resumeDoors = new HashSet<(int Map, uint Script, string Args)>();
-            for (int hop = 0; hop < 32; ++hop)
-            {
-                resumeArgs = null;
-                if (hint is uint hinted)
-                {
-                    next = hinted;
-                }
-                else
-                {
-                    var flowNext = Pal5StoryFlow.Next(data, loaded, context.StoryProgress);
-                    if (flowNext is uint resolved)
-                    {
-                        // Later chapters hand off through map events whose
-                        // script id is not 7000+flag; the ordered flow proves
-                        // the checkpoint's story state is consistent.
-                        next = resolved;
-                        flow = true;
-                        if (context.StoryTrigger != next) Pal5StoryFlow.SatisfyGate(data, context, next);
-                        if (context.StoryTrigger != next &&
-                            Pal5MapResolver.Resolve(data, next, context.Scene?.MapId ?? 0) is int storyMap &&
-                            context.Scene?.MapId != storyMap)
-                            context.MapChange(0, storyMap);
-                    }
-                    else
-                    {
-                        // Prequel handoffs are walk-in map events (doors), not
-                        // ordered chapters. Try each door once.
-                        uint? door = null;
-                        if (data.Profile == Pal5Profile.Prequel && context.Scene is { } doorScene)
-                        {
-                            foreach (var candidate in context.Events)
-                            {
-                                string doorName = data.Scripts.Find(candidate.Script)?.Name ?? string.Empty;
-                                if (!doorName.StartsWith("Map_", StringComparison.OrdinalIgnoreCase)) continue;
-                                string key = candidate.Arguments == null
-                                    ? string.Empty
-                                    : string.Join(",", candidate.Arguments.Select(a => a.ToString("R")));
-                                if (!resumeDoors.Add((doorScene.MapId, candidate.Script, key))) continue;
-                                door = candidate.Script;
-                                resumeArgs = candidate.Arguments;
-                                break;
-                            }
-                        }
-
-                        if (door is uint doorScript)
-                        {
-                            next = doorScript;
-                            flow = true;
-                        }
-                        else if (data.Profile == Pal5Profile.Original && point.Progress >= 177)
-                        {
-                            // The ending checkpoint has no further flag
-                            // milestone; the epilogue scripts do not move 5001.
-                            moved = true;
-                            break;
-                        }
-                        else if (data.Profile == Pal5Profile.Prequel)
-                        {
-                            // Prequel handoffs include interactions (sleeping,
-                            // talking) that no door can advance. The restore is
-                            // still verified; report it as interaction-gated.
-                            break;
-                        }
-                        else
-                        {
-                            throw new InvalidDataException($"No story flow after {point.Label}");
-                        }
-                    }
-                }
-
-                if (!loaded.StartScript(next, resumeArgs)) throw new InvalidDataException($"Cannot resume {next}");
-                loaded.RunToCompletion(6000);
-                // Only a flag change is story progress: a door or map exit that
-                // merely changes the room must keep hopping to the next beat.
-                if (context.StoryProgress != point.Progress)
-                {
-                    moved = true;
-                    break;
-                }
-
-                // A hint that re-registers without advancing would loop; drop
-                // it so the ordered flow / next door takes over.
-                uint? nextHint = context.StoryTrigger ?? context.ExitTrigger;
-                hint = nextHint == next ? null : nextHint;
-            }
-
-            if (!moved)
-            {
-                // Prequel handoffs include interactions (sleeping at the bed,
-                // talking to an NPC) that a headless resume cannot perform.
-                // The restore itself is still verified above.
-                if (data.Profile == Pal5Profile.Prequel)
-                {
-                    Console.WriteLine($"Save OK {point.Label} (restore only; next beat is an interaction)");
-                    return;
-                }
-
-                throw new InvalidDataException($"No progress after {point.Label}");
-            }
-
-            Console.WriteLine($"Save OK {point.Label} -> {next}{(flow ? " (flow)" : string.Empty)}");
+                    save.Players.Select(p => p.Id).OrderBy(key => key)) ||
+                !context.Npcs.Keys.OrderBy(key => key).SequenceEqual(
+                    save.Npcs.Select(n => n.Id).OrderBy(key => key)) ||
+                save.Players.FirstOrDefault(p => p.Id == save.MainPlayer) is not { } savedLeader ||
+                !context.Players.TryGetValue(context.MainPlayerId, out var leader) ||
+                leader.Position != savedLeader.Position ||
+                save.MainPlayer != roundtrip.MainPlayer ||
+                save.Map != roundtrip.Map || save.Progress != roundtrip.Progress ||
+                save.Quest != roundtrip.Quest || save.MainQuest != roundtrip.MainQuest ||
+                save.Music != roundtrip.Music || save.MusicVolume != roundtrip.MusicVolume ||
+                save.Filter != roundtrip.Filter || save.Weather != roundtrip.Weather ||
+                save.WeatherCount != roundtrip.WeatherCount || save.WeatherSpeed != roundtrip.WeatherSpeed ||
+                save.Eye != roundtrip.Eye || save.Look != roundtrip.Look ||
+                !SameActors(save.Players, roundtrip.Players) ||
+                !SameActors(save.Npcs, roundtrip.Npcs) ||
+                !save.Events.Select(EventKey).OrderBy(key => key, StringComparer.Ordinal)
+                    .SequenceEqual(roundtrip.Events.Select(EventKey).OrderBy(key => key, StringComparer.Ordinal)) ||
+                !save.Flags.OrderBy(pair => pair.Key).SequenceEqual(roundtrip.Flags.OrderBy(pair => pair.Key)) ||
+                !save.Items.OrderBy(pair => pair.Key).SequenceEqual(roundtrip.Items.OrderBy(pair => pair.Key)) ||
+                !save.Executed.OrderBy(id => id).SequenceEqual(roundtrip.Executed.OrderBy(id => id)) ||
+                !save.Includes.OrderBy(id => id).SequenceEqual(roundtrip.Includes.OrderBy(id => id)))
+                throw new InvalidDataException($"快照 {index} ({label}) 恢复不一致。");
         }
 
         private static int CheckPrequel(string path)
@@ -952,7 +908,82 @@ namespace Pal5.Cli
             Check(context.Scene?.Env?.WaterPlanes is { Length: 4 } planes &&
                 planes[0].ModelId == 29002 && Math.Abs(planes[1].Position.X - 3089.885f) < 0.01f &&
                 planes.All(plane => data.FindAsset(plane.ModelId) != null), "v21 residence water records");
-            Console.WriteLine($"PAL5Q opening passed: maps={string.Join(",", visits)} dialogs={context.DialogsShown} quest={context.QuestId}");
+
+            // Chapter 1 continuation: m001_5 -> m001_6 -> m001_7/m001_8 -> m001_9.
+            // The map initialization script must run after the story script
+            // returns, so m001_6's cleanup (npc.Destroy 1/3/11) is followed by
+            // a fresh set of map NPCs for m001_7/m001_8.
+            Check(director.StartScript(12011, new double[] { 1 }), "start m001_5");
+            director.RunToCompletion(6000);
+            Check(context.StoryProgress == 15 && context.Scene?.MapId == 1066 && context.QuestId == 504,
+                $"m001_5 flag={context.StoryProgress} map={context.Scene?.MapId} quest={context.QuestId}");
+            Check(director.StartScript(12011, new double[] { 6 }), "enter night bedroom");
+            director.RunToCompletion(6000);
+            Check(context.Scene?.MapId == 112 && context.Npcs.ContainsKey(1001),
+                $"night bedroom map={context.Scene?.MapId} rest={context.Npcs.ContainsKey(1001)}");
+            Check(director.StartScript(8011, new double[] { 1001 }), "sleep m001_6");
+            director.RunToCompletion(20000);
+            Check(context.FlagGet(6001) == 16 && context.Scene?.MapId == 1090 &&
+                director.ExecutedScripts.Contains(7006), "m001_6 night cutscene");
+            Check(director.ExecutedScripts.Contains(10842) &&
+                context.Events.Any(e => e.Script == 7007), "deferred map script after m001_6");
+            Check(context.Npcs.ContainsKey(1) && context.Npcs.ContainsKey(3) &&
+                context.Npcs.ContainsKey(11) && context.Npcs.ContainsKey(51) &&
+                context.Npcs.ContainsKey(63), "map NPCs restored for m001_7/m001_8");
+            Check(data.Config.NpcName(context.Npcs[1].NpcId) == "夏侯瑾轩" &&
+                data.Config.NpcName(context.Npcs[3].NpcId) == "姜承" &&
+                data.Config.NpcName(context.Npcs[11].NpcId) == "夏侯韬", "restored speaker names");
+            int xiahouCombat = 0, jiangCombat = 0;
+            context.VoiceRequested += line =>
+            {
+                if (context.Dialog is not { Speaker: int speaker } || speaker is not (1 or 3 or 11)) return;
+                Check(context.Npcs.TryGetValue(speaker, out var speakerNpc),
+                    $"missing speaker NPC {speaker} for line {line}");
+                Check(!string.IsNullOrWhiteSpace(data.Config.NpcName(speakerNpc!.NpcId)),
+                    $"missing speaker name {speaker} for line {line}");
+                if (speaker == 1 && line == 75651) xiahouCombat++;
+                if (speaker == 3 && line == 75652) jiangCombat++;
+            };
+            context.PlayerSetPos(2725, 1880);
+            Check(director.MovePlayer(default, 1f / 30) == 7007, "m001_7 trigger");
+            director.RunToCompletion(20000);
+            Check(context.StoryProgress == 17 && context.QuestId == 506 &&
+                director.ExecutedScripts.Contains(7008), "m001_7/m001_8 exorcism ending");
+            Check(xiahouCombat == 1 && jiangCombat == 1,
+                $"m001_8 Xiahou/Jiang speakers xiahou={xiahouCombat} jiang={jiangCombat}");
+            Check(director.StartScript(12011, new double[] { 10 }), "return night bedroom");
+            director.RunToCompletion(6000);
+            Check(context.Scene?.MapId == 112 && context.Npcs.ContainsKey(1001),
+                $"second night bedroom map={context.Scene?.MapId} rest={context.Npcs.ContainsKey(1001)}");
+            var cameraSes = new List<(int Id, float Duration)>();
+            context.CameraSeRequested += (id, duration) => cameraSes.Add((id, duration));
+            Check(director.StartScript(8011, new double[] { 1001 }), "sleep m001_9");
+            director.RunToCompletion(30000);
+            Check(context.FlagGet(6001) == 21 && context.QuestId == 507 && context.Scene?.MapId == 1066,
+                $"m001_9 departure flag={context.FlagGet(6001)} quest={context.QuestId} map={context.Scene?.MapId}");
+            Check(cameraSes.Any(c => c.Id == 3890 && Math.Abs(c.Duration - 50f) < 0.01f),
+                "m001_9 chapter poem 3890");
+            var poem = data.Flash.Group(3890);
+            Check(Math.Abs(poem.Duration - 50f) < 0.01f && poem.Cues.Count == 11 &&
+                poem.Cues[1].Id == 542, "chapter 1 poem cues");
+            var poemGlyph = data.Flash.Read(poem.Cues[1]).Single();
+            Check(poemGlyph.Sprite == 11166 && poemGlyph.Keys.Count == 2 &&
+                poemGlyph.Tint.X < 0.1f && poemGlyph.Tint.Y == 0f, "chapter 1 poem glyph layer");
+            var poemPlate = data.Flash.Read(poem.Cues[0]).ToList();
+            Check(poemPlate.Count == 2 && poemPlate.All(layer => layer.Tint.X > 0.9f),
+                "chapter 1 poem smoke plate");
+            int poemAtlases = 0;
+            foreach (var cue in poem.Cues)
+            foreach (var layer in data.Flash.Read(cue))
+            {
+                Check(data.UvList.ResolveCard(layer.Sprite) is { } art &&
+                    data.UiImagePath(art.Atlas) is not null,
+                    $"chapter 1 poem atlas {layer.Sprite}");
+                poemAtlases++;
+            }
+            Check(poemAtlases == 12, $"chapter 1 poem atlas count {poemAtlases}");
+            Console.WriteLine($"PAL5Q opening passed: maps={string.Join(",", visits)} dialogs={context.DialogsShown} " +
+                              $"quest={context.QuestId} chapter1=flag{context.StoryProgress} poem=3890");
             return 0;
         }
 
@@ -965,12 +996,15 @@ namespace Pal5.Cli
             int limit = Math.Max(1, ArgInt(args, "--limit", 400));
             uint from = (uint)Math.Max(1, ArgInt(args, "--from", 1));
             string? reportPath = ArgValue(args, "--report");
+            string? snapshotPath = ArgValue(args, "--snapshots");
             Pal5LuaDirector.TraceLoads = args.Contains("--trace-loads");
 
             Pal5GameData data = Pal5GameData.Load(path);
             var context = new Pal5ScriptContext(data) { AutoAdvanceDialogs = !realTime, AutoChoose = true };
             using var director = new Pal5LuaDirector(context, fastForward: !realTime);
             var segments = new List<StorySegment>();
+            var snapshots = new List<StorySnapshotPoint>();
+            int lastQuestUpdate = 0;
             var started = new HashSet<uint>();
             var skipped = new List<uint>();
             var timer = Stopwatch.StartNew();
@@ -1051,6 +1085,22 @@ namespace Pal5.Cli
 
                 context.CloseDialog();
                 context.CompleteCameraLerp();
+                if (snapshotPath != null && director.Error == null &&
+                    context.QuestUpdateCount != lastQuestUpdate && context.CanSave)
+                {
+                    if (context.QuestId > 0)
+                    {
+                        lastQuestUpdate = context.QuestUpdateCount;
+                        int snapMap = context.Scene!.MapId;
+                        var snapSave = director.CaptureSave() with { SavedUtc = DateTime.UnixEpoch };
+                        string snapQuest = data.Config.QuestName(context.QuestId) ?? string.Empty;
+                        string snapMapName = data.Config.MapName(snapMap) ?? context.Scene.Info?.DisplayName ?? context.Scene.Name;
+                        snapshots.Add(new StorySnapshotPoint(snapshots.Count + 1, snapMap, snapMapName,
+                            context.StoryProgress, context.QuestId, snapQuest,
+                            $"{snapQuest} · {snapMapName}", snapSave));
+                    }
+                    else lastQuestUpdate = context.QuestUpdateCount;
+                }
                 int flagAfter = context.StoryProgress;
                 var segment = new StorySegment(
                     index + 1, kind, script, name,
@@ -1257,7 +1307,7 @@ namespace Pal5.Cli
                 .Select(group => group.First())
                 .OrderBy(point => point.Progress).ThenBy(point => point.Map)
                 .ToList();
-            var points = Pal5StoryPoint.For(data.Profile);
+            var points = data.StorySnapshots;
             var reachedPoints = points.Select(point => new
             {
                 point.Map, point.Progress, point.Label,
@@ -1332,8 +1382,37 @@ namespace Pal5.Cli
                 Console.WriteLine($"report: {Path.GetFullPath(reportPath)}");
             }
 
+            if (snapshotPath != null)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(snapshotPath))!);
+                var snapshotReport = new
+                {
+                    schema = 1,
+                    game = data.Profile.GameId,
+                    profile = data.Profile == Pal5Profile.Prequel ? "prequel" : "original",
+                    generatedUtc = DateTime.UtcNow,
+                    count = snapshots.Count,
+                    points = snapshots,
+                };
+                byte[] payload = JsonSerializer.SerializeToUtf8Bytes(snapshotReport,
+                    new JsonSerializerOptions { IncludeFields = true });
+                string fullPath = Path.GetFullPath(snapshotPath);
+                if (snapshotPath.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
+                {
+                    using var file = File.Create(fullPath);
+                    using var gzip = new GZipStream(file, CompressionLevel.SmallestSize);
+                    gzip.Write(payload);
+                }
+                else File.WriteAllBytes(fullPath, payload);
+                Console.WriteLine($"snapshots: {snapshots.Count} -> {fullPath}" +
+                                  (snapshotPath.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) ? " (gzip)" : ""));
+            }
+
             return director.Error == null && segments.Count > 0 ? 0 : 2;
         }
+
+        private sealed record StorySnapshotPoint(int Index, int Map, string MapName, int Progress,
+            int Quest, string QuestName, string Label, Pal5Save Save);
 
         private sealed record StorySegment(
             int Index, string Kind, uint Script, string Name, int Chapter, int Part, string Variant,
@@ -1722,57 +1801,6 @@ namespace Pal5.Cli
 
         private static int ArgInt(string[] args, string name, int fallback) =>
             int.TryParse(ArgValue(args, name), out int value) ? value : fallback;
-
-        /// <summary>
-        /// Reads a `story --report` outline and prints one saveable checkpoint
-        /// per chapter: the first segment end where the player had control.
-        /// The output is ready to paste into Pal5StoryPoint.
-        /// </summary>
-        private static int StoryPoints(string path, string[] args)
-        {
-            string reportPath = args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal)
-                ? args[0]
-                : throw new ArgumentException("usage: story-points <report.json> [--from chapter] [--to chapter]");
-            int fromChapter = ArgInt(args, "--from", 1);
-            int toChapter = ArgInt(args, "--to", 38);
-            Pal5GameData data = Pal5GameData.Load(path);
-            using JsonDocument report = JsonDocument.Parse(File.ReadAllText(reportPath));
-            JsonElement root = report.RootElement;
-
-            var segmentChapter = new Dictionary<(int Map, int Flag), int>();
-            foreach (JsonElement segment in root.GetProperty("segments").EnumerateArray())
-            {
-                int map = segment.GetProperty("MapId").GetInt32();
-                int flag = segment.GetProperty("FlagAfter").GetInt32();
-                int chapter = segment.GetProperty("Chapter").GetInt32();
-                if (chapter > 0) segmentChapter[(map, flag)] = chapter;
-            }
-
-            var chosen = new SortedDictionary<int, (int Map, int Progress, string Quest)>();
-            foreach (JsonElement point in root.GetProperty("checkpoints").EnumerateArray())
-            {
-                int map = point.GetProperty("Map").GetInt32();
-                int progress = point.GetProperty("Progress").GetInt32();
-                if (!segmentChapter.TryGetValue((map, progress), out int chapter)) continue;
-                if (chapter < fromChapter || chapter > toChapter) continue;
-                if (!chosen.TryGetValue(chapter, out var existing) || progress < existing.Progress)
-                    chosen[chapter] = (map, progress, point.GetProperty("QuestName").GetString() ?? string.Empty);
-            }
-
-            Console.WriteLine($"// {chosen.Count} chapter checkpoints from {Path.GetFileName(reportPath)}");
-            foreach ((int chapter, var point) in chosen)
-            {
-                string mapName = data.Config.MapName(point.Map) ?? data.Maps.Find(point.Map)?.DisplayName ?? $"地图{point.Map}";
-                string label = $"第{chapter}章 · {point.Quest} · {mapName}";
-                Console.WriteLine($"        new({point.Map}, {point.Progress}, \"{label}\"),");
-            }
-
-            var missing = Enumerable.Range(fromChapter, Math.Max(0, toChapter - fromChapter + 1))
-                .Where(chapter => !chosen.ContainsKey(chapter)).ToList();
-            if (missing.Count != 0)
-                Console.Error.WriteLine($"chapters without a saveable checkpoint: {string.Join(",", missing)}");
-            return 0;
-        }
 
         private static int Model(string path, string[] args)
         {

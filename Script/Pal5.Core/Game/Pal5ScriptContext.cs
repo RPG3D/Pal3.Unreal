@@ -192,6 +192,10 @@ namespace Pal5.Core.Game
         public string? MainQuestHint => _mainQuestId == 0 ? null : Data.Config.QuestHint(_mainQuestId);
         public int NameSeId { get; private set; }
         public int NameSeRevision { get; private set; }
+        public int CameraSeId { get; private set; }
+        public int CameraSeOwner { get; private set; }
+        public int CameraSeRevision { get; private set; }
+        public float CameraSeRemaining { get; private set; }
         public float MusicVolume { get; private set; }
         public int MusicId { get; private set; } = -1;
         public int MovieId { get; private set; } = -1;
@@ -228,6 +232,7 @@ namespace Pal5.Core.Game
         public event Action<int>? VoiceRequested;
         public event Action? VoiceStopRequested;
         public event Action<int>? MovieRequested;
+        public event Action<int, float>? CameraSeRequested;
         public event Action? SceneChanged;
 
         public void MarkFinished()
@@ -269,6 +274,12 @@ namespace Pal5.Core.Game
             }
 
             if (_shakeTimer > 0f) _shakeTimer = MathF.Max(0f, _shakeTimer - deltaSeconds);
+
+            if (CameraSeRemaining > 0f)
+            {
+                CameraSeRemaining = MathF.Max(0f, CameraSeRemaining - deltaSeconds);
+                if (CameraSeRemaining <= 0f) CameraSeClear();
+            }
 
             UpdateCameraLerp(deltaSeconds);
             float motionSeconds = deltaSeconds * MotionSpeed;
@@ -534,11 +545,10 @@ namespace Pal5.Core.Game
             uint script = route.Script;
             if (script == 0 && profile == Pal5Profile.Original)
                 script = Pal5StoryFlow.ByProgress(StoryProgress);
-            // These two IDs are hints for debug playback. Physical movement
-            // dispatches the actual registration, including its arguments.
-            uint? exit = Pal5StoryPoint.For(profile).FirstOrDefault(p =>
-                p.Map == Scene.MapId && p.Progress == StoryProgress)?.DebugExit;
-            if (exit.HasValue && _events.Any(e => e.Script == exit)) ExitTrigger = exit;
+            // Route hints are for debug playback; physical movement still
+            // dispatches the actual map event, including its arguments.
+            if (profile.ExitHint(Scene.Name, StoryProgress) is uint exit &&
+                _events.Any(e => e.Script == exit)) ExitTrigger = exit;
             _walkForward = NormalizeFacing(CameraLook.X - CameraEye.X, CameraLook.Z - CameraEye.Z);
             if (route.Trail != null)
             {
@@ -599,13 +609,7 @@ namespace Pal5.Core.Game
             if (_players.Count > 1 && _playerMoveTarget == null && !WideScreen && dt > 0)
                 FollowParty(Scene, actor, dt);
 
-            var focus = actor.Position + Vector3.UnitY * 45f;
-            var forward = Trail?.Forward ?? _walkForward;
-            var eye = focus + new Vector3(-forward.X * 235, 115, -forward.Y * 235);
-            // Keep the follow camera out of the sloping terrain.
-            eye.Y = Math.Max(eye.Y, Scene.HeightAt(eye.X, eye.Z) + 55);
-            SetCameraPose(eye, focus + new Vector3(forward.X * 45, 0, forward.Y * 45));
-            FollowAnchor = actor.Position;
+            SetFollowCamera(actor);
             // One event per entry. Track registrations, not just script IDs:
             // different doors may call the same Lua function with different IDs.
             Pal5MapEvent? entered = null;
@@ -617,6 +621,30 @@ namespace Pal5.Core.Game
                     entered = gate;
             }
             return entered;
+        }
+
+        /// <summary>
+        /// Place the free-roam camera on the leader before the first visible
+        /// frame after a map change. Without this the cover is removed while
+        /// CameraEye/CameraLook still hold the previous map's coordinates.
+        /// </summary>
+        public void SnapFollowCamera()
+        {
+            if (!CanExplore || _lerp != null || _bindNpc != null) return;
+            if (Scene != null && _players.TryGetValue(MainPlayerId, out var actor))
+                SetFollowCamera(actor);
+        }
+
+        private void SetFollowCamera(Pal5PlayerState actor)
+        {
+            if (Scene == null) return;
+            var focus = actor.Position + Vector3.UnitY * 45f;
+            var forward = Trail?.Forward ?? _walkForward;
+            var eye = focus + new Vector3(-forward.X * 235, 115, -forward.Y * 235);
+            // Keep the follow camera out of the sloping terrain.
+            eye.Y = Math.Max(eye.Y, Scene.HeightAt(eye.X, eye.Z) + 55);
+            SetCameraPose(eye, focus + new Vector3(forward.X * 45, 0, forward.Y * 45));
+            FollowAnchor = actor.Position;
         }
 
         private void FollowParty(Pal5Scene scene, Pal5PlayerState leader, float dt)
@@ -1501,10 +1529,13 @@ namespace Pal5.Core.Game
         public void UiAddQuest(double questId)
         {
             QuestId = (int)questId;
+            QuestUpdateCount++;
             // Steam journal.xml groups the main story in the 500/600 series.
             // Side quests and DLC entries must not displace the story hint.
             if (QuestId is >= 500 and < 700) _mainQuestId = QuestId;
         }
+
+        public int QuestUpdateCount { get; private set; }
 
         // ---- map ----------------------------------------------------
 
@@ -1532,6 +1563,40 @@ namespace Pal5.Core.Game
             NameSeRevision++;
         }
 
+        // global.CreateCameraSE(owner, sedGroup, wait): SED screen effects.
+        // Only groups with Flash cues are rendered by this port; groups that
+        // only carry unsupported particle/model tracks stay inert as before.
+        public void CameraSeCreate(double owner, double effectId)
+        {
+            // A new request replaces the active camera SED even when the new
+            // group has no Flash tracks, so an earlier poem cannot linger.
+            CameraSeClear();
+            int id = (int)effectId;
+            if (id <= 0) return;
+            var (duration, cues) = Data.Flash.Group(id);
+            if (duration <= 0f || cues.Count == 0) return;
+            CameraSeId = id;
+            CameraSeOwner = (int)owner;
+            CameraSeRemaining = duration;
+            CameraSeRevision++;
+            Console.WriteLine($"[PAL5] camera SE {id} owner={CameraSeOwner} duration={duration:0.##}s cues={cues.Count}");
+            CameraSeRequested?.Invoke(id, duration);
+        }
+
+        public void CameraSeClear()
+        {
+            if (CameraSeId == 0 && CameraSeRemaining <= 0f) return;
+            CameraSeId = 0;
+            CameraSeRemaining = 0f;
+            CameraSeRevision++;
+        }
+
+        public void CompleteCameraSe() => CameraSeClear();
+
+        public bool CameraSeActive(double owner) =>
+            CameraSeRemaining > 0f && CameraSeId != 0 &&
+            (owner <= 0 || CameraSeOwner == (int)owner);
+
         public void MapWeather(double type, double count, double speed)
         {
             WeatherType = Math.Max(0, (int)type);
@@ -1555,6 +1620,7 @@ namespace Pal5.Core.Game
         {
             if (Scene?.MapId == mapId) return;
             Scene = Pal5Scene.Load(Data, mapId);
+            CameraSeClear();
             NameSeId = 0;
             ResetMapEvents();
             WeatherType = 0;

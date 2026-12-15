@@ -13,6 +13,12 @@ public sealed class Pal5Profile
         FallbackTitleMusic = (46, "map/046.mp3"),
         EndingFlag = 177,
         Routes = { [("kuangfengshanlu", 2)] = (7002, "path1") },
+        ExitHints =
+        {
+            [("kuangfengzhai", 6)] = 30001,
+            [("kuangfengshanlu", 13)] = 30005,
+            [("jiujiaomigong", 18)] = 30079,
+        },
     };
 
     public static readonly Pal5Profile Prequel = new("pal5q", 6001)
@@ -37,6 +43,9 @@ public sealed class Pal5Profile
     // Optional hints for camera rails and non-linear debug checkpoints.
     // Never gate map initialization or player movement on these hints.
     private Dictionary<(string Map, int Flag), (uint Script, string? Trail)> Routes { get; } = new();
+    private Dictionary<(string Map, int Flag), uint> ExitHints { get; } = new();
 
     internal (uint Script, string? Trail) Route(string map, int flag) => Routes.GetValueOrDefault((map, flag));
+    internal uint? ExitHint(string map, int flag) =>
+        ExitHints.TryGetValue((map, flag), out uint script) ? script : null;
 }

@@ -44,6 +44,9 @@ namespace Pal5.Core.Game
         public Pal5MapCatalog Maps { get; private set; } = null!;
         public Pal5ConfigTables Config { get; private set; } = null!;
         public Pal5UvList UvList { get; private set; } = null!;
+        private IReadOnlyList<Pal5StoryPoint>? _storySnapshots;
+        public IReadOnlyList<Pal5StoryPoint> StorySnapshots =>
+            _storySnapshots ??= Pal5StorySnapshots.Load(this);
 
         public static Pal5GameData Load(string path) => Load(Pal5Vfs.Locate(path));
 
@@ -368,10 +371,20 @@ namespace Pal5.Core.Game
 
         public string? UiImagePath(string name)
         {
-            string path = UiPath(name + ".dds");
+            // uvlist atlases include their directory below Texture/ (e.g.
+            // Effect\LHuiling\EXW_Chapter01_shi@ or Effect\Screen\...).
+            string normalized = name.Replace('\\', '/');
+            if (normalized.Contains('/'))
+            {
+                string direct = "/Texture/" + (normalized.EndsWith(".dds", StringComparison.OrdinalIgnoreCase)
+                    ? normalized : normalized + ".dds");
+                if (Vfs.Exists(direct)) return direct;
+            }
+            string fileName = Path.GetFileName(normalized);
+            string path = UiPath(fileName + ".dds");
             if (Vfs.Exists(path)) return path;
             // Title logo/button effect sheets (EXJ_BTJM_*) live outside UIP5.
-            path = $"/Texture/Effect/Screen/{name}.dds";
+            path = $"/Texture/Effect/Screen/{fileName}.dds";
             return Vfs.Exists(path) ? path : null;
         }
 

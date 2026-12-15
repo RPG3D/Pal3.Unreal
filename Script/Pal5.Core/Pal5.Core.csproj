@@ -20,5 +20,8 @@
     <Compile Include="../Pal4.Core/Formats/DdsReader.cs" Link="Formats/DdsReader.cs" />
     <Compile Include="../Pal4.Core/Formats/AnmFile.cs" Link="Formats/AnmFile.cs" />
     <PackageReference Include="LuaCSharp" Version="0.5.8" />
+    <!-- Quest-update snapshots recorded by the Pal5 CLI story command. -->
+    <EmbeddedResource Include="Resources\StorySnapshots\pal5.json.gz" LogicalName="Pal5.Core.Resources.StorySnapshots.pal5.json.gz" />
+    <EmbeddedResource Include="Resources\StorySnapshots\pal5q.json.gz" LogicalName="Pal5.Core.Resources.StorySnapshots.pal5q.json.gz" />
   </ItemGroup>
 </Project>

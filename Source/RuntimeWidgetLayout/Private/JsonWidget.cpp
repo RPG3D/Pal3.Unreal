@@ -965,6 +965,11 @@ UWidget* URuntimeJsonWidget::BuildElement(const TSharedPtr<FJsonObject>& Element
 	else if (Type.Equals(TEXT("image"), ESearchCase::IgnoreCase))
 	{
 		UImage* Image = Tree->ConstructWidget<UImage>(UImage::StaticClass());
+		FLinearColor ImageColor(1.0f, 1.0f, 1.0f, 1.0f);
+		if (GetColor(Element, TEXT("color"), ImageColor))
+		{
+			Image->SetColorAndOpacity(ImageColor);
+		}
 		bool bPreserveAspect = false;
 		Element->TryGetBoolField(TEXT("preserveAspect"), bPreserveAspect);
 		if (bPreserveAspect)

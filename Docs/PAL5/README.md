@@ -33,10 +33,10 @@
 
 - 本传与前传分别写入 UE 的 `Saved/PAL5Saves` 和 `Saved/PAL5QSaves`。槽位 0 是自动档，槽位 1 到 20 是手动档。自由移动时可以写入，覆盖前需再次确认。通过原版剧情或出口到达新的地图或剧情阶段时自动存档。读档和选择剧情点本身不会立即覆盖自动档。
 - 这是移植版 JSON 存档。保存任务、旗标、物品、队伍、角色位置、相机、地图事件和已执行脚本等。恢复时重新加载 Lua 的 `global.Include` 公共定义。v2 保留每个事件的参数。旧版 v1 在没有注册任何事件时，会用地图脚本补一次初始化。未实现原版存档导入、剧情中途保存或完整战斗状态。
-- [剧情点列表](../../Script/Pal5.Core/Game/Pal5StoryPoint.cs)包含本传 48 个（原有 14 个覆盖第 1–4 章 + 第 5–38 章每章 1 个起点）、前传 4 个手动阶段。按原版脚本在独立会话分帧快进，准备期间可返回取消。到达指定地图和进度后才切换现场。剧情点按默认选项重建，保留个人选择请用手动存档。
-- 自动化通过 `game-menu open` 打开菜单，随后给 `game-menu` 传控件 ID，例如 `pal4_menu_saves`、`slot_1`、`save_selected`、`load_selected` 或 `pal4_menu_story`、`story_7`。在标题用 `title-click title_load`、`game-menu saves_original` 打开剧情点。用 `status` 检查 `menu`、`seeking`、`loading` 和 `control`。
+- 游戏内「剧情点」只使用 CLI 录制并嵌入 [Pal5.Core/Resources/StorySnapshots](../../Script/Pal5.Core/Resources/StorySnapshots) 的采集快照（本传 139 条、前传 198 条，gzip JSON，加载时由 `Pal5Save.Parse` 校验），不再包含手写剧情点数据。点击任意条目立即显示目标地图 loading，用 `Pal5LuaDirector.FromSave` 直接恢复完整存档（地图、旗标、任务、物品、队伍、NPC、事件、已执行脚本），不重放剧情、不按默认选项重建；快照资源缺失或损坏时菜单无法打开并写入错误日志，不回退旧数据。同任务多次更新（本传任务 538/568、前传 694）保留多条；保留个人选择请用手动存档。
+- 自动化通过 `game-menu open` 打开菜单，随后给 `game-menu` 传控件 ID，例如 `pal4_menu_saves`、`slot_1`、`save_selected`、`load_selected` 或 `pal4_menu_story`、`story_7`。在标题用 `title-click title_load`、`game-menu saves_original` 打开剧情点。用 `status` 检查 `menu`、`loading` 和 `control`。
 - 存档列表的行由 JSON 控件自己判定触摸：点行选中、拖动滚动、行间空隙不选。真机上若点行没有反应，先执行 `exec Slate.JsonWidget.LogTouch 1` 再复现，日志会打印 `touch start`（是否在滚动区内）与 `tap local=… offset=… row=… selected=…`，用来区分"触摸没进来"和"命中判定失败"。
-- CLI 用 `check-saves --data <游戏目录>` 检查每个剧情点的序列化、反序列化和下一段 Lua。测试只在内存中往返，不改玩家存档。
+- CLI 用 `check-saves --data <游戏目录>` 校验嵌入的采集剧情点快照：逐条用与菜单相同的 `Pal5Save.Parse` + `Pal5LuaDirector.FromSave` 恢复并比对状态（`--start <index>` 可跳过前 N 条）；`story --snapshots <file>` 在每个任务更新后的下一个可存档段末抓取 `Pal5Save` 快照；路径以 `.gz` 结尾时直接写 gzip 资源格式（如直接重建 `Script/Pal5.Core/Resources/StorySnapshots/pal5q.json.gz`），否则写原始 JSON。`check-snapshots <file>` 同时接受原始 JSON 与 `.gz`，并用 `Pal5Save.Parse` + `FromSave` 校验；当前录制文件为 `Saved/Review/Pal5Snapshots/pal5.json`（139 条）与 `pal5q.json`（198 条），仅在内存中往返，不改玩家存档。
 
 ### 主线全链回放（CLI）
 
@@ -49,23 +49,23 @@ dotnet Script/Pal5.Cli/bin/Release/net10.0/Pal5.Cli.dll --data "<游戏目录>" 
 - 每行一段：脚本 id/名字、章节、地图、flag 5001 前后、任务、对白数、耗时。`--single`（或 `--once`）回到只跑第一幕。
 - `--from <scriptId>` 从指定脚本开始；`--until <flag>` 到达指定主线旗标停止；`--limit <n>` 限制段数；`--real-time` 按 Lua 等待真实播放。
 - 被父脚本 `global.CallScript`/`Include` 调用的脚本记为 nested，不参与顺序推进。章节末尾的辅助脚本如果在章节中途被执行（m038_1 由 m037_6 调用、m038_plus 由地图脚本调用），不能让它们充当"本章最后一段"，否则链会提前停在 flag 175。
+- `--snapshots <path>` 在每个任务更新（`ui.AddQuest`）后的下一个可存档段末记录一条快照；每条包含标号、地图、进度、任务名、地图显示名和完整 `Pal5Save`，`SavedUtc` 归一化为 Unix epoch 以便重复生成。`check-snapshots <file>` 逐条恢复并核对 `CanSave`、地图、进度、主控槽位、角色/NPC/事件数量、旗标、物品与已执行脚本。
 - `--explain` 在停止时打印顺序尾部、每个候选是否已执行及最高已执行段；`--trace-loads` 打印每次脚本加载（含嵌套）。
 - Steam 版本传 `scriptlist.ini` 里的 7097（`m026_back.lua`）和前传的 12001（`Map_lvcuntoqingbipo.lua`）文件缺失，链会跳过并记入报告 notices；不会中断。
-- `--report` 输出 JSON 大纲：`segments`（脚本、章节、地图、flag、任务、对白、gate 覆盖、换图、触发区、可存档、事件数、选项数）、`chapters`、`nested`、`skipped`、`notices`、`storyPoints`（48 个剧情点是否可达）、`checkpoints`（可存档且有地图事件可继续的段末候选）、`choices`（`FlagId/Prompt/Options/Picked/Value/MapId/Progress`）。
-- 自动化运行会立即回答 `ui.DialogChoose` / `ui.PopoChoose`（默认选第一项，记录进 `choices`，仍写结果旗标并执行回调脚本）；`ui.PopoChoose` 按原版签名 `(questionStringId, resultFlag, callbackScript, optionCount, optionId...)` 解析。`Pal5StorySeek` 与 `check-saves` 同样开启，避免选择界面卡住回放。
+- `--report` 输出 JSON 大纲：`segments`（脚本、章节、地图、flag、任务、对白、gate 覆盖、换图、触发区、可存档、事件数、选项数）、`chapters`、`nested`、`skipped`、`notices`、`storyPoints`（采集快照是否在链中可达）、`checkpoints`（可存档且有地图事件可继续的段末候选）、`choices`（`FlagId/Prompt/Options/Picked/Value/MapId/Progress`）。
+- 自动化运行会立即回答 `ui.DialogChoose` / `ui.PopoChoose`（默认选第一项，记录进 `choices`，仍写结果旗标并执行回调脚本）；`ui.PopoChoose` 按原版签名 `(questionStringId, resultFlag, callbackScript, optionCount, optionId...)` 解析。`check-saves` 的旧档转换回归同样开启自动选择，避免选择界面卡住。
 - 前传没有“章节 id 顺序”，链依次尝试：地图触发事件（主线 `m*` 或调用 `CallScript(7xxx)` 的辅助事件，要求源码 guard 匹配当前 flag；匹配前会剥离 Lua 注释，已注释的旧 guard/调用不算数）→ NPC 配置 `脚本id` 对应的 `touch_*` 脚本（把玩家移到 NPC 身边并传入 handle，如 `touch_01` 在 flag 432 调用 `m043_3`）→ 休息点（handle 1001–1007，派发 `sleep_touch(handle)` 脚本 8011）→ 地图注册的 `Map_*` 门（按 id 分支是否含选项、当前 flag 和主线旗标评分）→ 带选择的触发事件 → 直接主线兜底（只接受自身 guard 匹配或 guardless 的目标，拒绝未来章节）。侧旗标变化后（如 `6013` 从 1 变 2）主触发事件允许在同一 flag 重试（`FlagRevision` 版本键）；门事件不重试以免跨图往返。NPC 巡逻脚本 `npc.AddPatrolPoint` / `SetPatrolType` / `StopPatrol` / `ContinuePatrol` 已实现（type 10 单程、1 往返、0/2 循环，支持点等待）。
 - 主控角色按脚本语义维护：`player.SetMainPlayer` / `GetMainPlayer` 使用队伍槽位（`p_id(n)=2^(n-1)`），`MainPlayerId` 驱动位置、移动、镜头、存档和 `CanExplore`；模型 id 通过 `npcdata.xml` 的 `模型id` 映射（前传槽位 2/3/4 等不是模型 2/3/4）。地图 `MapInfo.ini` 的 `ScriptID` 键大小写混用，目录解析同时识别 `scriptID` 和 `ScriptID`（1070 萍山阴因此恢复地图脚本与触发点 7862）。
-- 2026-12-14 全链实测：本传 204 段/38 章/6530 句/flag 5001=177、48/48 剧情点、`choices=6`（主控角色与分支对白归属更新后较此前 6539 句差 3 个可选分支的分配）；前传 **1317 段/10196 句/124 个自动选择/flag 6001=451（m045_1 结局）**、跳过 1 个缺失脚本（12001），`story points 4/4`，`stop: mainline completed (flag 451)`，49.3 秒。结局判定按 `Pal5Profile.EndingFlag`（本传 177、前传 451），不再用固定的 `>=177`。前传剧情点仍为 4 个（明州 12/13、夏侯府 14/15），最后一点只做恢复校验并标注“next beat is an interaction”。
-- `story-points <report.json> [--from N] [--to N]` 从大纲生成 `Pal5StoryPoint` 条目（每章第一个合格检查点）；本次用它刷新了 34 个章节起点。`check-saves --chain` 一次全链跑完逐点校验（存档往返、恢复、续下一段），2026-12-14 结果为 **48/48**；不带 `--chain` 时仍按点从 NewGame 重放。晚章节没有 `7000+flag` 事件提示，`Pal5StorySeek` 会回退到顺序推进（与全链/自动剧情同一路径）。
+- 2026-12-14 全链实测：本传 204 段/38 章/6530 句/flag 5001=177、`choices=6`；前传 **1317 段/10196 句/124 个自动选择/flag 6001=451（m045_1 结局）**、跳过 1 个缺失脚本（12001）。结局判定按 `Pal5Profile.EndingFlag`（本传 177、前传 451）。m038_2 一段内嵌 105 句、把 175 直接推到 177，与原版一致。
 - 顺序推进以章节顺序为准；`flag 5001 → 7000+flag` 的快捷映射只用于当前/下一章。章节 id 从 25 章起进入 9xxx 区间，flag 82 会错误指向 m025_1，曾导致 m019_3–m024 整段被跳过。
-- 2026-12-14 实测：204 段（199 主线 + 1 续接 + 1 new-game + 3 地图出口；另跳过 1 个缺失脚本）、6530 句对白、20.7 秒、38 章全覆盖、flag 5001=177（结局），48/48 剧情点可达。报告另有 155 个"可存档且有事件可继续"的段末候选（地图、flag、任务名齐全），可直接用于扩充剧情点列表。m038_2 一段内嵌 105 句、把 175 直接推到 177，与原版一致。`check-saves --chain` 仍为 **48/48**（202 段）；前传 `check-saves` 4/4 通过。
+- 2026-12-14 实测：204 段（199 主线 + 1 续接 + 1 new-game + 3 地图出口；另跳过 1 个缺失脚本）、6530 句对白、38 章全覆盖、flag 5001=177（结局）。
 
 ### 队友跟随和旧档回归
 
 - 自由移动期间，主角停步后可见队友仍会追赶。相距超过 200 个地图单位时立即尝试回位，持续受阻且超出队形余量约一秒也会尝试。以主角脚下为起点，从队形方向向周围试走，复用通行网格、墙体和楼梯采高，避开其他队员。没有空位时延迟重试。Lua 控制、隐藏角色和脚本走位不参与。
 - `check-saves` 使用狂风寨任务 511 槽位 02 的坐标复现脱队，验证超距回位、多人间距、近距离追赶和剧情接管。实机存档副本经编辑器回读，水平间距从 371.0 降到 47.2，主角位置保持不变。
 - v1 已记录区域却缺少参数时，在独立 Lua 会话读取同地图的原版注册结果，按脚本号、圆心和半径补回缺失参数。保留旧档的旗标、物品、角色和事件顺序。前传回归覆盖明州共用 12037 的入口，(3091, 3745) 对应参数 1 和室内地图 112。旧文件读入时不写盘，再次保存使用 v2。
-- 主控角色槽位（`p_id(n)` 位掩码）与模型 id 分开保存：`Pal5Save.Actor.Id` 是队伍槽位键，`Model` 是经 `npcdata.xml` 映射后的渲染模型；新增 `MainPlayer` 随存档写入并恢复（旧档缺少时回退到最小槽位）。`check-saves` 同时校验槽位键集合和主控位置；前传位置点没有有序 flow，传 `--chain` 时自动改走逐点校验。
+- 主控角色槽位（`p_id(n)` 位掩码）与模型 id 分开保存：`Pal5Save.Actor.Id` 是队伍槽位键，`Model` 是经 `npcdata.xml` 映射后的渲染模型；新增 `MainPlayer` 随存档写入并恢复（旧档缺少时回退到最小槽位）。`check-saves` 同时校验槽位键集合、主控位置，并保留旧档 v1 事件参数迁移与队伍回位回归。
 
 ## 五前传开场试验
 
@@ -77,7 +77,7 @@ dotnet Script/Pal5.Cli/bin/Release/net10.0/Pal5.Cli.dll --data "<游戏目录>" 
 
 两作共用 `Pal5.Core` 和 `Pal5.Frontend`。[Pal5Profile](../../Script/Pal5.Core/Game/Pal5Profile.cs) 保存版本差异、首段引导路线和前传调试跳转提示。地图脚本编号来自 `MapInfo.ini`，触发区来自地图 Lua 的 `map.AddEvent`。前传不按旗标推算剧情编号。增加路线时先核对地图脚本、事件条件和目标脚本，再扩展回归。
 
-在工程根目录运行以下命令，用本机游戏数据验证明州室内、明州街道、瑕卖艺和夏侯府门口。测试以移动输入进入两个剧情区域，检查任务 501 至 503。
+在工程根目录运行以下命令，用本机游戏数据验证明州室内、明州街道、瑕卖艺、夏侯府门口，以及夏侯府夜袭收尾（m001_5→m001_8）和次日出发诗词（m001_9，SED 3890）。测试以移动输入进入两个剧情区域，检查任务 501 至 507/flag 21。
 
 ```powershell
 dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- --data "E:\Program Files (x86)\Steam\steamapps\common\Chinese Paladin 5 Prequel" check-prequel
@@ -127,4 +127,9 @@ Android 启动器分别从 `/sdcard/Download/PAL5/` 和 `/sdcard/Download/PAL5Q/
 - `Script/Pal5.Cli`：headless 探针
 - `Script/Tools/make_pal5_materials.py`：`/Game/PAL5/Materials` 材质生成
 - 2026-12-15 前传主角 `b` 材质修复：`Pal5DffSurface` 区分底图 alpha 的光泽遮罩语义（`AlphaIsSpecularOnly`），前传夏侯瑾轩等主角恢复完整外袍与袖子；详见 [PAL5_RETAIL_REFERENCE](PAL5_RETAIL_REFERENCE.md#角色与场景物件材质--2026-12-14) 与 `check-prequel` / `check-actors`。
+- 2026-12-15 前传夏侯府除妖收尾与章节诗词：`Pal5LuaDirector` 延迟地图初始化脚本到剧情脚本结束执行，修复 `m001_6` 销毁临时 NPC 后 `m001_7/m001_8` 缺少地图预创建的姜承/夏侯/夏侯韬（模型不显示、说话人名为空）；接入 `global.CreateCameraSE` / `WaitForCameraSE` / `ClearCameraSE`（SED 组 Flash 效果、`wait=1` 同步等待、`FastForward` 即时完成、超时长关键帧裁剪、Flash 颜色变换与 JSON image `color`），`m001_9` 出府前的第 1 章诗词 SED 3890（`EXW_Chapter01_shi01..10` + 烟墨底）正常显示；`Pal5.Cli check-prequel` 扩展覆盖 `m001_5`→`m001_9`（flag 21）与诗词层/着色校验。
+- 2026-12-15 剧情点改为纯采集快照（旧手写 48/4 剧情点与回放入口已删除，调试出口提示迁到 `Pal5Profile.ExitHints`）：全链回归本传 204 段/139-139 采集点、前传 1310 段/198-198 采集点均到结局（本传 flag 5001=177，前传 flag 6001=451）；`check-saves` 139/139、198/198，`check-prequel` 通过。
+- 2026-12-15 任务更新快照与剧情点直读：`Pal5.Cli story --snapshots` 用固定种子完整跑本传/前传主线，在每个任务更新后的可存档交接点记录完整 `Pal5Save`（本传 139 条、前传 198 条，`check-snapshots` 139/139 与 198/198 全部通过）；地图标签统一取 `Config.MapName ?? Scene.Info.DisplayName`，无英文场景名残留。快照以 gzip 嵌入 `Pal5.Core`，游戏内剧情点菜单只列采集快照并直接 `FromSave` 恢复（立即 loading → 场景构建），旧剧情点数据与回放式入口已移除。UE `-game` 实测前传 `story_2`（夏侯府，flag14/quest503）0.26s 进入 loading、5.57s 场景就绪；本传 `story_2`（猿啼峰，flag7/quest507）0.30s 进入 loading、2.47s 就绪，队伍/NPC 数与快照一致且目标地图 loading 只创建一次（`Saved/Review/Pal5Snapshots/snapdirect_pal5q_*.png`、`snapdirect_pal5_*.png` 与 `verify_*_stdout.log`）。同时修复 `battle.GetRndNumber` 在故事会话中落到未知 API 兜底返回 0 的问题（前传 1063 地图光壁因此创建了 handle/model 0 的占位 NPC，导致任务 601 快照无法解析）；现故事会话按 `[low, high]` 闭区间返回固定种子随机数，标题仍固定取首个编排。
 - Android 打包：托管/UBT 增量解耦（2026-12-15，本地插件改造并已测试）：`Config/DefaultGame.ini` 新增 `+DirectoriesToAlwaysStageAsUFS=(Path="Managed/Android")`，由 UAT staging/IoStore 清单在打包时直接扫描 `Content/Managed/Android`；插件侧 `UnrealSharpCore.Build.cs` 不再把 `Publish/Android.stamp` 加入 `ExternalDependencies`，`DotNetRuntimeSDK.Build.cs` 不再为 Android 生成 `RuntimeDependencies` 托管文件/BCL 通配符，`PackageProjectMobile.cs` 发布时不再写 stamp 并把当前 Mono/CoreCLR BCL 拷入发布输出（同时删除 17MB `UnrealSharp.xml` 文档），`tools/ManagedModules/Program.cs` 只写工程自有 `.publish` 清单 hash、不碰 stamp。测试结果：内容发布后 `stamp` 未变化、`Build.bat SharpDemo Android Test` 为 0 action/无 native 编译，新增/删除 `Content/Managed/Android` 文件后打包分别进入/退出 staged manifest（探针文件验证），`UnrealSharp.xml` 不再打入包；`ArchivedBuilds/Android-Pal5Decouple-Test/SharpDemo-Android-Test-arm64.apk` 229,993,584 B / sha256 `f2d46604805101cc77c176d2ca1f97acdbf78cc00165e681544772901c8fc23b`。注：`Build.bat` 仍有本工程既有的 `UHT files changed` 失效日志（0 action，与 C# 发布无关）；iOS 保留旧 stamp 机制。
+- 2026-12-15 剧情点纯采集快照 Test APK：`Saved/package_pal5_snapshot_test.bat` 四步打包成功，产物 `ArchivedBuilds/Android-Pal5Snapshot-Test/SharpDemo-Android-Test-arm64.apk`（230,248,380 B，SHA-256 `f62d9b89830d62a7803d1f42dfe9301fcda1a76cc5511fc125747c8b1bbad9bd`），并同步到 `Binaries/Android/SharpDemo-Android-Test-arm64.apk`；Step2 UBT `Target is up to date`、`Android.stamp` 保持 `13:21:03 / 36 B`，`Content/Managed/Android/Pal5.Core.dll` 已含两个嵌入快照资源并进入 UFS manifest；Review 修复后再次打包并回归（`check-saves` 含续播冒烟、`check-prequel`、UE 前传直读 `verify_pal5q_fixreview_stdout.log` 0.27s 进入 loading / 5.59s 完成）。
+- 2026-12-15 手机端明州加载卡死根因修复 Test APK：K80 Pro（Adreno 830）从夏侯府到明州时，旧代码在延迟地图初始化脚本尚未执行（`npcs=0, finished=False`）时就撤掉加载界面，之后 143 个 NPC 才创建并在无遮罩下构建，跟随相机也仍停在夏侯府坐标，于是长时间显示明州海面像卡死。现 `Pal5LuaDirector.MapScriptRunning` 标记延迟地图脚本，前端保持 loading 直到脚本完成、全部角色构建完，再 `SnapFollowCamera()` 同步相机后揭示场景；CPU 模式完全跳过 `RuntimeSkin` 任务/渲染代理（`skinning gpu|cpu|stats`），新增 `diag on|off` 输出 `[PAL5DIAG]` 帧状态。新包 `ArchivedBuilds/Android-Pal5DeviceFix-Test/SharpDemo-Android-Test-arm64.apk`（Review 修复后重打：230,249,380 B，SHA-256 `405088eb5efece79289187355c77a5900e97146670da42f656b3ace71d358236`，已同步 `Binaries/Android/SharpDemo-Android-Test-arm64.apk`；含标题页剧情点读取失败恢复菜单、CPU→GPU 热切重载当前地图、`check-saves` 严格往返校验/空快照拒绝、随机范围溢出修复）；K80 Pro 实测前传 `story_6`（夏侯府）→出府到明州：地图加载约 12s，弃用旧遮罩时序后首帧即为明州街景（143 NPC、相机 `2201,1052,4903`），GPU 蒙皮模式 143 人中 140 GPU/3 CPU、`rawDt≈0.017s`，CPU 模式同样正常（约 0.05–0.08s/帧）；日志 `Saved/Review/DeviceK80/device_mingzhou_fix_{cpu,gpu}_t0.png`、`fix_{cpu,gpu}-applogcat.txt`。Adreno 830 上仍有若干非致命 `AdrenoVK-0 Shader compilation failed`（shaderType 0/4，CPU/GPU 均出现且不影响 Xiahou/明州渲染与响应，后续再单独收敛着色器）。

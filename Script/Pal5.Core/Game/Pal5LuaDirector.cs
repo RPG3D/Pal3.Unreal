@@ -47,6 +47,18 @@ namespace Pal5.Core.Game
               while __pal5_camera_lerp() > 0.001 do coroutine.yield(0.05) end
             end
 
+            function global.WaitForCameraSE(owner)
+              while __pal5_camera_se_active(owner or 0) == 1 do coroutine.yield(0.05) end
+            end
+
+            local rawCreateCameraSE = global.CreateCameraSE
+            function global.CreateCameraSE(owner, id, wait)
+              rawCreateCameraSE(owner, id, wait)
+              if wait == 1 then
+                while __pal5_camera_se_active(owner or 0) == 1 do coroutine.yield(0.05) end
+              end
+            end
+
             local raw_pal5_dialog = ui.Dialog
             function ui.Dialog(a, b, c, d, e, f)
               raw_pal5_dialog(a, b, c, d, e, f)
@@ -145,12 +157,15 @@ namespace Pal5.Core.Game
               coroutine.yield(0)
             end
 
+            -- The map initialization script runs after the story script that
+            -- requested the change returns. Story scripts own the temporary
+            -- NPC handles during the cutscene (e.g. m001_6 destroys 1/3/11);
+            -- the map script then installs the actors for the next beat.
             local changeMap = map.Change
             function map.Change(variant, id)
               changeMap(variant, id)
               coroutine.yield(0)
-              local setup = __pal5_map_script()
-              if setup > 0 then global.CallScript(setup) end
+              __pal5_request_map_script()
             end
 
             -- Some scripts redefine the global `table` helper (table.lua);
@@ -171,6 +186,8 @@ namespace Pal5.Core.Game
         private LuaState? _coroutine;
         private bool _disposed;
         private uint _battleEnd;
+        private bool _mapScriptPending;
+        private bool _mapScriptRunning;
         private readonly PriorityQueue<uint, double>? _titleTimers;
         private readonly Dictionary<uint, LuaFunction> _timerCallbacks = new();
         private double _titleTime;
@@ -337,6 +354,12 @@ namespace Pal5.Core.Game
         /// <summary>Scripts invoked by another script through CallScript/Include.</summary>
         public IReadOnlySet<uint> NestedScripts => _nestedScripts;
         public bool Finished => Context.Finished || _coroutine == null;
+        /// <summary>
+        /// True while the deferred map initialization script is the active
+        /// coroutine. The frontend keeps the loading cover up for this one
+        /// synchronous resume so map actors exist before the first frame.
+        /// </summary>
+        public bool MapScriptRunning => _mapScriptRunning;
         public int ResumeCount { get; private set; }
         public int YieldCount { get; private set; }
 
@@ -359,6 +382,7 @@ namespace Pal5.Core.Game
             {
                 Context.SetSleep(0f);
                 Context.CompleteCameraLerp();
+                Context.CompleteCameraSe();
                 Context.CloseDialog();
                 Context.ResolveChoice(0);
             }
@@ -376,6 +400,7 @@ namespace Pal5.Core.Game
                     throw new InvalidDataException(count > 1 ? _results[1].ToString() : "Lua resume failed");
                 if (!_coroutine.CanResume)
                 {
+                    _mapScriptRunning = false;
                     ReleaseCoroutine();
                     // Finish the calling script's cleanup before resuming victory Lua.
                     if (_battleEnd != 0)
@@ -383,8 +408,19 @@ namespace Pal5.Core.Game
                         uint next = _battleEnd;
                         _battleEnd = 0;
                         if (!StartScript(next)) throw new InvalidDataException($"Missing battle end script {next}");
+                        return;
                     }
-                    else Context.MarkFinished();
+                    if (_mapScriptPending)
+                    {
+                        _mapScriptPending = false;
+                        uint setup = Context.MapScript;
+                        if (setup != 0 && StartScript(setup))
+                        {
+                            _mapScriptRunning = true;
+                            return;
+                        }
+                    }
+                    Context.MarkFinished();
                     return;
                 }
 
@@ -396,6 +432,7 @@ namespace Pal5.Core.Game
             catch (Exception e)
             {
                 Error = e;
+                _mapScriptRunning = false;
                 Console.Error.WriteLine($"[PAL5] script VM stopped: {e}");
                 ReleaseCoroutine();
                 Context.MarkFinished();
@@ -437,6 +474,22 @@ namespace Pal5.Core.Game
             LuaFunction chunk = LoadChunk(scriptId, out string name);
             Complete(_script.CallAsync(chunk, []));
             return _script.Environment[name];
+        }
+
+        private uint _randomState = 0x9E3779B9u;
+        private double NextRandomNumber(Arguments a)
+        {
+            int low = (int)a.Number(0);
+            int high = a.Count >= 2 ? (int)a.Number(1) : low;
+            if (high < low) (low, high) = (high, low);
+            if (high == low) return low;
+            uint state = _randomState;
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            _randomState = state;
+            ulong span = (ulong)((long)high - low + 1);
+            return low + (long)((ulong)state % span);
         }
 
         // PAL5 frequently omits optional numeric arguments. Preserve zero for
@@ -496,6 +549,7 @@ namespace Pal5.Core.Game
                 Register("global", "AddTimer", a =>
                     _titleTimers.Enqueue((uint)a.Number(1), _titleTime + Math.Max(0, a.Number(0))));
             }
+            else RegisterNumber("battle", "GetRndNumber", NextRandomNumber);
             Register("global", "Print", a =>
             {
                 if (_titleTimers == null) Context.Print(a.Get(0).ToString());
@@ -516,6 +570,8 @@ namespace Pal5.Core.Game
                 Context.GlobalCreateSe(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
             Register("global", "CreateSERot", a =>
                 Context.GlobalCreateSe(a.Number(0), a.Number(1), a.Number(2), a.Number(3), a.Number(4)));
+            Register("global", "CreateCameraSE", a => Context.CameraSeCreate(a.Number(0), a.Number(1)));
+            Register("global", "ClearCameraSE", _ => Context.CameraSeClear());
             Register("global", "ClearSE", a => Context.ClearSe(a.Count > 0 ? a.Number(0) : 0));
             Register("global", "PlaySoundLoop", a => Context.PlaySoundLoop(a.Number(0), a.Number(1)));
             Register("global", "SetSoundVolume", _ => { });
@@ -718,6 +774,9 @@ namespace Pal5.Core.Game
                 return new(ctx.Return());
             });
             env["__pal5_map_script"] = Number(_ => Context.MapScript);
+            env["__pal5_request_map_script"] = Number(_ => { _mapScriptPending = true; return 0; });
+            env["__pal5_camera_se_active"] = Number(a =>
+                Context.CameraSeActive(a.Count > 0 ? a.Number(0) : 0) ? 1 : 0);
             env["__pal5_load"] = new LuaFunction((ctx, _) =>
             {
                 uint id = (uint)ctx.GetArgument<double>(0);
@@ -791,6 +850,7 @@ namespace Pal5.Core.Game
                 }
                 var next = _script.CreateCoroutine(function);
                 ReleaseCoroutine();
+                _mapScriptRunning = false;
                 _battleEnd = 0;
                 _coroutine = next;
                 Error = null;

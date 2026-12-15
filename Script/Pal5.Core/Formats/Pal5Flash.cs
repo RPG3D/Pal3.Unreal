@@ -8,7 +8,8 @@ using Pal5.Core.Archive;
 
 public readonly record struct Pal5FlashCue(int Id, float Start);
 public readonly record struct Pal5FlashKey(float Time, float Alpha, float X, float Y, float Width, float Height);
-public sealed record Pal5FlashLayer(uint Sprite, uint Mask, int Depth, float Start, List<Pal5FlashKey> Keys);
+public sealed record Pal5FlashLayer(uint Sprite, uint Mask, int Depth, float Start, List<Pal5FlashKey> Keys,
+    System.Numerics.Vector3 Tint);
 
 /// <summary>Screen effects in the Steam SED table. Only the Flash tracks of
 /// group records are consumed. Particle and model cues have separate players.</summary>
@@ -75,6 +76,18 @@ public sealed class Pal5Flash
     public (float Duration, List<Pal5FlashCue> Cues) Group(int id) =>
         _groups.TryGetValue(id, out var group) ? group : (0, new());
 
+    private static float TransformNumber(string transform, string name, float fallback)
+    {
+        int start = transform.IndexOf(name, StringComparison.OrdinalIgnoreCase);
+        if (start < 0) return fallback;
+        int equals = transform.IndexOf('=', start + name.Length);
+        if (equals < 0) return fallback;
+        int end = equals + 1;
+        while (end < transform.Length && transform[end] is not (',' or ')' or ' ')) end++;
+        return float.TryParse(transform[(equals + 1)..end], NumberStyles.Float, CultureInfo.InvariantCulture,
+            out float value) && float.IsFinite(value) ? value : fallback;
+    }
+
     public IEnumerable<Pal5FlashLayer> Read(Pal5FlashCue cue)
     {
         if (!_files.TryGetValue(cue.Id, out var path) || !_vfs.Exists(path)) return [];
@@ -92,14 +105,26 @@ public sealed class Pal5Flash
             float bottom = Parse(reader.ReadLine()), top = Parse(reader.ReadLine());
             float right = Parse(reader.ReadLine()), left = Parse(reader.ReadLine());
             if (fields[4] == "99999999") continue;
+            // The final Flash field carries the colour transform. The poem
+            // glyph atlases are tinted to near-black by multipliers=0 plus a
+            // small red offset; the smoke plate keeps multipliers=1.
+            string transform = fields.Length > 9 ? fields[9] : string.Empty;
+            float Mul(string name) => TransformNumber(transform, name, 1f);
+            float Off(string name) => TransformNumber(transform, name, 0f);
+            float red = Math.Clamp(Mul("redMultiplier") + Off("redOffset") / 255f, 0f, 1f);
+            float green = Math.Clamp(Mul("greenMultiplier") + Off("greenOffset") / 255f, 0f, 1f);
+            float blue = Math.Clamp(Mul("blueMultiplier") + Off("blueOffset") / 255f, 0f, 1f);
             int depth = int.Parse(fields[3], CultureInfo.InvariantCulture);
             if (!layers.TryGetValue(depth, out var layer))
             {
                 uint mask = tag.Length > 3 && tag[2] == "4" ? uint.Parse(tag[3], CultureInfo.InvariantCulture) : 0;
-                layers.Add(depth, layer = new(uint.Parse(tag[1], CultureInfo.InvariantCulture), mask, depth, cue.Start, new()));
+                layers.Add(depth, layer = new(uint.Parse(tag[1], CultureInfo.InvariantCulture), mask, depth, cue.Start, new(),
+                    new System.Numerics.Vector3(red, green, blue)));
             }
             float time = cue.Start + (Parse(fields[4]) - 1) / 30f;
             if (time < 0 || (layer.Keys.Count > 0 && time <= layer.Keys[^1].Time)) continue;
+            // fields[5] already carries the frame alpha percentage (the
+            // exporter's alphaMultiplier is its normalized form).
             layer.Keys.Add(new(time, Parse(fields[5]) / 100, (left + right) / 2, (top + bottom) / 2,
                 right - left, bottom - top));
         }

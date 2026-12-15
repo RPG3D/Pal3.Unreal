@@ -17,18 +17,27 @@ internal sealed class Pal5ScreenEffect : IDisposable
     private readonly List<UTexture2D> _textures = new();
     private URuntimeJsonWidget? _overlay;
 
-    public static Pal5ScreenEffect? CreateTitle(Pal5GameData data, float scale) =>
-        Create(data, 943, scale, true);
+    private enum ScreenEffectKind { Title, MapName, CameraSe }
 
-    public static Pal5ScreenEffect? CreateMapName(Pal5GameData data, int id)
+    public static Pal5ScreenEffect? CreateTitle(Pal5GameData data, float scale) =>
+        Create(data, 943, scale, ScreenEffectKind.Title);
+
+    public static Pal5ScreenEffect? CreateMapName(Pal5GameData data, int id) =>
+        Create(data, id, ViewportScale(), ScreenEffectKind.MapName);
+
+    public static Pal5ScreenEffect? CreateCameraEffect(Pal5GameData data, int id) =>
+        Create(data, id, ViewportScale(), ScreenEffectKind.CameraSe);
+
+    private static float ViewportScale()
     {
         var size = UWidgetLayoutLibrary.ViewportSize;
-        float scale = (float)(Math.Min(size.X / 1440, size.Y / 900) / Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale));
-        return Create(data, id, scale, false);
+        return (float)(Math.Min(size.X / 1440, size.Y / 900) / Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale));
     }
 
-    private static Pal5ScreenEffect? Create(Pal5GameData data, int groupId, float scale, bool title)
+    private static Pal5ScreenEffect? Create(Pal5GameData data, int groupId, float scale, ScreenEffectKind kind)
     {
+        bool title = kind == ScreenEffectKind.Title;
+        bool mapName = kind == ScreenEffectKind.MapName;
         var result = new Pal5ScreenEffect();
         try
         {
@@ -45,8 +54,9 @@ internal sealed class Pal5ScreenEffect : IDisposable
                 // The atlas stored in uvlist wins over the Flash label. Two
                 // main location titles overflow changjingMC into changjingF.
                 var art = data.UvList.ResolveCard(tag) ?? throw new InvalidDataException($"Missing UV {tag}");
-                string name = Path.GetFileName(art.Atlas.Replace('\\', '/'));
-                var region = Pal5NativeTexture.Region(data, name,
+                string atlas = art.Atlas.Replace('\\', '/');
+                string name = Path.GetFileName(atlas);
+                var region = Pal5NativeTexture.Region(data, atlas,
                     new FVector4(art.U0, art.V0, art.U1 - art.U0, art.V1 - art.V0), true, result._textures, out var info)
                     ?? throw new InvalidDataException($"Invalid region {tag}");
                 if (!title && name.StartsWith("changjing", StringComparison.OrdinalIgnoreCase))
@@ -65,15 +75,25 @@ internal sealed class Pal5ScreenEffect : IDisposable
             void Sprite(Pal5FlashLayer layer, bool hideAtTransition = false)
             {
                 string id = $"sprite_{layer.Sprite}_{images.Count}";
-                var first = layer.Keys[0];
+                // PAL5Q keeps static poses until frame 900/3000 even though
+                // the screen-effect clip ends earlier. UMG rejects keys past
+                // the clip duration, so clip non-title layers to the SED time.
+                var keys = title ? layer.Keys : layer.Keys.Where(k => k.Time >= 0 && k.Time <= duration).ToList();
+                if (keys.Count == 0) return;
+                var first = keys[0];
                 if (first.Width <= 0 || first.Height <= 0) return;
                 images.Add((id, Region(layer.Sprite), layer.Mask == 0 ? null : Region(layer.Mask)));
-                children.Add(new JsonObject
+                var image = new JsonObject
                 {
                     ["type"]="image", ["id"]=id, ["anchor"]="center",
                     ["position"]=new JsonArray(first.X * scale, first.Y * scale),
                     ["size"]=new JsonArray(first.Width * scale, first.Height * scale)
-                });
+                };
+                // Only camera SED effects consume the Flash colour transform;
+                // map names/title art keep their previously verified tint.
+                if (kind == ScreenEffectKind.CameraSe)
+                    image["color"] = new JsonArray(layer.Tint.X, layer.Tint.Y, layer.Tint.Z, 1);
+                children.Add(image);
                 var opacity = new JsonArray();
                 var position = new JsonArray();
                 var size = new JsonArray();
@@ -82,10 +102,8 @@ internal sealed class Pal5ScreenEffect : IDisposable
                 visibility.Add(new JsonArray(first.Time, "HitTestInvisible"));
                 if (hideAtTransition) visibility.Add(new JsonArray(duration, "Collapsed"));
                 Track(id, "Visibility", visibility);
-                foreach (var k in layer.Keys)
+                foreach (var k in keys)
                 {
-                    // PAL5Q keeps static poses until frame 900 even though
-                    // the entrance ends at 16s. UMG rejects out-of-clip keys.
                     if (hideAtTransition && k.Time > duration) break;
                     opacity.Add(new JsonArray(k.Time, k.Alpha));
                     position.Add(new JsonArray(k.Time, new JsonArray((k.X - first.X) * scale, (k.Y - first.Y) * scale)));
@@ -146,7 +164,7 @@ internal sealed class Pal5ScreenEffect : IDisposable
                 foreach (var cue in cues)
                     foreach (var layer in data.Flash.Read(cue).OrderBy(l => l.Depth))
                         Sprite(layer);
-                if (!hasNameArt)
+                if (images.Count == 0 || (mapName && !hasNameArt))
                 {
                     result.Dispose();
                     return null;
@@ -160,7 +178,7 @@ internal sealed class Pal5ScreenEffect : IDisposable
             };
             string json = layout.ToJsonString();
             result._overlay = title ? URuntimeJsonWidgetLibrary.CreateJsonWidget(json, 210)
-                : URuntimeJsonWidgetLibrary.CreatePassiveJsonWidget(json, 105);
+                : URuntimeJsonWidgetLibrary.CreatePassiveJsonWidget(json, mapName ? 105 : 106);
             if (result._overlay == null) throw new InvalidOperationException("Cannot create effect overlay");
             foreach (var (id, sheet, mask) in images)
             {

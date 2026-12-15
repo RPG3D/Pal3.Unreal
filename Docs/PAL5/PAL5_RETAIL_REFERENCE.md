@@ -398,7 +398,8 @@ XML 的 Top 均为 393。原版顶点加回 D3D9 半像素后，完整单元 Y =
 
 ### 酒窖与区域事件
 
-- `map.AddEvent(x,z,radius,script,count,...)` 的第五项是后续参数数量。明州多扇门共用脚本 12037，参数 1 对应室内地图 112。已用 `check-saves` 验证保存还原后的带参跳转。普通移动只依赖 Lua 注册。供调试自动快进使用的分岔出口记在 `Pal5StoryPoint.DebugExit`。
+- `map.AddEvent(x,z,radius,script,count,...)` 的第五项是后续参数数量。明州多扇门共用脚本 12037，参数 1 对应室内地图 112。已用 `check-saves` 验证保存还原后的带参跳转。普通移动只依赖 Lua 注册。供调试自动快进使用的分岔出口记在 `Pal5Profile.ExitHints`（内部路由提示，不属于剧情点数据）。
+- 前传 SED 屏幕效果由 `global.CreateCameraSE(owner, sedGroupId, wait)` 触发（`Pal5Q.exe` 宿主同时导出 `WaitForCameraSE`/`ClearCameraSE`）；第三参 `1` 表示同步等待效果结束，省略则异步（可配 `WaitForCameraSE` 或手动等待 + `ClearCameraSE`）。章节诗词：`m001_9` 用 3890（`SETable.tb` 时长 50s，Flash cue 263 背景 + 542–551 即 `EXW_Chapter01_shi01..10`），`m005_3` 用 3891（552–559 第 6 章），`m011_8` 用 3892（560–570 第 11 章）。Flash 日志末列的 `red/green/blueMultiplier+Offset` 会把彩色字图压成近黑墨色，白烟底图保持乘数 1。
 - 任务 517 的盗酒事件 7017 位于 (2908,3621)，半径 60。任务 518 到达 (2150,1210) 半径 60 时，区域事件 30079 调用 7018 到灌木原野。平板实测脚下 (2203,1202) 已在范围内。使用编辑器定位到同一处，已从酒窖地图 11 进入地图 20 并接到任务 519。
 - 酒坛 1373 的 `n1373_touch`（10576）是主动调查，和区域 10577 的墙体复位是两种机制。主动调查与动态机关碰撞仍需单独实现。
 - 选项通过 `FName` 比较按钮编号，触屏另检查同一行的新按下和释放。用 `choice-pick Pal5_Dialog_Option_1` 验证返回，重新进入范围后用 `choice-pick PAL5_DIALOG_OPTION_0` 验证进入唐府。这两条命令只验证按钮名映射和脚本分支，不覆盖真机触摸。

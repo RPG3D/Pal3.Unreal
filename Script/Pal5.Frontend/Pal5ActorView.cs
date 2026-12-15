@@ -142,6 +142,10 @@ internal sealed class Pal5ActorView : IDisposable
 
     private void TryBind()
     {
+        // CPU mode must not create the runtime-skin scene proxy: its
+        // render-thread setup uploads buffers and dispatches the compute
+        // pose shader even when the component stays hidden.
+        if (!_skins.Enabled) return;
         if (_triedBind || _model.SkinJob is not { } job || job.Work is { IsCompleted: false }) return;
         _triedBind = true;
         if (_skins.Finish(job, ModelId) is not { } skin) return;

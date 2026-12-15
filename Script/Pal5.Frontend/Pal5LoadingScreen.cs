@@ -19,16 +19,22 @@ internal sealed class Pal5LoadingScreen : IDisposable
     private int _shownPercent = -1;
     private string? _detail;
 
-    private Pal5LoadingScreen(URuntimeJsonWidget widget, UTexture2D? texture, string title)
+    private Pal5LoadingScreen(URuntimeJsonWidget widget, UTexture2D? texture, string title, int mapId)
     {
         Widget = widget;
         _title = title;
         _texture = texture;
+        MapId = mapId;
     }
 
     public URuntimeJsonWidget Widget { get; }
+    public int MapId { get; }
 
-    public static Pal5LoadingScreen? Create(Pal5GameData data, Pal5Scene scene)
+    public static Pal5LoadingScreen? Create(Pal5GameData data, Pal5Scene scene) =>
+        Create(data, scene.MapId, scene.Name, scene.Info?.DisplayName);
+
+    public static Pal5LoadingScreen? Create(Pal5GameData data, int mapId, string sceneName,
+        string? displayName, int zOrder = 200)
     {
         FVector2D viewport = UWidgetLayoutLibrary.ViewportSize;
         double viewportScale = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
@@ -36,9 +42,9 @@ internal sealed class Pal5LoadingScreen : IDisposable
         float scale = Math.Clamp(logicalWidth / 1280f, 0.5f, 2f);
         bool useArt = Environment.GetEnvironmentVariable("PAL5_LOADING_ART") != "0";
         FRuntimeTextureInfo art = default;
-        UTexture2D? texture = useArt ? LoadArt(data, scene.Name, out art) : null;
+        UTexture2D? texture = useArt ? LoadArt(data, sceneName, out art) : null;
         UnrealSharp.Log.UnrealLogger.Log("Pal5",
-            $"[pal5] loading screen map={scene.Name} art={(texture == null ? "none" : art.Width + "x" + art.Height)} " +
+            $"[pal5] loading screen map={sceneName} art={(texture == null ? "none" : art.Width + "x" + art.Height)} " +
             $"texture={texture != null} viewport={viewport.X:0}x{viewport.Y:0} dpi={viewportScale:0.00} scale={scale:0.00}");
 
         float left = logicalWidth * 0.03f;
@@ -88,12 +94,12 @@ internal sealed class Pal5LoadingScreen : IDisposable
                 ["shadowColor"] = new JsonArray(1, 1, 1, 0.65),
             },
         };
-        string title = data.Config.MapName(scene.MapId) ?? scene.Info?.DisplayName ?? scene.Name;
+        string title = data.Config.MapName(mapId) ?? displayName ?? sceneName;
         URuntimeJsonWidget? infoWidget = URuntimeJsonWidgetLibrary.CreateJsonWidget(
             new JsonObject
             {
                 ["root"] = new JsonObject { ["type"] = "canvas", ["children"] = infoRoot },
-            }.ToJsonString(), 200);
+            }.ToJsonString(), zOrder);
         if (infoWidget == null)
         {
             UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", "[pal5] loading widget creation failed");
@@ -101,7 +107,7 @@ internal sealed class Pal5LoadingScreen : IDisposable
             return null;
         }
 
-        var screen = new Pal5LoadingScreen(infoWidget, texture, title);
+        var screen = new Pal5LoadingScreen(infoWidget, texture, title, mapId);
         if (texture != null)
         {
             (float u0, float v0, float u1, float v1) = CoverUv(art, viewport);
@@ -114,13 +120,18 @@ internal sealed class Pal5LoadingScreen : IDisposable
 
     public void SetProgress(float progress, string detail)
     {
-        // A later loading stage may report a smaller local fraction.
+        // A later loading stage may report a smaller local fraction. Limit a
+        // single update's visible jump so a fast first terrain step does not
+        // paint the screen already past 50%.
         progress = Math.Clamp(progress, 0f, 1f);
-        if (progress > _shownProgress)
+        float next = _shownProgress < 0f
+            ? 0f
+            : MathF.Min(progress, _shownProgress + 0.06f);
+        if (next > _shownProgress + 0.0001f || _shownProgress < 0f)
         {
-            _shownProgress = progress;
-            Widget.SetElementProgress("loading_progress", progress);
-            int percent = (int)MathF.Round(progress * 100f);
+            _shownProgress = next;
+            Widget.SetElementProgress("loading_progress", next);
+            int percent = (int)MathF.Round(next * 100f);
             if (percent != _shownPercent)
             {
                 _shownPercent = percent;
