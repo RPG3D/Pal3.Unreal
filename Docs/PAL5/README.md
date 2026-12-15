@@ -19,7 +19,7 @@
 4. 任务 513 回到苍木山后，沿山路下到青荷镇。去唐府还笛、到酒坊买酒，然后回唐府入口选择是否进入。
 5. 进入酒窖后先在酒坛附近触发盗酒剧情，任务 518 再到密道尽头的梯子。走进出口范围即可去灌木原野。
 
-左摇杆或 WASD 移动，自由移动时用右摇杆或 Q/R 转镜头。苍木山首段沿原版 `PathFile.pth` 的 `path1` 前进，狂风寨与猿啼峰使用自由移动和场景碰撞。路径控制点用于镜头和首段路线引导，当前没有自动寻路。
+左摇杆或 WASD 移动，自由移动时用右摇杆或 Q/R 转镜头；靠近可交互 NPC/恢复点时按 E、点击/触摸目标或点右下角「交互」按钮。对白直接点击对话框区域推进（无独立「继续」按钮，保留角色头像表情和文字描边）；休息点交互会弹出选项后进入原版休息脚本。苍木山首段沿原版 `PathFile.pth` 的 `path1` 前进，狂风寨与猿啼峰使用自由移动和场景碰撞。路径控制点用于镜头和首段路线引导，当前没有自动寻路。
 
 - `map.Change` 根据 `MapInfo.ini` 运行地图初始化脚本。`map.AddEvent` 保存每个区域的中心、半径、脚本编号和可选参数，进入范围后由原版 Lua 判断剧情条件。换图和读档时，出生点已在范围内的事件需要先离开再进入。地图事件无需逐图登记。由玩家主动调查的物件、野怪及支线仍未完整支持。
 - `player.Control` 记录控制权。Lua 执行、切图、对话期间暂停移动。出口脚本未再次调用 `Control` 时沿用之前的控制权。战斗从 `Config/Data/mstteam.xml` 查队伍的“结束脚本”，待本段 Lua 返回后再执行。当前物品数量随移植版存档保存。
@@ -126,3 +126,5 @@ Android 启动器分别从 `/sdcard/Download/PAL5/` 和 `/sdcard/Download/PAL5Q/
 - `Script/Pal5.Frontend`：UE 场景/角色/对白/镜头
 - `Script/Pal5.Cli`：headless 探针
 - `Script/Tools/make_pal5_materials.py`：`/Game/PAL5/Materials` 材质生成
+- 2026-12-15 前传主角 `b` 材质修复：`Pal5DffSurface` 区分底图 alpha 的光泽遮罩语义（`AlphaIsSpecularOnly`），前传夏侯瑾轩等主角恢复完整外袍与袖子；详见 [PAL5_RETAIL_REFERENCE](PAL5_RETAIL_REFERENCE.md#角色与场景物件材质--2026-12-14) 与 `check-prequel` / `check-actors`。
+- Android 打包：托管/UBT 增量解耦（2026-12-15，本地插件改造并已测试）：`Config/DefaultGame.ini` 新增 `+DirectoriesToAlwaysStageAsUFS=(Path="Managed/Android")`，由 UAT staging/IoStore 清单在打包时直接扫描 `Content/Managed/Android`；插件侧 `UnrealSharpCore.Build.cs` 不再把 `Publish/Android.stamp` 加入 `ExternalDependencies`，`DotNetRuntimeSDK.Build.cs` 不再为 Android 生成 `RuntimeDependencies` 托管文件/BCL 通配符，`PackageProjectMobile.cs` 发布时不再写 stamp 并把当前 Mono/CoreCLR BCL 拷入发布输出（同时删除 17MB `UnrealSharp.xml` 文档），`tools/ManagedModules/Program.cs` 只写工程自有 `.publish` 清单 hash、不碰 stamp。测试结果：内容发布后 `stamp` 未变化、`Build.bat SharpDemo Android Test` 为 0 action/无 native 编译，新增/删除 `Content/Managed/Android` 文件后打包分别进入/退出 staged manifest（探针文件验证），`UnrealSharp.xml` 不再打入包；`ArchivedBuilds/Android-Pal5Decouple-Test/SharpDemo-Android-Test-arm64.apk` 229,993,584 B / sha256 `f2d46604805101cc77c176d2ca1f97acdbf78cc00165e681544772901c8fc23b`。注：`Build.bat` 仍有本工程既有的 `UHT files changed` 失效日志（0 action，与 C# 发布无关）；iOS 保留旧 stamp 机制。

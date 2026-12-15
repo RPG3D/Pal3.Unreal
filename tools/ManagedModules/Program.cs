@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using GameHost.Contracts;
 using ManagedModules;
@@ -20,6 +22,12 @@ ManagedPackage.ValidateVerificationOptions(options);
 ManagedBuildPlan plan = ManagedBuildPlan.Create(root, args[0], options);
 string destination = plan.IsEditor ? Path.Combine(root, "Binaries/Managed", plan.TargetFramework) : Path.Combine(root, "Content/Managed", plan.Platform);
 if (options.ContainsKey("plan")) { Console.WriteLine(JsonSerializer.Serialize(new { plan, destination }, new JsonSerializerOptions { WriteIndented = true })); return; }
+string publishDestination = destination;
+string publishDirectory = Path.Combine(root, "Intermediate/UnrealSharp/Publish");
+// Project-owned publish manifest record. UBT never reads this file. Android
+// managed content is staged by UAT via DirectoriesToAlwaysStageAsUFS, so a
+// managed publish must not touch UBT's Android.stamp makefile dependency.
+string publishFlagPath = Path.Combine(publishDirectory, plan.Store + ".publish");
 if (!options.ContainsKey("verify"))
 {
     string engine = options.GetValueOrDefault("engine-root") ?? Environment.GetEnvironmentVariable("UE_ENGINE_ROOT") ?? throw new ArgumentException("--engine-root is required for the standard UAT build.");
@@ -65,13 +73,27 @@ var games = GameCatalogReader.ReadGames(File.ReadAllText(Path.Combine(root, Game
 ManagedPackage.Verify(destination, plan.IsEditor, games);
 if (!options.ContainsKey("verify"))
 {
-    string stamps = Path.Combine(root, "Intermediate/UnrealSharp/Publish");
-    Directory.CreateDirectory(stamps);
-    File.WriteAllText(Path.Combine(stamps, plan.Store + ".stamp"), Guid.NewGuid().ToString());
+    // Record the staged manifest for project diagnostics only; do not write
+    // Intermediate/UnrealSharp/Publish/<Store>.stamp. UBT no longer tracks it
+    // for Android, so managed publishes leave native incremental state intact.
+    string manifestAfter = Directory.Exists(publishDestination)
+        ? ManagedManifest(publishDestination) : string.Empty;
+    string manifestHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(manifestAfter)));
+    Directory.CreateDirectory(publishDirectory);
+    File.WriteAllText(publishFlagPath, manifestHash);
 }
 Console.WriteLine(options.ContainsKey("verify")
     ? "Verified startup layout only (configuration, architecture and backend not checked): " + destination
     : "Built and verified ordinary startup layout: " + destination);
+
+static string ManagedManifest(string directory)
+{
+    string[] files = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+        .Select(path => Path.GetRelativePath(directory, path).Replace('\\', '/'))
+        .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+    return string.Join("\n", files);
+}
 
 static void Run(string executable, IEnumerable<string> arguments, string directory)
 {
