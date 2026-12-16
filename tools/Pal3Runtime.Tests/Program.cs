@@ -127,13 +127,25 @@ foreach (var session in new[] {original, sideStory})
             Send(new TaskCompleteCommand("072"));
             Send(new TaskOpenCommand("074"));
         }
+        Check(game.Dialogue.AutoAdvance, "automatic dialogue enabled by default");
+        Send(new DialogueRenderTextCommand("silent"));
+        game.Update(.2f);
+        game.Update(2.99f);
+        Check(game.Dialogue.Text == "silent", "silent dialogue stays for three seconds");
+        game.Update(.02f);
+        game.Update(.2f);
+        Check(game.Dialogue.Text == "", "silent dialogue advances");
+        game.Dialogue.AutoAdvance = false;
         Send(new DialogueRenderTextCommand("test\\ntext"));
         game.Update(.2f);
-        Check(game.Dialogue.Text == "test\ntext", "dialogue text");
+        game.Update(4f);
+        Check(game.Dialogue.Text == "test\ntext", "manual dialogue waits");
         session.Input.RequestContinue();
         game.Update(.1f);
         game.Update(.2f);
+        game.Dialogue.AutoAdvance = true;
         Send(new DialogueAddSelectionsCommand(["1. yes", "2. no"]));
+        game.Update(4f);
         Check(game.Dialogue.ChoicePrompt == "test\ntext" && !game.Dialogue.TryChoose(2) &&
               game.Dialogue.TryChoose(1), "choice bounds");
         Send(new ScriptVarSetDialogueSelectionResultCommand(16));

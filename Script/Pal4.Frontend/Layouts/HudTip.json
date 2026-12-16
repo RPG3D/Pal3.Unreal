@@ -1,7 +1,7 @@
 {
   "root": { "type": "canvas", "children": [
     { "type": "richtext", "id": "tip", "anchor": "top_center",
-      "position": [0, 264], "size": [1100, 216], "fontSize": 31, "wrap": true,
+      "position": [0, 276], "size": [1150, 226], "fontSize": 32, "wrap": true,
       "align": "center", "color": [0.98, 1, 0.85, 1],
       "outlineSize": 3, "outlineColor": [0.02, 0.015, 0.01, 1],
       "shadowOffset": [1, 2], "shadowColor": [0, 0, 0, 0.85] }

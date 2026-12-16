@@ -70,7 +70,7 @@ internal static class Pal5RuntimeChecks
         Check(title.Dispatch("story", "back").Action == Pal5MenuAction.Saves, "title back");
         Check(menu.Dispatch("story", "back").Action == Pal5MenuAction.Main, "pause back");
 
-        story.AutoDialogue = true;
+        Check(story.AutoDialogue, "automatic dialogue enabled by default");
         context.UiDialog(1, 0, 0, 0, 0, 0);
         story.UpdateDialogue(2, false, true);
         story.UpdateDialogue(0.3f, false, false);
@@ -78,7 +78,7 @@ internal static class Pal5RuntimeChecks
         story.UpdateDialogue(0.11f, false, false);
         Check(!context.IsDialogOpen, "voice finished");
         context.UiDialog(1, 0, 0, 0, 0, 0);
-        story.UpdateDialogue(1.79f, false, false);
+        story.UpdateDialogue(2.99f, false, false);
         Check(context.IsDialogOpen, "unvoiced reading time");
         story.UpdateDialogue(0.02f, false, false);
         Check(!context.IsDialogOpen, "unvoiced advance");

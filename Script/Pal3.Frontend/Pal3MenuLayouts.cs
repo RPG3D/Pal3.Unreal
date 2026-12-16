@@ -5,8 +5,8 @@ namespace ManagedSharpDemo
 {
     internal static class Pal3SaveMenuLayout
     {
-        private const int RowHeight = 56;
-        private const int RowSpacing = 64;
+        private const int RowHeight = 59;
+        private const int RowSpacing = 67;
         private const int SlotWidth = 462;
         private const int ActionX = 533;
         private const int ActionWidth = 307;
@@ -31,7 +31,7 @@ namespace ManagedSharpDemo
                     {
                         new
                         {
-                            type = "border", anchor = "center", size = new[] { 868, 652 },
+                            type = "border", anchor = "center", size = new[] { 904, 682 },
                             color = new[] { 0.035, 0.055, 0.075, 0.98 },
                             child = new
                             {
@@ -62,14 +62,14 @@ namespace ManagedSharpDemo
 
         private static object Button(string id, int x, int y, int width, string text = "", string textKey = "") => new
         {
-            type = "button", id, text, textKey, fontSize = 24, position = new[] { x, y },
+            type = "button", id, text, textKey, fontSize = 25, position = new[] { x, y },
             size = new[] { width, RowHeight }, normalColor = ButtonColor
         };
 
         private static object Text(string id, string text, int x, int y, int width, int height, int fontSize,
             string textKey = "") => new
         {
-            type = "text", id, text, textKey, fontSize, align = "left", wrap = true, color = LabelColor,
+            type = "text", id, text, textKey, fontSize = fontSize + 1, align = "left", wrap = true, color = LabelColor,
             position = new[] { x, y }, size = new[] { width, height }
         };
     }
@@ -95,7 +95,7 @@ namespace ManagedSharpDemo
                     {
                         new
                         {
-                            type = "border", anchor = "center", size = new[] { 936, 652 },
+                            type = "border", anchor = "center", size = new[] { 974, 682 },
                             color = new[] { 0.035, 0.055, 0.075, 0.98 },
                             child = new
                             {
@@ -120,13 +120,13 @@ namespace ManagedSharpDemo
 
         private static object Text(string id, string text, int x, int y, int width, int height, int fontSize) => new
         {
-            type = "text", id, text, fontSize, align = "left", color = new[] { 0.96, 0.89, 0.74, 1.0 },
+            type = "text", id, text, fontSize = fontSize + 1, align = "left", color = new[] { 0.96, 0.89, 0.74, 1.0 },
             position = new[] { x, y }, size = new[] { width, height }
         };
 
         private static object Button(string id, string text, int x, int y, int width) => new
         {
-            type = "button", id, text, fontSize = 24, wrap = true, normalColor = new[] { 0.11, 0.22, 0.29, 1.0 },
+            type = "button", id, text, fontSize = 25, wrap = true, normalColor = new[] { 0.11, 0.22, 0.29, 1.0 },
             position = new[] { x, y }, size = new[] { width, 58 }
         };
     }

@@ -41,7 +41,8 @@ namespace Pal3.Game.GameSystems.Dialogue
         public IReadOnlyList<string> Choices { get; private set; } = [];
         public string ChoicePrompt => _choice == null ? "" : _lastText;
         public DialogueRenderActorAvatarCommand? ChoiceAvatar => _choice == null ? null : _lastAvatar;
-        public bool AutoAdvance { get; set; }
+        public bool AutoAdvance { get; set; } = true;
+        public bool Paused { get; set; }
 
         internal DialogueManager(Pal3StoryController story) => _story = story;
 
@@ -68,6 +69,7 @@ namespace Pal3.Game.GameSystems.Dialogue
 
         internal void Update(float dt)
         {
+            if (Paused || _choice != null) return;
             if (_line == null)
             {
                 if (!_queue.TryDequeue(out _line)) return;
@@ -82,7 +84,7 @@ namespace Pal3.Game.GameSystems.Dialogue
             {
                 if (line.Timed) _reactionTime += dt;
                 _readTime = AutoAdvance ? _readTime + dt : 0;
-                if (!_advance && _readTime < 2.5f + 0.04f * Text.Length) return;
+                if (!_advance && _readTime < 3f) return;
                 _advance = false;
                 _readTime = 0;
                 if (++_page < line.Pages.Length) Text = _lastText = line.Pages[_page];

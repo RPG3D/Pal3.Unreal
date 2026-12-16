@@ -35,8 +35,8 @@ internal sealed class Pal4Hud : IDisposable
             _widget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(MenuLayouts.LayoutFolder + "Pal4StoryHud.json", 85, false);
             if (Pal4TouchButtons.IsSupported)
             {
-                _widget?.SetElementRenderTranslation("story_progress", new FVector2D(-125, 0));
-                _widget?.SetElementRenderTranslation("task_hint", new FVector2D(-125, 0));
+                _widget?.SetElementRenderTranslation("story_progress", new FVector2D(-150, 0));
+                _widget?.SetElementRenderTranslation("task_hint", new FVector2D(-150, 0));
             }
         }
         catch (Exception error)

@@ -3051,7 +3051,7 @@ public partial class APal4Driver : AActor
                 dialogue.SetElementText(portraitLeft ? "text_left" : portraitRight ? "text_right" : "text",
                     Pal4DialogMarkup.ToUnrealMarkup(game.LastDialogText));
             }
-            game.IsDialogVoicePlaying = PlayDialogVoice(game.LastDialogVoice);
+            game.BeginDialogPlayback(PlayDialogVoice(game.LastDialogVoice));
         }
 
         if (_dialogWidget != null && _dialogVisible != game.IsDialogVisible)

@@ -22,9 +22,9 @@ internal static class SaveMenuLayout
         // Fit the larger design to small PIE/phone viewports. Bake font sizes
         // into JSON instead of render-scaling the text (which blurs glyphs).
         double scale = Math.Clamp(Math.Min((viewportWidth - 48) / PanelWidth,
-            (viewportHeight - 32) / 820), 0.25, 1);
+            (viewportHeight - 32) / 820), 0.25, 1.045);
         double[] Size(double x, double y) => [x * scale, y * scale];
-        int Font(int size) => Math.Max(12, (int)Math.Round(size * scale));
+        int Font(int size) => Math.Max(12, (int)Math.Round((size + 1) * Math.Min(1, scale)));
         object Text(string id, string text, int x, int y, int width, int height, int fontSize) => new
         {
             type = "text", id, text, fontSize = Font(fontSize), align = "left", wrap = true,

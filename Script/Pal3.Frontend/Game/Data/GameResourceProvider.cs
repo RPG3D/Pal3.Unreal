@@ -703,13 +703,9 @@ namespace Pal3.Game.Data
         // an endless preload coroutine waiting on a Unity ResourceRequest.
         public Func<int, GameEntity, GameEntity?>? SpawnEffect { get; set; }
 
-        public ITexture2D GetCursorTexture()
-        {
-            string cursorSpriteRelativePath = FileConstants.CursorSpriteFolderVirtualPath;
-            ITextureResourceProvider textureProvider = CreateTextureResourceProvider(cursorSpriteRelativePath);
-            ITexture2D cursorTexture = textureProvider.GetTexture($"jt.tga");
-            return cursorTexture;
-        }
+        // The HUD owns this cursor across scene-cache resets.
+        public ITexture2D GetCursorTexture() =>
+            CreateTextureResourceProvider(FileConstants.CursorSpriteFolderVirtualPath, useCache: false).GetTexture("jt.tga");
 
         internal void ClearSceneCaches()
         {

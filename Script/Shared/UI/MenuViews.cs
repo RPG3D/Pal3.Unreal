@@ -25,6 +25,8 @@ internal static class MenuLayouts
         var viewport = UWidgetLayoutLibrary.ViewportSize;
         double scale = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
         string layout = CeguiLayoutTranslator.Translate(xml, theme, viewport.X / scale, viewport.Y / scale);
+        if (xmlFile == "Pal4GameMenu.xml")
+            layout = PresentationLayout.FitPause(layout, viewport.X / scale, viewport.Y / scale);
         return URuntimeJsonWidgetLibrary.CreateJsonWidget(layout, zOrder)
             ?? throw new InvalidOperationException($"Cannot open layout '{xmlFile}'.");
     }

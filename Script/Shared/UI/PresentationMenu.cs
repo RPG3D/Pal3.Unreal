@@ -1,4 +1,5 @@
 using Pal.UI;
+using UnrealSharp.SharpDemo;
 using UnrealSharp.Engine;
 using UnrealSharp.RuntimeWidgetLayout;
 using UnrealSharp.UMG;
@@ -20,7 +21,7 @@ internal sealed class PresentationMenu : IDisposable
     private readonly AudioLevels _settings;
     private readonly Action _audioChanged;
     private readonly PalTouchStick _stick;
-    private readonly bool _mobile = UGameplayStatics.PlatformName is "Android" or "IOS";
+    private static readonly bool _mobile = UGameplayStatics.PlatformName is "Android" or "IOS";
     private float _mobileScale;
     private (int Width, int Height, float Scale)? _shownResolution;
     private bool _disposed;
@@ -35,10 +36,21 @@ internal sealed class PresentationMenu : IDisposable
     }
 
     public static PresentationMenu? TryCreate(AudioLevels settings, Action audioChanged,
-        PalTouchStick stick)
+        PalTouchStick stick, bool separateEffects = false)
     {
-        URuntimeJsonWidget? widget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(LayoutPath, 110, true);
+        if (!UProjectFileLibrary.ReadText(Path.Combine(UProjectFileLibrary.ProjectDirectory, LayoutPath), out string json))
+            return null;
+        var viewport = UWidgetLayoutLibrary.ViewportSize;
+        double dpi = Math.Max(.001, UWidgetLayoutLibrary.ViewportScale);
+        var layout = PresentationLayout.Arrange(json, viewport.X / dpi, viewport.Y / dpi, _mobile, PalTouchStick.IsSupported);
+        URuntimeJsonWidget? widget = URuntimeJsonWidgetLibrary.CreateJsonWidget(layout, 150);
         if (widget == null) return null;
+        if (separateEffects)
+        {
+            widget.SetElementText("pal4_audio_bgm_label", "音乐");
+            widget.SetElementText("pal4_audio_voice_label", "音效");
+            widget.SetElementText("pal4_presentation_status", "音量与图形设置仅在本次运行内生效");
+        }
         var menu = new PresentationMenu(widget, settings, audioChanged, stick);
         menu.RefreshAudio();
         menu.RefreshGraphics();
@@ -165,13 +177,11 @@ internal sealed class PresentationMenu : IDisposable
     private void RefreshStick()
     {
         bool supported = PalTouchStick.IsSupported;
-        _widget.SetElementVisible("pal4_presentation_stick_label", supported);
-        _widget.SetElementVisible("pal4_presentation_stick_toggle", supported);
         if (!supported) return;
 
         _widget.SetElementText("pal4_presentation_stick_toggle",
-            _stick.Hidden ? "摇杆显隐 · 隐藏" : "摇杆显隐 · 显示");
-        SetChoice("pal4_presentation_stick_toggle", !_stick.Hidden);
+            _stick.Hidden ? "已开启 · 点击显示摇杆" : "已关闭 · 点击隐藏摇杆");
+        SetChoice("pal4_presentation_stick_toggle", _stick.Hidden);
     }
 
     private void RefreshGraphics()
@@ -201,10 +211,6 @@ internal sealed class PresentationMenu : IDisposable
             0 => "关闭", 1 => "开启", _ => "默认"
         });
 
-        _widget.SetElementVisible("pal4_presentation_scale_1", _mobile);
-        _widget.SetElementVisible("pal4_presentation_scale_2", _mobile);
-        _widget.SetElementVisible("pal4_presentation_inset_off", _mobile);
-        _widget.SetElementVisible("pal4_presentation_inset_on", _mobile);
         if (_mobile)
         {
             _mobileScale = SystemLibrary.GetConsoleVariableFloatValue(MobileScale);
@@ -214,10 +220,6 @@ internal sealed class PresentationMenu : IDisposable
             SetChoice("pal4_presentation_inset_off", !inset);
             SetChoice("pal4_presentation_inset_on", inset);
             _widget.SetElementText("pal4_presentation_inset_value", inset ? "开启" : "关闭");
-        }
-        else
-        {
-            _widget.SetElementText("pal4_presentation_inset_value", "仅移动端");
         }
 
         RefreshResolution();
@@ -230,8 +232,8 @@ internal sealed class PresentationMenu : IDisposable
         if (resolution == _shownResolution) return;
 
         _shownResolution = resolution;
-        string mode = !_mobile ? "仅移动端" : _mobileScale > 0f ? $"{_mobileScale:0.##}×" : "原生";
-        _widget.SetElementText("pal4_presentation_scale_value", $"{mode} · {resolution.Width}×{resolution.Height}");
+        string mode = _mobile ? (_mobileScale > 0f ? $"{_mobileScale:0.##}× · " : "原生 · ") : "";
+        _widget.SetElementText("pal4_presentation_scale_value", $"{mode}{resolution.Width}×{resolution.Height}");
     }
 
     private void SetChoice(string id, bool selected) => _widget.SetElementRenderOpacity(id, selected ? 1f : 0.58f);

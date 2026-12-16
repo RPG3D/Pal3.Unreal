@@ -330,6 +330,10 @@ namespace ManagedSharpDemo
             }
         }
 
+        public bool ConsumeDialogueTap() =>
+            _dialogue != null && Pal3UiLayout.ConsumeClick(_dialogue) == "dialog_advance_area" &&
+            _lastDialogue.Length != 0 && !_lastDialogueWasChoice;
+
         private void UpdateDialogue()
         {
             bool choosing = DialoguePresentation.Choices.Count > 0;
@@ -360,7 +364,7 @@ namespace ManagedSharpDemo
             _lastDialogueWasChoice = choosing;
 
             string textId = portrait == null ? "plain" : portrait.RightAligned ? "withRight" : "withLeft";
-            _dialogue.SetElementVisible("keyboard_continue", !choosing && !PalTouchStick.IsSupported);
+            _dialogue.SetElementVisible("dialog_advance_area", !choosing);
             _dialogue.SetElementVisible("plainScroll", textId == "plain");
             _dialogue.SetElementVisible("withLeftScroll", textId == "withLeft");
             _dialogue.SetElementVisible("withRightScroll", textId == "withRight");

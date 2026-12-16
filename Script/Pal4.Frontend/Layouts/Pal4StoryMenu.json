@@ -6,8 +6,8 @@
         "type": "border",
         "anchor": "center",
         "size": [
-          943,
-          644
+          985,
+          673
         ],
         "color": [
           0.04,
@@ -22,41 +22,41 @@
               "type": "text",
               "id": "story_title",
               "text": "选择剧情点",
-              "fontSize": 34,
+              "fontSize": 35,
               "position": [
-                41,
-                25
+                43,
+                26
               ],
               "size": [
-                460,
-                51
+                481,
+                53
               ]
             },
             {
               "type": "text",
               "id": "story_page",
-              "fontSize": 23,
+              "fontSize": 24,
               "align": "right",
               "position": [
-                702,
-                32
+                734,
+                33
               ],
               "size": [
-                200,
-                41
+                209,
+                43
               ]
             },
             {
               "type": "button",
               "id": "story_0",
-              "fontSize": 25,
+              "fontSize": 26,
               "position": [
-                41,
-                90
+                43,
+                94
               ],
               "size": [
-                860,
-                46
+                899,
+                48
               ],
               "normalColor": [
                 0.12,
@@ -74,14 +74,14 @@
             {
               "type": "button",
               "id": "story_1",
-              "fontSize": 25,
+              "fontSize": 26,
               "position": [
-                41,
-                140
+                43,
+                146
               ],
               "size": [
-                860,
-                46
+                899,
+                48
               ],
               "normalColor": [
                 0.12,
@@ -99,14 +99,14 @@
             {
               "type": "button",
               "id": "story_2",
-              "fontSize": 25,
+              "fontSize": 26,
               "position": [
-                41,
-                191
+                43,
+                200
               ],
               "size": [
-                860,
-                46
+                899,
+                48
               ],
               "normalColor": [
                 0.12,
@@ -124,14 +124,14 @@
             {
               "type": "button",
               "id": "story_3",
-              "fontSize": 25,
+              "fontSize": 26,
               "position": [
-                41,
-                241
+                43,
+                252
               ],
               "size": [
-                860,
-                46
+                899,
+                48
               ],
               "normalColor": [
                 0.12,
@@ -149,14 +149,14 @@
             {
               "type": "button",
               "id": "story_4",
-              "fontSize": 25,
+              "fontSize": 26,
               "position": [
-                41,
-                292
+                43,
+                305
               ],
               "size": [
-                860,
-                46
+                899,
+                48
               ],
               "normalColor": [
                 0.12,
@@ -174,14 +174,14 @@
             {
               "type": "button",
               "id": "story_5",
-              "fontSize": 25,
+              "fontSize": 26,
               "position": [
-                41,
-                343
+                43,
+                358
               ],
               "size": [
-                860,
-                46
+                899,
+                48
               ],
               "normalColor": [
                 0.12,
@@ -199,14 +199,14 @@
             {
               "type": "button",
               "id": "story_6",
-              "fontSize": 25,
+              "fontSize": 26,
               "position": [
-                41,
-                393
+                43,
+                411
               ],
               "size": [
-                860,
-                46
+                899,
+                48
               ],
               "normalColor": [
                 0.12,
@@ -224,14 +224,14 @@
             {
               "type": "button",
               "id": "story_7",
-              "fontSize": 25,
+              "fontSize": 26,
               "position": [
-                41,
-                444
+                43,
+                464
               ],
               "size": [
-                860,
-                46
+                899,
+                48
               ],
               "normalColor": [
                 0.12,
@@ -249,15 +249,15 @@
             {
               "type": "text",
               "id": "story_error",
-              "fontSize": 21,
+              "fontSize": 22,
               "wrap": true,
               "position": [
-                41,
-                497
+                43,
+                519
               ],
               "size": [
-                860,
-                51
+                899,
+                53
               ],
               "color": [
                 1,
@@ -270,14 +270,14 @@
               "type": "button",
               "id": "story_prev",
               "text": "上一页",
-              "fontSize": 25,
+              "fontSize": 26,
               "position": [
-                41,
-                559
+                43,
+                584
               ],
               "size": [
-                172,
-                55
+                180,
+                57
               ],
               "normalColor": [
                 0.17,
@@ -290,14 +290,14 @@
               "type": "button",
               "id": "story_next",
               "text": "下一页",
-              "fontSize": 25,
+              "fontSize": 26,
               "position": [
-                230,
-                559
+                240,
+                584
               ],
               "size": [
-                172,
-                55
+                180,
+                57
               ],
               "normalColor": [
                 0.17,
@@ -310,14 +310,14 @@
               "type": "button",
               "id": "story_close",
               "text": "返回",
-              "fontSize": 25,
+              "fontSize": 26,
               "position": [
-                729,
-                559
+                762,
+                584
               ],
               "size": [
-                172,
-                55
+                180,
+                57
               ],
               "normalColor": [
                 0.17,

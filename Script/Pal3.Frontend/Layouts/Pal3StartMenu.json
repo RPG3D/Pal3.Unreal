@@ -7,14 +7,14 @@
         "type": "image",
         "id": "menu_logo",
         "anchor": "bottom_left",
-        "position": [24, -24],
-        "size": [500, 253],
+        "position": [25, -25],
+        "size": [522, 264],
         "preserveAspect": true
       },
       {
         "type": "border",
         "anchor": "center",
-        "size": [868, 652],
+        "size": [907, 681],
         "color": [0.035, 0.055, 0.075, 0.70],
         "child": {
           "type": "canvas",
@@ -28,47 +28,47 @@
                   "type": "canvas",
                   "id": "home_page",
                   "children": [
-                    {"type": "text", "id": "home_title", "text": "仙剑奇侠传三", "textKey": "game.title", "fontSize": 36, "align": "left", "position": [28, 20], "size": [812, 56], "color": [0.96, 0.89, 0.74, 1]},
-                    {"type": "text", "id": "home_hint", "text": "开始游戏后按 Tab 打开菜单", "textKey": "menu.hint_keyboard_title", "fontSize": 22, "position": [28, 78], "size": [560, 36], "color": [0.96, 0.89, 0.74, 1]},
-                    {"type": "button", "id": "diagnostics", "text": "诊断面板", "textKey": "menu.diagnostics", "fontSize": 24, "position": [28, 134], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "auto", "text": "自动推进对白", "textKey": "menu.auto", "fontSize": 24, "position": [441, 134], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "new", "text": "开始新游戏", "textKey": "menu.new", "fontSize": 24, "position": [28, 232], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "saves", "text": "存档与读档", "textKey": "menu.saves", "fontSize": 24, "position": [441, 232], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "scenes", "text": "切换 PAL3 场景", "textKey": "menu.scenes", "fontSize": 24, "position": [28, 302], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "story", "text": "从指定剧情开始", "textKey": "menu.story", "fontSize": 24, "position": [441, 302], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "presentation", "text": "表现设置", "textKey": "menu.presentation", "fontSize": 24, "position": [28, 384], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "maze_entrance", "text": "迷宫入口", "textKey": "menu.maze_entrance", "fontSize": 24, "position": [28, 454], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "maze_exit", "text": "迷宫出口或剧情点", "textKey": "menu.maze_exit", "fontSize": 24, "position": [441, 454], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "variant", "text": "游戏版本 · PAL3", "textKey": "menu.variant_state", "fontSize": 24, "position": [28, 513], "size": [812, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "exit_host", "text": "返回游戏列表", "textKey": "host.back_to_list", "fontSize": 24, "position": [28, 572], "size": [596, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "resume", "text": "返回游戏", "textKey": "common.resume", "fontSize": 24, "position": [650, 572], "size": [190, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "language", "text": "English", "textKey": "menu.language", "fontSize": 24, "position": [441, 384], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "canvas", "id": "scene_scan_spinner", "position": [380, 317], "size": [30, 30]}
+                    {"type": "text", "id": "home_title", "text": "仙剑奇侠传三", "textKey": "game.title", "fontSize": 37, "align": "left", "position": [29, 21], "size": [849, 59], "color": [0.96, 0.89, 0.74, 1]},
+                    {"type": "text", "id": "home_hint", "text": "开始游戏后按 Tab 打开菜单", "textKey": "menu.hint_keyboard_title", "fontSize": 23, "position": [29, 82], "size": [585, 38], "color": [0.96, 0.89, 0.74, 1]},
+                    {"type": "button", "id": "diagnostics", "text": "诊断面板", "textKey": "menu.diagnostics", "fontSize": 25, "position": [29, 140], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "auto", "text": "自动对话", "textKey": "menu.auto", "fontSize": 25, "position": [461, 140], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "new", "text": "开始新游戏", "textKey": "menu.new", "fontSize": 25, "position": [29, 242], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "saves", "text": "存档与读档", "textKey": "menu.saves", "fontSize": 25, "position": [461, 242], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "scenes", "text": "切换 PAL3 场景", "textKey": "menu.scenes", "fontSize": 25, "position": [29, 316], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "story", "text": "从指定剧情开始", "textKey": "menu.story", "fontSize": 25, "position": [461, 316], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "presentation", "text": "表现设置", "textKey": "menu.presentation", "fontSize": 25, "position": [29, 401], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "maze_entrance", "text": "迷宫入口", "textKey": "menu.maze_entrance", "fontSize": 25, "position": [29, 474], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "maze_exit", "text": "迷宫出口或剧情点", "textKey": "menu.maze_exit", "fontSize": 25, "position": [461, 474], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "variant", "text": "游戏版本 · PAL3", "textKey": "menu.variant_state", "fontSize": 25, "position": [29, 536], "size": [849, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "exit_host", "text": "返回游戏列表", "textKey": "host.back_to_list", "fontSize": 25, "position": [29, 598], "size": [623, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "resume", "text": "返回游戏", "textKey": "common.resume", "fontSize": 25, "position": [679, 598], "size": [199, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "language", "text": "English", "textKey": "menu.language", "fontSize": 25, "position": [461, 401], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "canvas", "id": "scene_scan_spinner", "position": [397, 331], "size": [31, 31]}
                   ]
                 },
                 {
                   "type": "canvas",
                   "id": "story_page",
                   "children": [
-                    {"type": "text", "text": "从指定剧情开始", "textKey": "menu.story", "fontSize": 36, "align": "left", "position": [28, 20], "size": [812, 56], "color": [0.96, 0.89, 0.74, 1]},
-                    {"type": "text", "text": "载入该段剧情对应的地图、进度与队伍", "textKey": "menu.story_hint", "fontSize": 22, "position": [28, 78], "size": [812, 36], "color": [0.96, 0.89, 0.74, 1]},
-                    {"type": "button", "id": "story_0", "text": "剧情 1", "fontSize": 24, "position": [28, 133], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "story_1", "text": "剧情 2", "fontSize": 24, "position": [441, 133], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "story_2", "text": "剧情 3", "fontSize": 24, "position": [28, 203], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "story_3", "text": "剧情 4", "fontSize": 24, "position": [441, 203], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "story_4", "text": "剧情 5", "fontSize": 24, "position": [28, 273], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "story_5", "text": "剧情 6", "fontSize": 24, "position": [441, 273], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "story_6", "text": "剧情 7", "fontSize": 24, "position": [28, 343], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "story_7", "text": "剧情 8", "fontSize": 24, "position": [441, 343], "size": [399, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "prev", "text": "上一页", "textKey": "common.previous", "fontSize": 24, "position": [28, 440], "size": [140, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "text", "id": "story_page_number", "text": "1 / 1", "fontSize": 20, "position": [175, 455], "size": [126, 31], "color": [0.96, 0.89, 0.74, 1]},
-                    {"type": "button", "id": "next", "text": "下一页", "textKey": "common.next", "fontSize": 24, "position": [700, 440], "size": [140, 59], "normalColor": [0.11, 0.22, 0.29, 1]},
-                    {"type": "button", "id": "story_back", "text": "返回", "textKey": "common.back", "fontSize": 24, "position": [650, 572], "size": [190, 59], "normalColor": [0.11, 0.22, 0.29, 1]}
+                    {"type": "text", "text": "从指定剧情开始", "textKey": "menu.story", "fontSize": 37, "align": "left", "position": [29, 21], "size": [849, 59], "color": [0.96, 0.89, 0.74, 1]},
+                    {"type": "text", "text": "载入该段剧情对应的地图、进度与队伍", "textKey": "menu.story_hint", "fontSize": 23, "position": [29, 82], "size": [849, 38], "color": [0.96, 0.89, 0.74, 1]},
+                    {"type": "button", "id": "story_0", "text": "剧情 1", "fontSize": 25, "position": [29, 139], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "story_1", "text": "剧情 2", "fontSize": 25, "position": [461, 139], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "story_2", "text": "剧情 3", "fontSize": 25, "position": [29, 212], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "story_3", "text": "剧情 4", "fontSize": 25, "position": [461, 212], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "story_4", "text": "剧情 5", "fontSize": 25, "position": [29, 285], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "story_5", "text": "剧情 6", "fontSize": 25, "position": [461, 285], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "story_6", "text": "剧情 7", "fontSize": 25, "position": [29, 358], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "story_7", "text": "剧情 8", "fontSize": 25, "position": [461, 358], "size": [417, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "prev", "text": "上一页", "textKey": "common.previous", "fontSize": 25, "position": [29, 460], "size": [146, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "text", "id": "story_page_number", "text": "1 / 1", "fontSize": 21, "position": [183, 475], "size": [132, 32], "color": [0.96, 0.89, 0.74, 1]},
+                    {"type": "button", "id": "next", "text": "下一页", "textKey": "common.next", "fontSize": 25, "position": [732, 460], "size": [146, 62], "normalColor": [0.11, 0.22, 0.29, 1]},
+                    {"type": "button", "id": "story_back", "text": "返回", "textKey": "common.back", "fontSize": 25, "position": [679, 598], "size": [199, 62], "normalColor": [0.11, 0.22, 0.29, 1]}
                   ]
                 }
               ]
             },
-            {"type": "text", "id": "menu_status", "text": "", "fontSize": 22, "align": "left", "wrap": true, "position": [28, 583], "size": [596, 48], "color": [0.96, 0.89, 0.74, 1], "zorder": 1}
+            {"type": "text", "id": "menu_status", "text": "", "fontSize": 23, "align": "left", "wrap": true, "position": [29, 609], "size": [623, 50], "color": [0.96, 0.89, 0.74, 1], "zorder": 1}
           ]
         }
       }

@@ -11,13 +11,13 @@ namespace ManagedSharpDemo
     internal sealed class Pal3DialogueChoices : IDisposable
     {
         private const int MaxPageSize = 4;
-        private const int PanelWidth = 800;
+        private const int PanelWidth = 840;
         private const int Inset = 24;
-        private const int RowHeight = 80;
+        private const int RowHeight = 84;
         private const int RowGap = 16;
         private const int PageButtonHeight = 64;
-        // Pal3Dialogue.json reserves 228 px plus a 24 px bottom margin.
-        private const int DialogueOffset = 228 + 24 + RowGap;
+        // Pal3Dialogue.json reserves 252 px plus a 24 px bottom margin.
+        private const int DialogueOffset = 252 + 24 + RowGap;
         private IReadOnlyList<string>? _choices;
         private URuntimeJsonWidget? _widget;
         private int _page;
@@ -126,7 +126,7 @@ namespace ManagedSharpDemo
 
         private static object Button(string id, string text, int x, int y, int width, int height = RowHeight) => new
         {
-            type = "button", id, text, fontSize = 24, wrap = true,
+            type = "button", id, text, fontSize = 25, wrap = true,
             position = new[] { x, y }, size = new[] { width, height },
             normalColor = new[] { 0.11, 0.22, 0.29, 1.0 },
             hoverColor = new[] { 0.18, 0.36, 0.43, 1.0 }

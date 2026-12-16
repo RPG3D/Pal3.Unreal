@@ -24,7 +24,7 @@
     },
     "pal4_menu_heading": {
       "textKey": "pal4.menu.heading",
-      "fontSize": 40,
+      "fontSize": 41,
       "align": "center",
       "color": [
         0.94,
@@ -35,7 +35,7 @@
     },
     "pal4_menu_auto": {
       "textKey": "pal4.menu.auto_on",
-      "fontSize": 32,
+      "fontSize": 33,
       "color": [
         0.86,
         0.9,
@@ -62,7 +62,7 @@
       ]
     },
     "pal4_menu_diagnostics": {
-      "fontSize": 32,
+      "fontSize": 33,
       "color": [
         0.86,
         0.9,
@@ -90,7 +90,7 @@
     },
     "pal4_menu_saves": {
       "textKey": "menu.saves",
-      "fontSize": 32,
+      "fontSize": 33,
       "color": [
         0.86,
         0.9,
@@ -117,7 +117,7 @@
       ]
     },
     "pal4_menu_story": {
-      "fontSize": 32,
+      "fontSize": 33,
       "color": [
         0.86,
         0.9,
@@ -144,7 +144,7 @@
       ]
     },
     "pal4_menu_maze": {
-      "fontSize": 32,
+      "fontSize": 33,
       "color": [
         0.86,
         0.9,
@@ -171,7 +171,7 @@
       ]
     },
     "pal4_menu_audio": {
-      "fontSize": 32,
+      "fontSize": 33,
       "color": [
         0.86,
         0.9,
@@ -199,7 +199,7 @@
     },
     "pal4_menu_resume": {
       "textKey": "common.resume",
-      "fontSize": 32,
+      "fontSize": 33,
       "color": [
         0.86,
         0.9,
@@ -226,7 +226,7 @@
       ]
     },
     "pal4_menu_mainmenu": {
-      "fontSize": 32,
+      "fontSize": 33,
       "color": [
         0.86,
         0.9,

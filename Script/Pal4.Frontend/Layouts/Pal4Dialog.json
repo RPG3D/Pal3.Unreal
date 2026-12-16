@@ -7,11 +7,11 @@
         "anchor": "bottom_center",
         "position": [
           0,
-          -24
+          -25
         ],
         "size": [
-          1280,
-          252
+          1338,
+          263
         ],
         "color": [
           0,
@@ -26,17 +26,17 @@
               "type": "scrollbox",
               "id": "scroll",
               "position": [
-                30,
-                30
+                31,
+                31
               ],
               "size": [
-                1220,
-                182
+                1275,
+                190
               ],
               "child": {
                 "type": "richtext",
                 "id": "text",
-                "fontSize": 26,
+                "fontSize": 27,
                 "align": "left",
                 "wrap": true,
                 "color": [
@@ -68,17 +68,17 @@
               "type": "scrollbox",
               "id": "scroll_left",
               "position": [
-                324,
-                30
+                339,
+                31
               ],
               "size": [
-                920,
-                182
+                961,
+                190
               ],
               "child": {
                 "type": "richtext",
                 "id": "text_left",
-                "fontSize": 26,
+                "fontSize": 27,
                 "align": "left",
                 "wrap": true,
                 "color": [
@@ -110,17 +110,17 @@
               "type": "scrollbox",
               "id": "scroll_right",
               "position": [
-                30,
-                30
+                31,
+                31
               ],
               "size": [
-                920,
-                182
+                961,
+                190
               ],
               "child": {
                 "type": "richtext",
                 "id": "text_right",
-                "fontSize": 26,
+                "fontSize": 27,
                 "align": "left",
                 "wrap": true,
                 "color": [
@@ -158,10 +158,10 @@
                 0
               ],
               "size": [
-                1280,
-                252
+                1338,
+                263
               ],
-              "fontSize": 20,
+              "fontSize": 21,
               "color": [
                 1,
                 1,

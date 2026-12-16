@@ -27,7 +27,7 @@ public sealed class Pal5StoryController : IDisposable
     public Pal5ScriptContext Context => Director.Context;
     public Pal5GameData Data => Context.Data;
     public Pal5SaveSlots Saves { get; }
-    public bool AutoDialogue { get; set; }
+    public bool AutoDialogue { get; set; } = true;
     public bool AutoStory { get; private set; }
     public float DialogSeconds { get; set; }
     public bool CanSave => Director.Error == null && Context.CanSave;
@@ -204,7 +204,7 @@ public sealed class Pal5StoryController : IDisposable
         }
         if (_hadVoice) _afterVoice += dt;
         bool expired = DialogSeconds > 0 && _readTime >= DialogSeconds;
-        bool auto = AutoDialogue && (_hadVoice ? _afterVoice >= 0.4f : _readTime >= 1.8f);
+        bool auto = AutoDialogue && (_hadVoice ? _afterVoice >= 0.4f : _readTime >= 3f);
         if (!advance && !expired && !auto) return;
         Context.AdvanceDialog();
         _line = null;

@@ -137,6 +137,7 @@ namespace ManagedSharpDemo
             GameEntityScriptRuntime.BeginFrame(deltaTime);
             if (Pal3Boot.IsGameReady)
             {
+                Pal3Boot.Game.Story.Dialogue.Paused = _startMenu.IsOpen;
                 try { Pal3Boot.Game.Tick(deltaTime); }
                 catch (Exception error) { Pal3.Presentation.Debug.LogError($"PAL3 game update: {error}"); }
             }
@@ -248,6 +249,10 @@ namespace ManagedSharpDemo
                 return "{\"ok\":true}";
             }
 
+            if (string.Equals(command, "menu", StringComparison.OrdinalIgnoreCase))
+                return _startMenu.MenuAction(argument.ToLowerInvariant())
+                    ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"Unavailable menu action\"}";
+
             return _automation.ExecuteRemote(command, argument, CloseStartMenu);
         }
 
@@ -280,6 +285,7 @@ namespace ManagedSharpDemo
             bool gameplayEnabled = !menuHasInput && Pal3Boot.HasPlayerControl();
             bool cameraEnabled = gameplayEnabled && Pal3Boot.Game.Camera.CanRotateByUser;
             var touch = _touchStick.Tick(pc, gameplayEnabled, cameraEnabled);
+            bool dialogueTap = _hud.ConsumeDialogueTap();
             var actions = Pal3Boot.InputActions;
             if (actions == null) return;
 
@@ -314,7 +320,7 @@ namespace ManagedSharpDemo
             }
             else if (!menuHasInput)
             {
-                if (touchClick == Pal3TouchButtons.Continue ||
+                if (dialogueTap || touchClick == Pal3TouchButtons.Continue ||
                     pc.WasInputKeyJustPressed(UnrealSharp.InputCore.Keys.SpaceBar) ||
                     pc.WasInputKeyJustPressed(UnrealSharp.InputCore.Keys.Enter))
                 {

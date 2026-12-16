@@ -99,7 +99,9 @@ MyGame.exe -debughangdetection -log
 
 ## 6. PAL3 主菜单布局
 
-主菜单布局位于 `Script/Pal3.Frontend/Layouts/Pal3StartMenu.json`。首页和剧情由 UMG `WidgetSwitcher` 切换。场景页按原版场景档案分组，由 `Pal3TravelMenuLayout` 和大地图共用布局。四个既有场景保留预设落点，其余场景在选择时从导航数据找可行走的落点并避开自动触发区。存读档页面由 `Pal3SaveMenuLayout` 按槽位数量生成，左边滚动选档，右边读取或写入。
+仙三和问情篇的游戏内菜单、表现设置及默认对白策略见[共享 UI](SHARED_RUNTIME.md#游戏内图标与对白)。按 Tab 或点右上角 Logo 打开菜单，从“更多 · 场景与迷宫”访问原有地图、语言和版本选项。
+
+标题页和更多选项布局位于 `Script/Pal3.Frontend/Layouts/Pal3StartMenu.json`。首页和剧情由 UMG `WidgetSwitcher` 切换。场景页按原版场景档案分组，由 `Pal3TravelMenuLayout` 和大地图共用布局。四个既有场景保留预设落点，其余场景在选择时从导航数据找可行走的落点并避开自动触发区。存读档页面由 `Pal3SaveMenuLayout` 按槽位数量生成，左边滚动选档，右边读取或写入。
 
 文本和按钮的 `fontAsset` 可填写字体别名（如 `FZWB`）、包路径（如 `/Game/PAL3/Fonts/Pal3Weibei_Font`）或完整对象路径。省略时使用 `DefaultGame.ini` 中 `[RuntimeWidgetLayout.Fonts]` 的 `Default`。同一配置段的 `FontSizeOffset` 会加到每个 JSON 文本和按钮标签的字号上，当前为 `2`。C# 和蓝图可用 `AddFontMapping` 注册或覆盖别名。蓝图用 `SetDefaultFont`，C# 给 `DefaultFont` 属性赋值。运行时设置影响随后创建的控件。字体资产未安装时回退到 UE 默认字体。
 
@@ -171,7 +173,7 @@ $driver = '/Game/PAL3/Maps/LV_Pal3.LV_Pal3:PersistentLevel.Pal3Driver_C_0'
 
 `rotate-camera 'right 0.5'` 使用与镜头摇杆共用的输入路径，以满杆向右转半秒。也可传 `left`，最长 5 秒。可加第三个参数测试 `0–1` 的摇杆偏移，例如 `rotate-camera 'right 0.5 0.5'`。`status` 中的 `cameraCanRotate` 和 `cameraYaw` 用来确认机位是否允许旋转以及实际转过的角度。
 
-启用移动端触控布局后，`touch-sticks true` 可将两个摇杆设为全透明，`touch-sticks false` 恢复半透明显示。
+触屏摇杆默认隐藏且仍响应操作。`touch-sticks false` 恢复半透明显示，`touch-sticks true` 重新隐藏。游戏中可用 RC 命令 `menu open`、`menu pal4_menu_audio`、`menu pal4_presentation_stick_toggle`、`menu resume` 依次验证菜单和开关。
 
 `video 1A` 优先播放 UE `Saved/Movies/1a.mp4`，缺少缓存时在运行时从原版数据转码。用 `wait -State VideoPlaying` 确认进入视频流程，用 `advance` 跳过，或等待播放完成后恢复原来的状态。Windows FFmpeg 配置见[项目 README](../README.md)。
 

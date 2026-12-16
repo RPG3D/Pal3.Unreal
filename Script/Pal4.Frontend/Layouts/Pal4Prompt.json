@@ -8,38 +8,38 @@
   },
   "root": { "type": "canvas", "children": [
     { "type": "border", "anchor": "full", "color": [0.004, 0.01, 0.012, 0.58] },
-    { "type": "border", "id": "prompt_panel", "anchor": "center", "size": [1040, 860],
+    { "type": "border", "id": "prompt_panel", "anchor": "center", "size": [1087, 899],
       "color": [0.035, 0.061, 0.065, 1], "child": { "type": "canvas", "children": [
-        { "type": "text", "id": "prompt_heading", "text": "请选择", "fontSize": 40,
-          "position": [32, 20], "size": [976, 60], "color": [0.94, 0.85, 0.66, 1] },
-        { "type": "scrollbox", "id": "prompt_question_scroll", "position": [32, 88], "size": [976, 150],
+        { "type": "text", "id": "prompt_heading", "text": "请选择", "fontSize": 41,
+          "position": [33, 21], "size": [1020, 63], "color": [0.94, 0.85, 0.66, 1] },
+        { "type": "scrollbox", "id": "prompt_question_scroll", "position": [33, 92], "size": [1020, 157],
           "scrollbar": true, "scrollbarThickness": 12,
-          "child": { "type": "richtext", "id": "prompt_question", "fontSize": 28,
+          "child": { "type": "richtext", "id": "prompt_question", "fontSize": 29,
             "align": "left", "wrap": true, "color": [0.98, 0.93, 0.81, 1] } },
         { "type": "switcher", "id": "prompt_pages", "anchor": "full", "children": [
           { "type": "canvas", "id": "prompt_message_page", "children": [
-            { "type": "button", "id": "prompt_ok", "text": "确定", "fontSize": 32,
-              "position": [300, 680], "size": [440, 92], "normalColor": [0.11, 0.22, 0.29, 1] }
+            { "type": "button", "id": "prompt_ok", "text": "确定", "fontSize": 33,
+              "position": [314, 711], "size": [460, 96], "normalColor": [0.11, 0.22, 0.29, 1] }
           ] },
           { "type": "canvas", "id": "prompt_choice_page", "children": [
-            { "type": "button", "id": "prompt_choice_0", "fontSize": 28, "align": "left", "wrap": true,
-              "position": [32, 260], "size": [976, 100], "normalColor": [0.11, 0.22, 0.29, 1] },
-            { "type": "button", "id": "prompt_choice_1", "fontSize": 28, "align": "left", "wrap": true,
-              "position": [32, 376], "size": [976, 100], "normalColor": [0.11, 0.22, 0.29, 1] },
-            { "type": "button", "id": "prompt_choice_2", "fontSize": 28, "align": "left", "wrap": true,
-              "position": [32, 492], "size": [976, 100], "normalColor": [0.11, 0.22, 0.29, 1] },
-            { "type": "button", "id": "prompt_choice_3", "fontSize": 28, "align": "left", "wrap": true,
-              "position": [32, 608], "size": [976, 100], "normalColor": [0.11, 0.22, 0.29, 1] },
-            { "type": "button", "id": "prompt_previous_page", "text": "上一页", "fontSize": 26,
-              "position": [32, 742], "size": [220, 68], "normalColor": [0.11, 0.22, 0.29, 1] },
-            { "type": "text", "id": "prompt_page", "fontSize": 24,
-              "position": [272, 750], "size": [496, 52], "color": [0.94, 0.85, 0.66, 1] },
-            { "type": "button", "id": "prompt_next_page", "text": "下一页", "fontSize": 26,
-              "position": [788, 742], "size": [220, 68], "normalColor": [0.11, 0.22, 0.29, 1] }
+            { "type": "button", "id": "prompt_choice_0", "fontSize": 29, "align": "left", "wrap": true,
+              "position": [33, 272], "size": [1020, 104], "normalColor": [0.11, 0.22, 0.29, 1] },
+            { "type": "button", "id": "prompt_choice_1", "fontSize": 29, "align": "left", "wrap": true,
+              "position": [33, 393], "size": [1020, 104], "normalColor": [0.11, 0.22, 0.29, 1] },
+            { "type": "button", "id": "prompt_choice_2", "fontSize": 29, "align": "left", "wrap": true,
+              "position": [33, 514], "size": [1020, 104], "normalColor": [0.11, 0.22, 0.29, 1] },
+            { "type": "button", "id": "prompt_choice_3", "fontSize": 29, "align": "left", "wrap": true,
+              "position": [33, 635], "size": [1020, 104], "normalColor": [0.11, 0.22, 0.29, 1] },
+            { "type": "button", "id": "prompt_previous_page", "text": "上一页", "fontSize": 27,
+              "position": [33, 775], "size": [230, 71], "normalColor": [0.11, 0.22, 0.29, 1] },
+            { "type": "text", "id": "prompt_page", "fontSize": 25,
+              "position": [284, 784], "size": [518, 54], "color": [0.94, 0.85, 0.66, 1] },
+            { "type": "button", "id": "prompt_next_page", "text": "下一页", "fontSize": 27,
+              "position": [823, 775], "size": [230, 71], "normalColor": [0.11, 0.22, 0.29, 1] }
           ] }
         ] },
-        { "type": "text", "id": "prompt_hint", "text": "↑ ↓ 选择 · Enter 确认 · 触屏直接点选", "fontSize": 19,
-          "position": [32, 817], "size": [976, 32], "color": [0.69, 0.78, 0.77, 1] }
+        { "type": "text", "id": "prompt_hint", "text": "↑ ↓ 选择 · Enter 确认 · 触屏直接点选", "fontSize": 20,
+          "position": [33, 854], "size": [1020, 33], "color": [0.69, 0.78, 0.77, 1] }
       ] } }
   ] }
 }

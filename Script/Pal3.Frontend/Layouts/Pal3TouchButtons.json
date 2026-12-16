@@ -2,10 +2,18 @@
   "root": {
     "type": "canvas",
     "children": [
-      { "type": "button", "id": "touch_menu", "text": "Menu", "anchor": "top_right", "position": [-38, 30],
-        "size": [174, 90], "fontSize": 35, "normalColor": [0.17, 0.24, 0.34, 0.94] },
+      { "type": "image", "id": "touch_menu_art", "anchor": "top_right", "position": [-29, 16],
+        "size": [242, 122], "preserveAspect": true },
+      { "type": "button", "id": "touch_menu", "text": "", "anchor": "top_right", "position": [-18, 10],
+        "size": [264, 134], "fontSize": 36, "normalColor": [0, 0, 0, 0], "hoverColor": [0, 0, 0, 0],
+        "pressedColor": [1, 1, 1, 0.08] },
+      { "type": "image", "id": "touch_action_art", "anchor": "bottom_right",
+        "position": [-81, -65], "size": [104, 104], "preserveAspect": true },
       { "type": "button", "id": "touch_action", "text": "交互", "anchor": "bottom_right", "position": [-42, -62],
-        "size": [174, 105], "fontSize": 38, "normalColor": [0.17, 0.24, 0.34, 0.94] }
+        "size": [182, 110], "fontSize": 39, "color": [0.98, 0.93, 0.81, 1],
+        "outlineSize": 3, "outlineColor": [0.02, 0.015, 0.01, 1],
+        "shadowOffset": [1, 2], "shadowColor": [0, 0, 0, 0.8],
+        "normalColor": [0, 0, 0, 0], "hoverColor": [0, 0, 0, 0], "pressedColor": [0, 0, 0, 0] }
     ]
   }
 }

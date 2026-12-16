@@ -444,6 +444,14 @@ namespace Pal4.Core.Game
 
         public bool IsDialogVoicePlaying { get; set; }
 
+        // The host knows whether a voice really started, including missing or invalid audio.
+        // Headless script runs keep their own short delay.
+        public void BeginDialogPlayback(bool voiceStarted)
+        {
+            IsDialogVoicePlaying = voiceStarted;
+            if (!voiceStarted && IsDialogVisible) _dialogRemaining = 3f;
+        }
+
         public bool AutoDialogueEnabled { get; set; } = true;
 
         public bool IsDialogVisible { get; private set; }
@@ -2071,7 +2079,7 @@ namespace Pal4.Core.Game
             }
             TickCamera(deltaSeconds);
             TickScreenFade(deltaSeconds);
-            if (IsDialogVisible)
+            if (IsDialogVisible && Prompts.Current == null)
             {
                 _dialogRemaining = Math.Max(0, _dialogRemaining - deltaSeconds);
                 if (AutoDialogueEnabled && _dialogRemaining == 0 && !IsDialogVoicePlaying)

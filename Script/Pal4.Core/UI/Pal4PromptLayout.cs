@@ -1,3 +1,4 @@
+using System.Linq;
 namespace Pal4.Core.UI;
 
 using System;
@@ -14,7 +15,9 @@ public static class Pal4PromptLayout
         if (!double.IsFinite(width) || !double.IsFinite(height) || width <= 0 || height <= 0)
             throw new ArgumentOutOfRangeException(nameof(width), "A prompt needs a valid viewport.");
         JsonNode document = JsonNode.Parse(template) ?? throw new ArgumentException("Empty prompt layout.");
-        double scale = Math.Clamp(Math.Min((width - 48) / 1040, (height - 32) / 860), 0.1, 1);
+        var panel = document["root"]!["children"]!.AsArray().Single(item => (string?)item?["id"] == "prompt_panel")!;
+        double panelWidth = (double)panel["size"]![0]!, panelHeight = (double)panel["size"]![1]!;
+        double scale = Math.Clamp(Math.Min((width - 48) / panelWidth, (height - 32) / panelHeight), 0.1, 1);
         void Visit(JsonNode? node)
         {
             if (node is JsonObject obj)
@@ -31,8 +34,8 @@ public static class Pal4PromptLayout
                 {
                     float x = float.IsFinite(position.X) && position.X is >= 0 and <= 1 ? position.X : 0.5f;
                     float y = float.IsFinite(position.Y) && position.Y is >= 0 and <= 1 ? position.Y : 0.5f;
-                    obj["position"] = new JsonArray((x - 0.5) * Math.Max(0, width - 48 - 1040 * scale),
-                        (y - 0.5) * Math.Max(0, height - 32 - 860 * scale));
+                    obj["position"] = new JsonArray((x - 0.5) * Math.Max(0, width - 48 - panelWidth * scale),
+                        (y - 0.5) * Math.Max(0, height - 32 - panelHeight * scale));
                 }
             }
             else if (node is JsonArray array)

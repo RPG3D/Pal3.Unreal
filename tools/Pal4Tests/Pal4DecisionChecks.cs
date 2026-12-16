@@ -39,6 +39,23 @@ internal static class Pal4DecisionChecks
         string project = AppContext.BaseDirectory;
         while (!File.Exists(Path.Combine(project, "SharpDemo.uproject")))
             project = Directory.GetParent(project)?.FullName ?? throw new DirectoryNotFoundException("Project root");
+        string settings = File.ReadAllText(Path.Combine(project, "Script/Pal4.Frontend/Layouts/Pal4PresentationMenu.json"));
+        foreach (var (width, height, mobile, touch, columns, count) in new[] {
+            (1920, 1080, true, true, 2, 8), (720, 900, true, true, 1, 8), (480, 860, true, true, 1, 8),
+            (1280, 720, false, false, 2, 5), (800, 480, false, true, 1, 6) })
+        {
+            var arranged = JsonNode.Parse(Pal.UI.PresentationLayout.Arrange(settings, width, height, mobile, touch))!;
+            var ids = Walk(arranged).OfType<JsonObject>().Where(n => n["id"] != null)
+                .ToDictionary(n => n["id"]!.GetValue<string>());
+            var groups = ids["presentation_options"]["child"]!["children"]!.AsArray();
+            var extent = ids["presentation_panel"]["size"]!;
+            check((int)extent[0]! <= width && (int)extent[1]! <= height &&
+                  groups.Count == count && groups.Select(g => (int)g!["position"]![0]!).Distinct().Count() == columns &&
+                  ids.ContainsKey("pal4_presentation_stick_toggle") == touch &&
+                  ids.ContainsKey("pal4_presentation_scale_1") == mobile &&
+                  ids.ContainsKey("pal4_presentation_scale_value"),
+                  $"Presentation groups fit {width}x{height} with {columns} columns");
+        }
         string template = File.ReadAllText(Path.Combine(project, "Script/Pal4.Frontend/Layouts/Pal4Prompt.json"));
         var document = JsonNode.Parse(Pal4PromptLayout.Fit(template, 640, 360, new Vector2(0, 1)))!;
         var nodes = Walk(document).OfType<JsonObject>().Where(n => n["id"] != null)

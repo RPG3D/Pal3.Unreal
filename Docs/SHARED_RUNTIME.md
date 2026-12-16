@@ -92,10 +92,13 @@ dotnet run --project tools/Pal3Runtime.Tests -c Release -- --pal3a "D:/Games/PAL
 
 | 游戏 | 菜单 | 交互 |
 |---|---|---|
+| 仙三、问情篇触屏 | 使用本版标题图集的 Logo 切片 | 从 `basedata.cpk` 读取 `ui/cursor/jt.tga`，缺失时显示无底色的“交互”文字 |
 | 仙四触屏 | `ui.cpk` 中 `biaoti30` 的竖版 LOGO | 右下角交互按钮使用 `cursor/default.cur`，缺失时尝试 `default.curx`。NPC 头顶播放 `cursor/talk.ani`，物件提示复用按钮光标 |
 | 仙五、前传 | 当前版本标题页的 `EXJ` 或 `EXW` Logo | `Mouse/SB_gongji.ani` 红剑，缺失时尝试 `SB_putong.ani` |
 
-[DialogInput](../Script/Shared/UI/DialogInput.cs) 共用手动推进的入口。JSON 中 `dialog_advance_area` 是透明热区，语音、自动对白、选项与剧情控制保留在各游戏中。
+游戏默认开启自动对话。普通无语音对白每页显示 3 秒，脚本动作和过场另计。有语音时等待实际播放结束，选项由玩家决定。点击透明热区 `dialog_advance_area` 或按空格、回车可手动继续。仙四和仙五共用 [DialogInput](../Script/Shared/UI/DialogInput.cs)，仙三由 HUD 将点击交给当前会话。CLI 和自动化的快速推进仍单独控制。
+
+五款游戏共用 [游戏菜单](../Script/Pal4.Frontend/Layouts/Pal4GameMenu.xml) 和 [表现设置](../Script/Pal4.Frontend/Layouts/Pal4PresentationMenu.json)。[PresentationLayout](../Script/Pal.UI/PresentationLayout.cs) 根据 UMG 可用宽高重排设置组，窄窗口可单列滚动。仙三和问情篇的音量项是音乐、音效，其他三款为音乐与音效、语音。触屏摇杆默认隐藏，关闭“隐藏摇杆”后按住触屏才会显示。开关只调整透明度，保留移动和镜头输入。
 
 ### 临时提示
 
@@ -105,7 +108,7 @@ dotnet run --project tools/Pal3Runtime.Tests -c Release -- --pal3a "D:/Games/PAL
 
 ## 共享菜单 MVC
 
-[Pal.UI](../Script/Pal.UI) 不引用游戏、UnrealSharp 或 Godot。两端共享菜单规则和展示数据。UE 的 [Shared/UI](../Script/Shared/UI) 由两个 Frontend 源码链接，封装 JSON UMG 的创建、滚动、局部刷新、CEGUI 转换、表现设置与触屏摇杆。原有 XML、JSON、图集和按键 ID 保持原有路径。
+[Pal.UI](../Script/Pal.UI) 不引用游戏、UnrealSharp 或 Godot。两端共享菜单规则和展示数据。UE 的 [Shared/UI](../Script/Shared/UI) 由三个 Frontend 按需链接，封装 JSON UMG 的创建、滚动、局部刷新、CEGUI 转换、表现设置与触屏摇杆。原有 XML、JSON、图集和按键 ID 保持原有路径。
 
 | 用户操作 | 共享部分 | 版本适配 |
 |---|---|---|

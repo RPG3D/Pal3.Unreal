@@ -57,6 +57,21 @@ internal static class Pal4PartyAndPropChecks
             objects.ReadTexture(save, "H_065.1.png") is { Length: > 0 },
             "Numeric dotted texture identifiers and explicit image filenames resolve to the same save-point asset");
         using var library = new Pal4ScriptLibrary(Path.Combine(root, "script.cpk"));
+        var dialogue = new Pal4GameSession(library, dialogSeconds: 1.4f);
+        dialogue.ShowDebugDialog("silent");
+        dialogue.BeginDialogPlayback(false);
+        for (int i = 0; i < 29; i++) dialogue.Tick(.1f);
+        check(dialogue.AutoDialogueEnabled && dialogue.IsDialogVisible, "Silent dialogue remains visible for three seconds");
+        dialogue.Tick(.11f);
+        check(!dialogue.IsDialogVisible, "Silent dialogue advances at three seconds");
+        dialogue.ShowDebugDialog("voiced");
+        dialogue.BeginDialogPlayback(true);
+        dialogue.Tick(4f);
+        check(dialogue.IsDialogVisible, "Dialogue waits for the actual voice");
+        dialogue.IsDialogVoicePlaying = false;
+        dialogue.Tick(.1f);
+        check(!dialogue.IsDialogVisible, "Dialogue resumes when voice stops");
+
         var garb = new Pal4GameSession(library) { SceneData = data };
         garb.StartAtStoryPoint(new("garb", "garb", "Q06", "QN05", 100101));
         check(Enumerable.Range(0, 4).Select(garb.PlayerModel).SequenceEqual(new[] { "102", "104", "107", "105" }),

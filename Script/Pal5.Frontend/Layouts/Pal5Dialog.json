@@ -8,11 +8,11 @@
         "anchor": "bottom_center",
         "position": [
           0,
-          -24
+          -25
         ],
         "size": [
-          1280,
-          210
+          1338,
+          219
         ],
         "color": [
           0,
@@ -27,7 +27,7 @@
               "type": "text",
               "id": "speaker",
               "text": "",
-              "fontSize": 26,
+              "fontSize": 27,
               "align": "left",
               "color": [
                 0.95,
@@ -36,12 +36,12 @@
                 1
               ],
               "position": [
-                400,
-                22
+                418,
+                23
               ],
               "size": [
-                540,
-                36
+                564,
+                38
               ],
               "outlineSize": 3,
               "outlineColor": [
@@ -65,7 +65,7 @@
               "type": "text",
               "id": "text",
               "text": "",
-              "fontSize": 24,
+              "fontSize": 25,
               "align": "left",
               "wrap": true,
               "color": [
@@ -75,12 +75,12 @@
                 1
               ],
               "position": [
-                400,
-                66
+                418,
+                69
               ],
               "size": [
-                540,
-                120
+                564,
+                125
               ],
               "outlineSize": 3,
               "outlineColor": [
@@ -104,7 +104,7 @@
               "type": "text",
               "id": "line_without_portrait",
               "text": "",
-              "fontSize": 24,
+              "fontSize": 25,
               "align": "left",
               "wrap": true,
               "color": [
@@ -114,12 +114,12 @@
                 1
               ],
               "position": [
-                48,
-                66
+                50,
+                69
               ],
               "size": [
-                930,
-                136
+                972,
+                142
               ],
               "outlineSize": 3,
               "outlineColor": [
@@ -149,10 +149,10 @@
                 0
               ],
               "size": [
-                1280,
-                150
+                1338,
+                157
               ],
-              "fontSize": 20,
+              "fontSize": 21,
               "color": [
                 1,
                 1,
@@ -186,12 +186,12 @@
         "id": "portrait_left",
         "anchor": "bottom_center",
         "position": [
-          -465,
-          -18
+          -486,
+          -19
         ],
         "size": [
-          350,
-          440
+          366,
+          460
         ],
         "color": [
           1,
@@ -205,12 +205,12 @@
         "id": "portrait_right",
         "anchor": "bottom_center",
         "position": [
-          465,
-          -18
+          486,
+          -19
         ],
         "size": [
-          350,
-          440
+          366,
+          460
         ],
         "color": [
           1,

@@ -19,7 +19,7 @@ internal sealed class PalTouchStick(string layoutPath = "Script/Pal4.Frontend/La
     private URuntimeJsonWidget? _widget;
     private bool _visible;
     private bool _cameraVisible;
-    private bool _hidden;
+    private bool _hidden = true;
     private int _pressedPointers;
 
     /// <summary>True while the movement stick widget is shown.</summary>

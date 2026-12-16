@@ -316,7 +316,8 @@ public partial class APal5Driver : AActor
             out float seconds);
         _story.DialogSeconds = seconds;
         _autoDialog = Environment.GetEnvironmentVariable("PAL5_AUTO_DIALOG") == "1";
-        _story.AutoDialogue = Environment.GetEnvironmentVariable("PAL5_AUTO_DIALOGUE") == "1";
+        if (Environment.GetEnvironmentVariable("PAL5_AUTO_DIALOGUE") is { Length: > 0 } autoDialogue)
+            _story.AutoDialogue = autoDialogue == "1" || string.Equals(autoDialogue, "true", StringComparison.OrdinalIgnoreCase);
         string? storyMode = Environment.GetEnvironmentVariable("PAL5_AUTO_STORY");
         _story.SetAutoStory(storyMode == "1");
         ResetExposure();

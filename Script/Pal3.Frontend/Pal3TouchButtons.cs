@@ -1,5 +1,5 @@
 using Pal3.Game;
-using Pal3.Game.Scene;
+using Pal3.Game.Data;
 using Pal3.Game.State;
 using UnrealSharp.RuntimeWidgetLayout;
 using UnrealSharp.UMG;
@@ -9,6 +9,8 @@ namespace ManagedSharpDemo;
 internal sealed class Pal3TouchButtons : IDisposable
 {
     private URuntimeJsonWidget? _widget;
+    private bool _hasLogo;
+    private Pal3Texture? _cursor;
     private (bool Menu, bool Interact, bool Continue, bool Skip) _visible;
 
     public const string Menu = "touch_menu";
@@ -39,7 +41,7 @@ internal sealed class Pal3TouchButtons : IDisposable
         if (Pal3Boot.WaitingForMenuStart && state != GameState.VideoPlaying) state = null;
         var visible = (Menu: state is GameState.Gameplay or GameState.Cutscene or GameState.Combat,
             Interact: state == GameState.Gameplay && Pal3Boot.HasPlayerControl(),
-            Continue: state == GameState.Cutscene,
+            Continue: state == GameState.Cutscene && Pal3Boot.Game.Caption.DisplayTexture != null,
             Skip: state == GameState.VideoPlaying);
         if (_visible == visible) return;
 
@@ -48,12 +50,32 @@ internal sealed class Pal3TouchButtons : IDisposable
             // Keep Skip above the shared loading screen while a video is being prepared.
             _widget = Pal3UiLayout.Create("Pal3TouchButtons", 130);
             if (_widget == null) return;
+            _hasLogo = Pal3StartMenu.BindLogo(_widget, "touch_menu_art");
+            if (!_hasLogo)
+                _widget.SetElementText(Menu, "菜单");
+            try
+            {
+                _cursor = Pal3Boot.Game.Resources.GetCursorTexture() as Pal3Texture;
+                if (_cursor?.UeTexture is not { } texture || !_widget.SetElementImage("touch_action_art", texture))
+                {
+                    _cursor?.Destroy();
+                    _cursor = null;
+                }
+            }
+            catch (Exception error)
+            {
+                _cursor?.Destroy();
+                _cursor = null;
+                UnrealSharp.Log.UnrealLogger.LogWarning("Pal3", $"Could not load interaction cursor: {error.Message}");
+            }
         }
 
         _visible = visible;
         _widget.SetElementVisible(Menu, visible.Menu);
+        _widget.SetElementVisible("touch_menu_art", visible.Menu && _hasLogo);
         _widget.SetElementVisible(ActionButton, visible.Interact || visible.Continue || visible.Skip);
-        _widget.SetElementText(ActionButton, visible.Skip ? "跳过" : visible.Continue ? "继续" : "交互");
+        _widget.SetElementVisible("touch_action_art", visible.Interact && _cursor != null);
+        _widget.SetElementText(ActionButton, visible.Skip ? "跳过" : visible.Continue ? "继续" : _cursor == null ? "交互" : "");
         _widget.Visibility = visible.Menu || visible.Skip ? ESlateVisibility.SelfHitTestInvisible : ESlateVisibility.Collapsed;
     }
 
@@ -61,5 +83,7 @@ internal sealed class Pal3TouchButtons : IDisposable
     {
         if (_widget != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_widget);
         _widget = null;
+        _cursor?.Destroy();
+        _cursor = null;
     }
 }

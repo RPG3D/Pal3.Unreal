@@ -20,7 +20,10 @@ namespace ManagedSharpDemo
 {
     internal sealed class Pal3StartMenu(PalTouchStick touchStick, Action requestReturnToLauncher)
     {
-        private enum Page { Home, Scenes, Story, Saves }
+        private enum Page { Home, Pause, Scenes, Story, Saves }
+        private static Page MainPage => Pal3Boot.WaitingForMenuStart ? Page.Home : Page.Pause;
+        private static readonly PauseMenuController Pause = new(PauseAction.Diagnostics, PauseAction.MazeExits);
+        public bool IsOpen => _widget != null;
 
         private readonly StoryMenuController _stories = new();
         private readonly SaveMenuController _slots = new(SaveManager.ManualSlotCount);
@@ -48,7 +51,7 @@ namespace ManagedSharpDemo
         ];
 
         private URuntimeJsonWidget? _widget;
-        private Pal3PresentationMenu? _presentation;
+        private PresentationMenu? _presentation;
         private Page _page;
         private (string City, string Scene)[]? _sceneEntries;
         private Task<(string City, string Scene)[]>? _sceneQuery;
@@ -93,7 +96,7 @@ namespace ManagedSharpDemo
                 }
                 else if (atTitle || tab)
                 {
-                    Show(pc, Page.Home);
+                    Show(pc, MainPage);
                 }
                 return atTitle || _widget != null;
             }
@@ -102,14 +105,13 @@ namespace ManagedSharpDemo
             {
                 if (_presentation.TryConsumeAction(out string presentationAction))
                 {
-                    if (presentationAction is "pal3_audio_close" or "pal3_presentation_resume")
+                    if (presentationAction is "pal4_audio_close" or "pal4_presentation_resume")
                     {
-                        ClosePresentation(pc, presentationAction == "pal3_presentation_resume");
+                        ClosePresentation(pc, presentationAction == "pal4_presentation_resume");
                         return true;
                     }
 
-                    if (!_presentation.HandleAudioAction(presentationAction))
-                        _presentation.HandleGraphicsAction(presentationAction);
+                    _presentation.HandleAction(presentationAction);
                 }
                 // The settings panel is modal: do not let clicks reach the menu behind it.
                 return true;
@@ -126,7 +128,7 @@ namespace ManagedSharpDemo
             if (_canTransition != canTransition)
             {
                 _canTransition = canTransition;
-                Navigate(pc, Page.Home);
+                Navigate(pc, MainPage);
                 return true;
             }
 
@@ -140,7 +142,7 @@ namespace ManagedSharpDemo
             if (pc.WasInputKeyJustPressed(Keys.Escape) || id == "menu_escape")
             {
                 if (_page == Page.Scenes) BackFromScenes(pc);
-                else if (_page != Page.Home) Navigate(pc, Page.Home);
+                else if (_page != MainPage) Navigate(pc, MainPage);
                 else if (!atTitle) Close(pc);
                 return true;
             }
@@ -156,6 +158,24 @@ namespace ManagedSharpDemo
 
         private void HandleClick(APlayerController pc, string id)
         {
+            if (_page == Page.Pause)
+            {
+                switch (Pause.Resolve(id))
+                {
+                    case PauseAction.Resume: Close(pc); return;
+                    case PauseAction.ToggleDialogue: id = "auto"; break;
+                    case PauseAction.Diagnostics: id = "diagnostics"; break;
+                    case PauseAction.Settings: id = "presentation"; break;
+                    case PauseAction.Saves: id = "saves"; break;
+                    case PauseAction.Stories: id = "story"; break;
+                    case PauseAction.MazeExits: Navigate(pc, Page.Home); return;
+                    case PauseAction.Title when _canTransition:
+                        Launch(pc, "title", () => Pal3Boot.Game.Story.Execute(
+                            new Pal3.Core.Command.SceCommands.GameSwitchToMainMenuCommand()));
+                        return;
+                    default: return;
+                }
+            }
             switch (id)
             {
                 case "diagnostics":
@@ -183,7 +203,7 @@ namespace ManagedSharpDemo
                     Show(pc, _page);
                     return;
                 }
-                case "resume": Close(pc); return;
+                case "resume": Navigate(pc, MainPage); return;
                 case "exit_host":
                     requestReturnToLauncher();
                     Close(pc);
@@ -210,7 +230,7 @@ namespace ManagedSharpDemo
                     }
                     return;
                 case "scene_back": BackFromScenes(pc); return;
-                case "story_back" or "saves_back": Navigate(pc, Page.Home); return;
+                case "story_back" or "saves_back": Navigate(pc, MainPage); return;
             }
 
             if (_page == Page.Scenes && _sceneEntries is { } entries)
@@ -432,9 +452,9 @@ namespace ManagedSharpDemo
 
         private void Show(APlayerController pc, Page page, bool rebuild = false)
         {
-            bool standalone = page is Page.Saves or Page.Scenes;
+            bool standalone = page is Page.Saves or Page.Scenes or Page.Pause;
             bool opening = rebuild || _widget == null ||
-                (page != _page && (standalone || _page is Page.Saves or Page.Scenes));
+                (page != _page && (standalone || _page is Page.Saves or Page.Scenes or Page.Pause));
             try
             {
                 if (opening)
@@ -442,6 +462,7 @@ namespace ManagedSharpDemo
                     string? layoutPath = Environment.GetEnvironmentVariable("PAL3_MENU_LAYOUT");
                     var nextWidget = page switch
                     {
+                        Page.Pause => MenuLayouts.Create("Pal4GameMenu.xml", "Pal4GameMenuTheme.json"),
                         Page.Saves => URuntimeJsonWidgetLibrary.CreateJsonWidget(Pal3SaveMenuLayout.Json, 100),
                         Page.Scenes => URuntimeJsonWidgetLibrary.CreateJsonWidget(BuildSceneLayout(), 100),
                         _ => Pal3UiLayout.Create("Pal3StartMenu", 100, interactive: true, overridePath: layoutPath)
@@ -450,7 +471,7 @@ namespace ManagedSharpDemo
                     RemoveWidget();
                     _widget = nextWidget;
                     if (!standalone) AddSceneQuerySpinner(nextWidget);
-                    if (standalone) Pal3UiLayout.ConfigureMenuScroll(nextWidget);
+                    if (page is Page.Saves or Page.Scenes) Pal3UiLayout.ConfigureMenuScroll(nextWidget);
                     if (page == Page.Saves) _slots.Select(SaveManager.AutoSaveSlotIndex);
                 }
 
@@ -459,6 +480,9 @@ namespace ManagedSharpDemo
 
                 switch (page)
                 {
+                    case Page.Pause:
+                        RefreshPause(widget);
+                        break;
                     case Page.Home:
                         RefreshHome(widget);
                         break;
@@ -494,6 +518,11 @@ namespace ManagedSharpDemo
 
         private void RefreshStatus(URuntimeJsonWidget widget)
         {
+            if (_page == Page.Pause)
+            {
+                if (_status != null) widget.SetElementTextValue("pal4_menu_heading", _status);
+                return;
+            }
             widget.SetElementTextValue("menu_status", _status ?? FText.None);
             widget.SetElementVisible("menu_status", _status != null);
         }
@@ -513,14 +542,39 @@ namespace ManagedSharpDemo
         public void Refresh()
         {
             APlayerController? pc = UGameplayStatics.GetPlayerController(0);
-            if (pc != null) Show(pc, _page);
+            if (pc != null) Show(pc, _widget == null ? MainPage : _page);
+        }
+
+        // Exercise the same pause actions via RC without synthesizing Slate input.
+        public bool MenuAction(string action)
+        {
+            var pc = UGameplayStatics.GetPlayerController(0);
+            if (pc == null || !Pal3Boot.IsGameReady || Pal3Boot.Game.Scenes.IsLoading) return false;
+            if (action == "open") return _widget != null || Tick(pc, toggleRequested: true) && _widget != null;
+            if (_widget == null) return false;
+            if (action == "resume" && !Pal3Boot.WaitingForMenuStart) { Close(pc); return true; }
+            if (_presentation != null)
+            {
+                if (action == "pal4_audio_close") ClosePresentation(pc, false);
+                else if (_presentation.HandleAction(action) == null) return false;
+                return true;
+            }
+            if (_page != Page.Pause || Pause.Resolve(action) == PauseAction.Unknown) return false;
+            HandleClick(pc, action);
+            return true;
         }
 
         private void OpenPresentation(APlayerController pc)
         {
             if (_presentation != null) return;
             GameSettings settings = Pal3Boot.Game.Settings;
-            _presentation = Pal3PresentationMenu.TryCreate(settings, touchStick);
+            // The second audio channel in PAL3 is effects, as neither edition has voiced lines.
+            var levels = new AudioLevels { BgmVolume = settings.MusicVolume, VoiceVolume = settings.SfxVolume };
+            _presentation = PresentationMenu.TryCreate(levels, () =>
+            {
+                settings.SetMusicVolume(levels.BgmVolume);
+                settings.SetSfxVolume(levels.VoiceVolume);
+            }, touchStick, separateEffects: true);
             if (_presentation == null)
             {
                 _status = new FText("无法显示表现设置。");
@@ -549,6 +603,22 @@ namespace ManagedSharpDemo
             WidgetLibrary.SetInputMode_GameOnly(pc, flushInput: true);
         }
 
+        private void RefreshPause(URuntimeJsonWidget widget)
+        {
+            Pal3UiText.Set(widget, "pal4_menu_auto", "menu.auto_state", "自动对话 · {State}",
+                Pal3UiText.Text("State", OnOff(Pal3Boot.AutoDialogueEnabled)));
+            Pal3UiText.Set(widget, "pal4_menu_diagnostics", "menu.diagnostics_state", "诊断面板 · {State}",
+                Pal3UiText.Text("State", OnOff(DebugOverlay.IsOverlayVisible)));
+            Pal3UiText.Set(widget, "pal4_menu_maze", "menu.more", "更多 · 场景与迷宫");
+            Pal3UiText.Set(widget, "pal4_menu_saves", "menu.saves", "存档与读档");
+            Pal3UiText.Set(widget, "pal4_menu_story", "menu.story", "剧情点");
+            Pal3UiText.Set(widget, "pal4_menu_audio", "menu.presentation", "表现设置");
+            Pal3UiText.Set(widget, "pal4_menu_resume", "common.resume", "返回游戏");
+            Pal3UiText.Set(widget, "pal4_menu_mainmenu", "menu.back_title", "返回主菜单");
+            foreach (string id in new[] { "pal4_menu_saves", "pal4_menu_story", "pal4_menu_mainmenu" })
+                widget.SetElementRenderOpacity(id, _canTransition ? 1f : .42f);
+        }
+
         private void RefreshHome(URuntimeJsonWidget widget)
         {
             if (_openScenesWhenReady) Pal3UiText.Set(widget, "scenes", "menu.querying", "正在查询地图…");
@@ -559,17 +629,23 @@ namespace ManagedSharpDemo
             Pal3UiText.Set(widget, "home_title",
                 isPal3A ? "game.title.a" : "game.title",
                 Pal3.Game.Constants.GameConstants.AppNameCNFull);
-            ShowLogo(widget);
+            if (atTitle) BindLogo(widget, "menu_logo");
+            else
+            {
+                widget.SetElementVisible("menu_logo", false);
+                Pal3UiText.Set(widget, "home_title", "menu.more", "更多 · 场景与迷宫");
+                Pal3UiText.Set(widget, "resume", "common.back", "返回");
+            }
             string hintKey = PalTouchStick.IsSupported
                 ? (atTitle ? "menu.hint_touch_title" : "menu.hint_touch_game")
                 : (atTitle ? "menu.hint_keyboard_title" : "menu.hint_keyboard_game");
             string hint = PalTouchStick.IsSupported
-                ? (atTitle ? "开始游戏后点 Menu 打开菜单" : "点返回游戏关闭菜单")
+                ? (atTitle ? "开始游戏后点右上角图标打开菜单" : "点击返回回到游戏菜单")
                 : (atTitle ? "开始游戏后按 Tab 打开菜单" : "Tab 返回游戏");
             Pal3UiText.Set(widget, "home_hint", hintKey, hint);
             Pal3UiText.Set(widget, "diagnostics", "menu.diagnostics_state", "诊断面板 · {State}",
                 Pal3UiText.Text("State", OnOff(DebugOverlay.IsOverlayVisible)));
-            Pal3UiText.Set(widget, "auto", "menu.auto_state", "自动推进对白 · {State}",
+            Pal3UiText.Set(widget, "auto", "menu.auto_state", "自动对话 · {State}",
                 Pal3UiText.Text("State", OnOff(Pal3Boot.AutoDialogueEnabled)));
             {
                 string variant = GameHostServices.Catalog.SelectedGame.ToUpperInvariant();
@@ -612,50 +688,35 @@ namespace ManagedSharpDemo
             _logoUv = default;
         }
 
-        private static void ShowLogo(URuntimeJsonWidget widget)
+        internal static bool BindLogo(URuntimeJsonWidget widget, string id)
         {
             try
             {
-                bool isPal3A = Pal3.Game.Constants.GameConstants.IsPal3A;
-                string variant = isPal3A ? "PAL3A" : "PAL3";
-                if (_logoTexture == null || !string.Equals(variant, _logoVariant, StringComparison.Ordinal))
+                string variant = ActivePal3.AppName;
+                if (_logoTexture == null || _logoVariant != variant)
                 {
-                    ISprite? sprite = Pal3Boot.Game.Resources
-                        .GetLogoSprite(useCache: false);
-                    if (sprite is UeSprite { Texture: Pal3Texture { UeTexture: { } } } unitySprite
-                    && unitySprite.Texture is Pal3Texture texture)
+                    var sprite = Pal3Boot.Game.Resources.GetLogoSprite(useCache: false);
+                    if (sprite is UeSprite art)
                     {
-                        var uv = unitySprite.GetTextureUVs();
-                        if (widget.SetElementImage("menu_logo", texture.UeTexture, uv.Left, uv.Top, uv.Right, uv.Bottom))
-                        {
-                            _logoTexture = sprite.Texture;
-                            _logoVariant = variant;
-                            _logoUv = uv;
-                            widget.SetElementVisible("menu_logo", true);
-                        }
-                    }
-                    else
-                    {
-                        widget.SetElementVisible("menu_logo", false);
+                        _logoUv = art.GetTextureUVs();
+                        _logoTexture = art.Texture;
+                        _logoVariant = variant;
                     }
                     sprite?.Destroy();
-                    return;
                 }
-
-                // Texture already owned; re-apply the cached crop to this widget instance.
-                if (_logoTexture is Pal3Texture { UeTexture: { } native })
+                if (_logoVariant == variant && _logoTexture is Pal3Texture { UeTexture: { } native } &&
+                    widget.SetElementImage(id, native, _logoUv.Left, _logoUv.Top, _logoUv.Right, _logoUv.Bottom))
                 {
-                    widget.SetElementImage("menu_logo", native,
-                        _logoUv.Left, _logoUv.Top, _logoUv.Right, _logoUv.Bottom);
-                    widget.SetElementVisible("menu_logo", true);
+                    widget.SetElementVisible(id, true);
+                    return true;
                 }
             }
             catch (Exception error)
             {
-                widget.SetElementVisible("menu_logo", false);
-                UnrealSharp.Log.UnrealLogger.LogWarning("Pal3",
-                    $"Could not load the menu logo: {error.Message}");
+                UnrealSharp.Log.UnrealLogger.LogWarning("Pal3", $"Could not load the menu logo: {error.Message}");
             }
+            widget.SetElementVisible(id, false);
+            return false;
         }
 
         private static ScnSceneInfo? GetActiveMaze() =>
