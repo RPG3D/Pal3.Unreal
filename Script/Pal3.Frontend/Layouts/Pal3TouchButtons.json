@@ -3,9 +3,9 @@
     "type": "canvas",
     "children": [
       { "type": "image", "id": "touch_menu_art", "anchor": "top_right", "position": [-29, 16],
-        "size": [242, 122], "preserveAspect": true },
+        "size": [266, 134], "preserveAspect": true },
       { "type": "button", "id": "touch_menu", "text": "", "anchor": "top_right", "position": [-18, 10],
-        "size": [264, 134], "fontSize": 36, "normalColor": [0, 0, 0, 0], "hoverColor": [0, 0, 0, 0],
+        "size": [288, 146], "fontSize": 36, "normalColor": [0, 0, 0, 0], "hoverColor": [0, 0, 0, 0],
         "pressedColor": [1, 1, 1, 0.08] },
       { "type": "image", "id": "touch_action_art", "anchor": "bottom_right",
         "position": [-81, -65], "size": [104, 104], "preserveAspect": true },

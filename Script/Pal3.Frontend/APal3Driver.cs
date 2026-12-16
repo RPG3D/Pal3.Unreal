@@ -208,6 +208,7 @@ namespace ManagedSharpDemo
                     + $" meshes={Engine.Renderer.StaticMeshRenderer.UploadCount}"
                     + $" rcalls={Engine.Renderer.StaticMeshRenderer.RenderCalls}"
                     + $" tex={Engine.Diagnostics.DebugOverlay.AssetStats}"
+                    + $" ddsBC={Pal3.Game.Data.Pal3Texture.CompressedUploads} ddsRGBA={Pal3.Game.Data.Pal3Texture.DecodedUploads}"
                     + $" audio=decoded={decodedAudio} failed={failedAudio} active={activeAudio} pcmBytes={activePcmBytes}"
                     + $" mstat={Pal3.Game.Rendering.Material.Pal3Surface.SetTextureCalls}/{Pal3.Game.Rendering.Material.Pal3Surface.BindFailures}"
                     + $" reupl={Engine.Renderer.StaticMeshRenderer.ReuploadCount}"

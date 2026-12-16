@@ -36,6 +36,7 @@ namespace Pal3.Game.Rendering.Renderer
 
         private ITextureResourceProvider _textureProvider;
         private Dictionary<string, ITexture2D> _textureCache = new ();
+        private readonly Dictionary<string, PolLightmapAtlas.Tile> _lightmaps = new();
 
         private bool _isStaticObject;
         private Color _tintColor;
@@ -69,6 +70,7 @@ namespace Pal3.Game.Rendering.Renderer
             _tintColor = tintColor ?? Color.White;
             _isWaterSurfaceOpaque = isWaterSurfaceOpaque;
             _textureCache = new();
+            _lightmaps.Clear();
             foreach (float fraction in LoadTextures(polFile, textureProvider))
             {
                 yield return (true, fraction);
@@ -126,13 +128,58 @@ namespace Pal3.Game.Rendering.Renderer
             string[] names = polFile.Meshes.SelectMany(mesh => mesh.Textures)
                 .SelectMany(texture => texture.Material.TextureFileNames)
                 .Where(name => !string.IsNullOrEmpty(name)).Distinct().ToArray();
+            // Atlas bindings are local to this POL. Other models and the UI must
+            // still resolve the original standalone texture using its regular UVs.
+            const int minAtlasTiles = 16;
+            var candidates = names.Length >= minAtlasTiles ? PolLightmapAtlas.Candidates(polFile) : null;
+            PolLightmapAtlas? page = null;
+            int pages = 0;
+            List<string> retry = new();
+
+            void Upload(PolLightmapAtlas atlas)
+            {
+                var texture = Pal3Texture.TryUploadModelDds(atlas.Dds, out _);
+                if (texture == null)
+                {
+                    foreach (var tile in atlas.Tiles) retry.Add(tile.Name);
+                    return;
+                }
+                pages++;
+                foreach (var tile in atlas.Tiles)
+                {
+                    _textureCache[tile.Name] = texture;
+                    _lightmaps.Add(tile.Name, tile);
+                }
+            }
+
             for (int i = 0; i < names.Length; i++)
             {
                 string name = names[i];
-                // The UE renderer consumes the baked POL layer even with the lit material manager.
-                _textureCache[name] = textureProvider.GetTexture(name);
+                bool packed = false;
+                if (candidates is { Count: >= minAtlasTiles } && candidates.Contains(name) &&
+                    textureProvider is TextureProvider provider && provider.ReadLightmapDds(name) is { } dds)
+                {
+                    page ??= new PolLightmapAtlas();
+                    var result = page.Add(name, dds);
+                    if (result == PolLightmapAtlas.Result.Full)
+                    {
+                        Upload(page);
+                        page = new PolLightmapAtlas();
+                        result = page.Add(name, dds);
+                    }
+                    packed = result == PolLightmapAtlas.Result.Added;
+                }
+                if (!packed) _textureCache[name] = textureProvider.GetModelTexture(name, out _);
                 yield return (i + 1f) / names.Length;
             }
+            if (page is { Tiles.Count: > 0 }) Upload(page);
+            foreach (string name in retry)
+            {
+                _textureCache[name] = textureProvider.GetModelTexture(name, out _);
+                yield return 1f;
+            }
+            if (page != null)
+                EngineLogger.Log($"POL lightmaps: {_lightmaps.Count}/{candidates!.Count} packed into {pages} pages, {retry.Count} retries");
         }
 
         private IEnumerable<int> RenderMeshInternal(PolGeometryNode meshNode,
@@ -188,12 +235,18 @@ namespace Pal3.Game.Rendering.Renderer
                         StartWaterSurfaceAnimation(materials, textures[mainTextureIndex].texture, cancellationToken);
                     }
 
+                    var bakedUvs = mesh.VertexInfo.Uvs[Math.Max(shadowTextureIndex, 0)].ToEngineVector2s();
+                    if (shadowTextureIndex >= 0 && _lightmaps.TryGetValue(shadow.name, out var tile))
+                    {
+                        for (int v = 0; v < bakedUvs.Length; v++)
+                            bakedUvs[v] = tile.Offset + bakedUvs[v] * tile.Scale;
+                    }
                     _ = meshRenderer.Render(
                         vertices: mesh.VertexInfo.GameBoxPositions.ToEnginePositions(),
                         triangles: mesh.Textures[i].GameBoxTriangles.ToEngineTriangles(),
                         normals: mesh.VertexInfo.GameBoxNormals.ToEngineNormals(),
                         mainTextureUvs: (channel: 0, uvs: mesh.VertexInfo.Uvs[mainTextureIndex].ToEngineVector2s()),
-                        secondaryTextureUvs: (channel: 1, uvs: mesh.VertexInfo.Uvs[Math.Max(shadowTextureIndex, 0)].ToEngineVector2s()),
+                        secondaryTextureUvs: (channel: 1, uvs: bakedUvs),
                         modelMaterial: materials,
                         isDynamic: false);
                 }
@@ -209,10 +262,10 @@ namespace Pal3.Game.Rendering.Renderer
 
             for (int i = 2; i <= ANIMATED_WATER_ANIMATION_FRAMES; i++)
             {
-                ITexture2D texture = _textureProvider.GetTexture(
+                ITexture2D texture = _textureProvider.GetModelTexture(
                     ANIMATED_WATER_TEXTURE_DEFAULT_NAME_PREFIX +
                     $"{i:00}" +
-                    ANIMATED_WATER_TEXTURE_DEFAULT_EXTENSION);
+                    ANIMATED_WATER_TEXTURE_DEFAULT_EXTENSION, out _);
                 waterTextures.Add(texture);
             }
 

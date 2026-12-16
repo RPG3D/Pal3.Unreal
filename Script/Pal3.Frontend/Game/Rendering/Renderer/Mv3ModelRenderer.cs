@@ -181,7 +181,7 @@ namespace Pal3.Game.Rendering.Renderer
             string textureName = material.TextureFileNames[0];
 
             _gbMaterials[index] = material;
-            _textures[index] = _textureProvider.GetTexture(textureName, out bool hasAlphaChannel);
+            _textures[index] = _textureProvider.GetModelTexture(textureName, out bool hasAlphaChannel);
             _textureHasAlphaChannel[index]= hasAlphaChannel;
             _animationName[index] = mv3Mesh.Name;
 
@@ -259,7 +259,7 @@ namespace Pal3.Game.Rendering.Renderer
         {
             if (!textureName.Contains(".")) textureName += MV3_MODEL_DEFAULT_TEXTURE_EXTENSION;
 
-            _textures[0] = _textureProvider.GetTexture(textureName, out var hasAlphaChannel);
+            _textures[0] = _textureProvider.GetModelTexture(textureName, out var hasAlphaChannel);
             _textureHasAlphaChannel[0] = hasAlphaChannel;
 
             // Change the texture for the first sub-mesh only

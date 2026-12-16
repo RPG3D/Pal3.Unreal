@@ -123,7 +123,7 @@ namespace Pal3.Game.Rendering.Renderer
             // so we only need to load the first texture from the
             // first material to use as the main texture for the whole model
             string textureName = mtlFile.Materials[0].TextureFileNames[0];
-            _mainTexture = (mtlFile.Materials[0].TextureFileNames[0], textureProvider.GetTexture(textureName));
+            _mainTexture = (textureName, textureProvider.GetModelTexture(textureName, out _));
 
             SetupBone(_mshFile.RootBoneNode, parentBone: null);
             RenderMesh();

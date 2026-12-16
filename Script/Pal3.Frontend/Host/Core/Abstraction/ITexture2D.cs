@@ -146,5 +146,7 @@ namespace Engine.Core.Abstraction
         /// <param name="hasAlphaChannel">Whether or not the texture has an alpha channel.</param>
         /// <returns>The texture.</returns>
         public ITexture2D GetTexture(string name, out bool hasAlphaChannel);
+
+        public ITexture2D GetModelTexture(string name, out bool hasAlphaChannel);
     }
 }

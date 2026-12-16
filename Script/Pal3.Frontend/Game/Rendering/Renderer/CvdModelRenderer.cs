@@ -154,7 +154,7 @@ namespace Pal3.Game.Rendering.Renderer
                     string textureName = meshSection.Material.TextureFileNames[0];
                     if (string.IsNullOrEmpty(textureName)) continue;
                     if (textureCache.ContainsKey(textureName)) continue;
-                    ITexture2D texture2D = textureProvider.GetTexture(textureName);
+                    ITexture2D texture2D = textureProvider.GetModelTexture(textureName, out _);
                     if (texture2D != null) textureCache[textureName] = texture2D;
                 }
             }

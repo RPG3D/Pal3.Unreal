@@ -22,6 +22,8 @@ static void Check(bool ok, string name)
     if (!ok) throw new InvalidOperationException(name);
 }
 
+LightmapTest.Run(Check);
+
 // This obstacle has two equal-cost routes. Keep the original FIFO tie break.
 var path = LazyThetaStarPathFinder.FindPath((0, 5), (10, 5), (11, 11),
     p => p.x == 5 && Math.Abs(p.y - 5) <= 2,

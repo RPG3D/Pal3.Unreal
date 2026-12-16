@@ -1,5 +1,7 @@
 using Engine.Core.Abstraction;
+using System.Buffers.Binary;
 using System.Collections;
+using UnrealSharp.RuntimeAssets;
 
 namespace Pal3.Game.Data
 {
@@ -13,6 +15,47 @@ namespace Pal3.Game.Data
         private bool _destroyed;
         public UnrealSharp.Engine.UTexture2D? UeTexture { get; private set; }
         internal TexturePixelRows PixelRows { get; set; }
+        internal static int CompressedUploads { get; private set; }
+        internal static int DecodedUploads { get; private set; }
+
+        private Pal3Texture(UnrealSharp.Engine.UTexture2D texture, FRuntimeTextureInfo info, float firstAlpha)
+        {
+            Width = info.Width;
+            Height = info.Height;
+            PixelRows = TexturePixelRows.DdsFileOrder;
+            _firstPixelAlpha = firstAlpha;
+            UeTexture = texture;
+            Pal3TransientAssets.Track(this, texture);
+            if (info.BlockCompressed) CompressedUploads++;
+            else DecodedUploads++;
+        }
+
+        // Model textures need the DDS channel convention and water's first texel.
+        // UI portraits still use the pixel decoder to measure their visible bounds.
+        internal static Pal3Texture? TryUploadModelDds(byte[] bytes, out bool hasAlphaChannel)
+        {
+            hasAlphaChannel = false;
+            if (bytes.Length < 136 || !bytes.AsSpan(0, 4).SequenceEqual("DDS "u8)) return null;
+            var format = bytes.AsSpan(84, 4);
+            float alpha;
+            if (format.SequenceEqual("DXT1"u8))
+            {
+                var block = bytes.AsSpan(128);
+                bool threeColors = BinaryPrimitives.ReadUInt16LittleEndian(block) <=
+                    BinaryPrimitives.ReadUInt16LittleEndian(block[2..]);
+                alpha = threeColors && (block[4] & 3) == 3 ? 0f : 1f;
+            }
+            else if (format.SequenceEqual("DXT3"u8))
+            {
+                hasAlphaChannel = true;
+                alpha = (bytes[128] & 15) / 15f;
+            }
+            else return null;
+
+            var options = new FRuntimeTextureOptions { AllowCompressed = true, TopMipOnly = true };
+            var native = URuntimeTextureLibrary.LoadDDSFromBytes(bytes, options, out var info);
+            return native == null ? null : new Pal3Texture(native, info, alpha);
+        }
 
         public Pal3Texture(int width, int height, byte[] rgba)
         {

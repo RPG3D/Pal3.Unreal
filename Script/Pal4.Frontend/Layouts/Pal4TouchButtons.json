@@ -3,10 +3,10 @@
     "type": "canvas",
     "children": [
       { "type": "image", "id": "touch_target", "position": [-22, -46], "size": [44, 44] },
-      { "type": "image", "id": "touch_menu_art", "anchor": "top_right", "position": [-37, 16], "size": [84, 179.2] },
+      { "type": "image", "id": "touch_menu_art", "anchor": "top_right", "position": [-37, 16], "size": [92.4, 197.12] },
       { "type": "button", "id": "touch_menu", "text": "", "anchor": "top_right", "position": [-10, 9],
-        "size": [138, 194], "fontSize": 33, "normalColor": [0, 0, 0, 0], "hoverColor": [0, 0, 0, 0], "pressedColor": [1, 1, 1, 0.08] },
-      { "type": "button", "id": "touch_worldmap", "text": "御剑", "anchor": "top_right", "position": [-38, 220],
+        "size": [146, 212], "fontSize": 33, "normalColor": [0, 0, 0, 0], "hoverColor": [0, 0, 0, 0], "pressedColor": [1, 1, 1, 0.08] },
+      { "type": "button", "id": "touch_worldmap", "text": "御剑", "anchor": "top_right", "position": [-38, 238],
         "size": [174, 80], "fontSize": 35, "normalColor": [0.14, 0.30, 0.38, 0.94] },
       { "type": "image", "id": "touch_action_art", "anchor": "bottom_right", "position": [-77, -62], "size": [104, 104] },
       { "type": "button", "id": "touch_action", "text": "", "anchor": "bottom_right", "position": [-42, -62],

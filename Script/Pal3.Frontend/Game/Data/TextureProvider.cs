@@ -23,22 +23,14 @@ namespace Pal3.Game.Data
         private readonly string _directory = directory.TrimEnd(CpkConstants.DirectorySeparatorChar).ToLowerInvariant()
             + CpkConstants.DirectorySeparatorChar;
 
-        private ITexture2D Load(string path, string extension, out bool hasAlphaChannel)
+        private byte[]? TryRead(string path)
         {
-            var loader = loaders.GetTextureLoader(extension);
-            byte[] data;
-            try { data = fileSystem.ReadAllBytes(path); }
-            catch (Exception)
-            {
-                hasAlphaChannel = false;
-                return null;
-            }
-
-            loader.Load(data, out hasAlphaChannel);
-            var texture = loader.ToTexture();
-            if (texture != null) cache?.TryAdd(path, (texture, hasAlphaChannel));
-            return texture;
+            try { return fileSystem.ReadAllBytes(path); }
+            // A missing or unreadable optional DDS can still have a BMP/TGA source.
+            catch (Exception) { return null; }
         }
+
+        internal byte[]? ReadLightmapDds(string name) => TryRead(Path.ChangeExtension(GetTexturePath(name), ".dds"));
 
         public string GetTexturePath(string name) => _directory + name;
 
@@ -48,6 +40,12 @@ namespace Pal3.Game.Data
         }
 
         public ITexture2D GetTexture(string name, out bool hasAlphaChannel)
+            => GetTexture(name, false, out hasAlphaChannel);
+
+        public ITexture2D GetModelTexture(string name, out bool hasAlphaChannel)
+            => GetTexture(name, true, out hasAlphaChannel);
+
+        private ITexture2D GetTexture(string name, bool model, out bool hasAlphaChannel)
         {
             // Return if name is invalid
             if (string.IsNullOrEmpty(name) || !name.Contains('.'))
@@ -61,7 +59,7 @@ namespace Pal3.Game.Data
             // Note: Most texture files used in (.pol, .cvd) files are stored inside Pal3's CPack
             // archives and they are pre-compressed to DXT format (DXT1 & DXT3). So we need to
             // swap the file extension from original texture format (.bmp, .tga etc.) to dds format.
-            string ddsTexturePath = null;
+            string ddsTexturePath;
             try
             {
                 ddsTexturePath = Path.ChangeExtension(texturePath, ".dds");
@@ -73,15 +71,41 @@ namespace Pal3.Game.Data
                 return factory.CreateWhiteTexture();
             }
 
-            if (cache != null && (cache.TryGetValue(ddsTexturePath, out var hit) || cache.TryGetValue(texturePath, out hit)))
+            // Model DDS uploads lack UI alpha bounds. Cache by the resolved resource
+            // so .bmp and .tga aliases share one DDS, without leaking this into UI.
+            string key = model ? "model:" + ddsTexturePath : ddsTexturePath;
+            bool originalIsDds = texturePath.Equals(ddsTexturePath, StringComparison.OrdinalIgnoreCase);
+            if (cache != null && (cache.TryGetValue(key, out var hit) ||
+                (!originalIsDds && cache.TryGetValue(texturePath, out hit))))
             {
                 hasAlphaChannel = hit.Alpha;
                 return hit.Texture;
             }
 
-            var texture = Load(ddsTexturePath, ".dds", out hasAlphaChannel)
-                ?? Load(texturePath, Path.GetExtension(name), out hasAlphaChannel);
-            if (texture == null) EngineLogger.LogWarning($"Texture not found: {texturePath}");
+            byte[]? data = TryRead(ddsTexturePath);
+            string extension = ".dds";
+            if (data == null && !originalIsDds)
+            {
+                key = texturePath;
+                extension = Path.GetExtension(name);
+                data = TryRead(texturePath);
+            }
+            hasAlphaChannel = false;
+            if (data == null)
+            {
+                EngineLogger.LogWarning($"Texture not found: {texturePath}");
+                return null;
+            }
+            ITexture2D? texture = null;
+            if (model && extension == ".dds")
+                texture = Pal3Texture.TryUploadModelDds(data, out hasAlphaChannel);
+            if (texture == null)
+            {
+                var loader = loaders.GetTextureLoader(extension);
+                loader.Load(data, out hasAlphaChannel);
+                texture = loader.ToTexture();
+            }
+            if (texture != null) cache?.TryAdd(key, (texture, hasAlphaChannel));
             return texture;
         }
     }
