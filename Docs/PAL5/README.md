@@ -29,13 +29,15 @@
 
 ## 游戏菜单、存档与剧情点
 
+[跨引擎模块与 Godot 接入](../SHARED_RUNTIME.md)说明了 Pal.Rw、Pal.UI、Pal5.Core、Pal5.Runtime 和前端的依赖关系。实时交互、对白时序、自动剧情、菜单动作与存档策略由 Pal5.Runtime 管理。`check-saves` 同时运行无引擎控制器测试，使用内存文件，不修改玩家存档。
+
 标题「续」打开读档面板，右侧可进入剧情点。在游戏中点击「菜单」或按 Esc，可切换自动对话和自动剧情、管理存档、选择剧情点、调整表现设置、返回标题或游戏列表。菜单复用仙四的 XML、JSON、存档布局和表现设置逻辑，运行时无需安装仙四。音量按游戏保存。图形设置只对本次运行生效，移动端专用项在桌面端不可调。
 
 - 本传与前传分别写入 UE 的 `Saved/PAL5Saves` 和 `Saved/PAL5QSaves`。槽位 0 是自动档，槽位 1 到 20 是手动档。自由移动时可以写入，覆盖前需再次确认。通过原版剧情或出口到达新的地图或剧情阶段时自动存档。读档和选择剧情点本身不会立即覆盖自动档。
 - 这是移植版 JSON 存档。保存任务、旗标、物品、队伍、角色位置、相机、地图事件和已执行脚本等。恢复时重新加载 Lua 的 `global.Include` 公共定义。v2 保留每个事件的参数。旧版 v1 在没有注册任何事件时，会用地图脚本补一次初始化。未实现原版存档导入、剧情中途保存或完整战斗状态。
 - 游戏内「剧情点」只使用 CLI 录制并嵌入 [Pal5.Core/Resources/StorySnapshots](../../Script/Pal5.Core/Resources/StorySnapshots) 的采集快照（本传 139 条、前传 198 条，gzip JSON，加载时由 `Pal5Save.Parse` 校验），不再包含手写剧情点数据。点击任意条目立即显示目标地图 loading，用 `Pal5LuaDirector.FromSave` 直接恢复完整存档（地图、旗标、任务、物品、队伍、NPC、事件、已执行脚本），不重放剧情、不按默认选项重建；快照资源缺失或损坏时菜单无法打开并写入错误日志，不回退旧数据。同任务多次更新（本传任务 538/568、前传 694）保留多条；保留个人选择请用手动存档。
 - 自动化通过 `game-menu open` 打开菜单，随后给 `game-menu` 传控件 ID，例如 `pal4_menu_saves`、`slot_1`、`save_selected`、`load_selected` 或 `pal4_menu_story`、`story_7`。在标题用 `title-click title_load`、`game-menu saves_original` 打开剧情点。用 `status` 检查 `menu`、`loading` 和 `control`。
-- 存档列表的行由 JSON 控件自己判定触摸：点行选中、拖动滚动、行间空隙不选。真机上若点行没有反应，先执行 `exec Slate.JsonWidget.LogTouch 1` 再复现，日志会打印 `touch start`（是否在滚动区内）与 `tap local=… offset=… row=… selected=…`，用来区分"触摸没进来"和"命中判定失败"。
+- 存档列表由 JSON UMG 处理行命中、拖动和行间间隙。`exec Slate.JsonWidget.LogTouch 1` 输出列表行判定和按钮 ID，排查完成后设回 0。
 - CLI 用 `check-saves --data <游戏目录>` 校验嵌入的采集剧情点快照：逐条用与菜单相同的 `Pal5Save.Parse` + `Pal5LuaDirector.FromSave` 恢复并比对状态（`--start <index>` 可跳过前 N 条）；`story --snapshots <file>` 在每个任务更新后的下一个可存档段末抓取 `Pal5Save` 快照；路径以 `.gz` 结尾时直接写 gzip 资源格式（如直接重建 `Script/Pal5.Core/Resources/StorySnapshots/pal5q.json.gz`），否则写原始 JSON。`check-snapshots <file>` 同时接受原始 JSON 与 `.gz`，并用 `Pal5Save.Parse` + `FromSave` 校验；当前录制文件为 `Saved/Review/Pal5Snapshots/pal5.json`（139 条）与 `pal5q.json`（198 条），仅在内存中往返，不改玩家存档。
 
 ### 主线全链回放（CLI）

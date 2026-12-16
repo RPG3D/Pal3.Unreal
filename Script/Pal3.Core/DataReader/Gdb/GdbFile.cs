@@ -51,7 +51,6 @@ namespace Pal3.Core.DataReader.Gdb
         // 战斗状态影响类型和值
         public Dictionary<ActorCombatStateType, CombatStateImpact>  CombatStateImpacts;
 
-        #if PAL3
             public int ComboCount;                      // 连击次数
 
             // 装备属性
@@ -68,22 +67,12 @@ namespace Pal3.Core.DataReader.Gdb
             // 合成属性
             public uint[] SynthesisMaterialIds;     // 两种合成材料的ID
             public uint SynthesisProductId;         // 合成出的物品ID
-        #elif PAL3A
             public int Unknown1;
             public uint Unknown2;
-
-            public short SpSavingPercentage;                // 气消耗减少百分比
-            public short MpSavingPercentage;                // 神消耗减少百分比
-            public short CriticalAttackAmplifyPercentage;   // 暴击伤害增加百分比
-            public short SpecialSkillSuccessRate;           // 特技成功率增加百分比
-
             public PlayerActorId CreatorActorId;     // 制作角色ID
             public uint MaterialId;                  // 制作所需材料的ID
-
             public int ProductType;                  // 制作出的物品类型（0美食方，梦溪杂录，1装备图谱，花种，2武器图谱）
-            public uint ProductId;                   // 制作出的物品ID
             public uint RequiredFavorValue;          // 制作所需的最低好感度
-        #endif
     }
 
     [System.Serializable]
@@ -207,9 +196,7 @@ namespace Pal3.Core.DataReader.Gdb
         // 角色属性影响类型和影响值
         public Dictionary<ActorAttributeType, AttributeImpact> AttributeImpacts;
 
-        #if PAL3A
         public int Unknown;  // 三外新增数据 暂时未知
-        #endif
     }
 
     // Pal3 Game Database file

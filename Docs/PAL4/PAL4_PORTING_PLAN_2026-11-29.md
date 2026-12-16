@@ -403,11 +403,11 @@ PAL3 与 PAL4 的几何/场景格式**几乎不重叠**：
 
 `1_wall.dff` 的 RWBS 头为 12 字节，`length` 记录 payload 长度。`STRUCT` 是原始字段叶块。`FRAME_LIST` 从 `0x24` 起，`0x24 + 12 + 0xd0 = 0x100` 正好落在 `GEOMETRY_LIST`。两条 Frame 各 56 字节，顺序为 `right/up/at/pos`、父索引和矩阵 flags，后面是 `0xb0`、`0xbc` 两个扩展块。旧的 `0xf4` 失败发生在帧扩展的字符串内。
 
-[DFF 读取器](../../Script/Pal4.Core/Formats/DffFile.cs) 保留 Frame、Geometry/Atomic 绑定、顶点颜色、UV、材质共享索引、贴图与 mask 名称以及插件位置。`1_wall.dff` 有 1,068 顶点和 1,058 三角形，三角形区从 `0x144` 开始。`1_floor.dff` 有 942 顶点和 1,339 三角形。从 `PALActor.cpk` 读取的 `101/101.dff` 有 134 个 Frame、131 个几何和 131 个 Atomic。角色加载器继续读取其中的 Skin/HAnim 插件。
+[DFF 读取器](../../Script/Pal.Rw/DffFile.cs) 保留 Frame、Geometry/Atomic 绑定、顶点颜色、UV、材质共享索引、贴图与 mask 名称以及插件位置。`1_wall.dff` 有 1,068 顶点和 1,058 三角形，三角形区从 `0x144` 开始。`1_floor.dff` 有 942 顶点和 1,339 三角形。从 `PALActor.cpk` 读取的 `101/101.dff` 有 134 个 Frame、131 个几何和 131 个 Atomic。角色加载器继续读取其中的 Skin/HAnim 插件。
 
 [BSP 读取器](../../Script/Pal4.Core/Formats/BspFile.cs) 读取独立的 RW `WORLD` 及 plane/atomic sector，校验父块边界、扇区计数和顶点索引。青鸾峰 `PALWorld/m01.cpk` 的 `1/1.bsp` 有 38 个叶 sector、21,313 个顶点、14,212 个三角形及两组 UV。469 个材质槽中 466 个读到了 lightmap 名。`1_ltMap.cfg` 的四个 float 为 `(0.73, 0.80, 1.0, 0.0)`，零强度按 `1.0` 处理。
 
-[Pal4WorldAssets](../../Script/Pal4.Core/Game/Pal4WorldAssets.cs) 在当前 BSP 目录内查找 DDS，按漫反射和光照贴图组合拆分网格，提交每组三角形及其两组 UV。同名 atlas 在不同场景块独立读取。[DXT5/BC3 解码器](../../Script/Pal4.Core/Formats/DdsBc3Reader.cs) 读取 DDS 首层 mip 的 RGBA8，含漫反射 alpha。
+[Pal4WorldAssets](../../Script/Pal4.Core/Game/Pal4WorldAssets.cs) 在当前 BSP 目录内查找 DDS，按漫反射和光照贴图组合拆分网格，提交每组三角形及其两组 UV。同名 atlas 在不同场景块独立读取。[DXT5/BC3 解码器](../../Script/Pal.Rw/DdsReader.cs) 读取 DDS 首层 mip 的 RGBA8，含漫反射 alpha。
 
 [UE 材质适配](../../Script/Pal4.Frontend/Pal4WorldView.cs) 复用已有 ProceduralMesh、RGBA 上传和 `M_Pal3Tex` 材质族。UV0 用于漫反射，UV1 用于光照。CPU 依据场景配置预处理光照贴图，再用材质 tint 恢复光照倍率。首版采用 OpenPAL3 的近似光照项 `(lightmap × 1.5 × intensity + 0.3) × diffuse × tint`，并将 UV1 限在 atlas 的边缘像素中心内。切换场景块时清除网格、材质与贴图引用。
 

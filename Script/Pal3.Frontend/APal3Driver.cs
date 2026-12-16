@@ -1,9 +1,4 @@
-﻿// UE-side driver actor for the managed Pal3 runtime layer.
-// Bridges UE's per-frame tick into the managed world:
-//   ReceiveTick -> GameEntityScriptRuntime.TickAll (coroutines + script lifecycle + Time state)
-// Spawned on demand by Pal3GameModule's managed session. Deliberately free of gameplay logic -
-// everything managed lives in Pal3.Game (see Stubs/GameEntityScriptRuntime.cs).
-
+﻿// One UE driver pumps loading, coroutines, story, attached scripts and presentation in order.
 using System;
 using UnrealSharp;
 using UnrealSharp.Attributes;
@@ -12,7 +7,6 @@ using UnrealSharp.Engine;
 using Engine.Core.Abstraction;
 using Engine.Core.Implementation;
 using Engine.Extensions;
-using Engine.Services;
 using Pal3.Game;
 using Pal3.Game.Camera;
 using Pal3.Game.State;
@@ -21,22 +15,13 @@ using UnrealSharp.InputCore;
 namespace ManagedSharpDemo
 {
     [UClass]
-#if PAL3A
-    public partial class APal3ADriver : AActor
-#else
     public partial class APal3Driver : AActor
-#endif
     {
-        private double _lastWorldRealTime;
 
         /// <summary>Set by the menu's "back to game list" action; the host then stops this session.</summary>
         internal bool ReturnToLauncherRequested { get; private set; }
 
-#if PAL3A
-        public APal3ADriver()
-#else
         public APal3Driver()
-#endif
         {
             _startMenu = new(_touchStick, RequestReturnToLauncher);
             _automation = new(_touchStick);
@@ -48,7 +33,6 @@ namespace ManagedSharpDemo
         public override void BeginPlay()
         {
             base.BeginPlay();
-            _lastWorldRealTime = UGameplayStatics.RealTimeSeconds;
 
             // Fresh PIE session: the managed runtime survives world teardown, so drop
             // every static left over from the previous run BEFORE touching anything.
@@ -58,9 +42,7 @@ namespace ManagedSharpDemo
             Pal3StartMenu.ResetStatics();
             JsonUiDemo.Hide();
 
-            // Give the entity factory a world: from here on GameEntityFactory.Create
-            // spawns real UE actors (before this it returned invisible stub entities).
-            Engine.Core.Implementation.UEGameEntityFactory.RegisterWorldContext(this);
+            GameEntityFactory.RegisterWorldContext(this);
 
             // Managed-side monitoring: crash hooks + hang watchdog. UE covers the
             // native half (CrashReportClient / Saved/Crashes); Mono has no equivalent.
@@ -82,7 +64,7 @@ namespace ManagedSharpDemo
                 SetActorLocation(new UnrealSharp.CoreUObject.FVector(0, 0, 300));
                 UnrealSharp.Log.UnrealLogger.Log("Pal3", cube != null ? "[DebugCube] spawned 30x cube" : "[DebugCube] cube asset missing");
             }
-            UnityEngine.Debug.Log("[APal3Driver] BeginPlay - starting managed runtime smoke probe");
+            global::Pal3.Presentation.Debug.Log("[APal3Driver] BeginPlay - starting managed runtime smoke probe");
             Pal3Boot.RunSmokeProbe();
             Pal3Boot.RunFullBoot();
             _automation.Start();
@@ -131,9 +113,6 @@ namespace ManagedSharpDemo
         public override void Tick(float deltaTime)
         {
             base.Tick(deltaTime);
-            double realTime = UGameplayStatics.RealTimeSeconds;
-            float realDeltaTime = (float)(realTime - _lastWorldRealTime);
-            _lastWorldRealTime = realTime;
 
             var pc = UGameplayStatics.GetPlayerController(0);
             bool menuHasInput = true;
@@ -154,7 +133,20 @@ namespace ManagedSharpDemo
             }
 
             Engine.Diagnostics.ManagedDiagnostics.Heartbeat();
-            GameEntityScriptRuntime.TickAll(deltaTime, realDeltaTime);
+            Pal3Boot.PollMount();
+            GameEntityScriptRuntime.BeginFrame(deltaTime);
+            if (Pal3Boot.IsGameReady)
+            {
+                try { Pal3Boot.Game.Tick(deltaTime); }
+                catch (Exception error) { Pal3.Presentation.Debug.LogError($"PAL3 game update: {error}"); }
+            }
+            GameEntityScriptRuntime.Update(deltaTime);
+            if (Pal3Boot.IsGameReady)
+            {
+                try { Pal3Boot.Game.LateTick(deltaTime); }
+                catch (Exception error) { Pal3.Presentation.Debug.LogError($"PAL3 late update: {error}"); }
+            }
+            GameEntityScriptRuntime.LateUpdate(deltaTime);
             Pal3.Game.Data.Pal3TransientAssets.Tick();
             UnrealSharp.SharpDemo.UPal3AudioHelper.TickAudio();
             Pal3Boot.TickSmokeProbe(deltaTime);
@@ -172,7 +164,6 @@ namespace ManagedSharpDemo
             if (_heartbeat >= 2f)
             {
                 _heartbeat = 0f;
-                Engine.Core.Implementation.UEGameEntityFactory.TryGetWorldContext();
                 UnrealSharp.Engine.APawn? pawn = UnrealSharp.Engine.UGameplayStatics.GetPlayerPawn(0);
                 EnsurePal3Camera(pawn);
                 string camInfo = "";
@@ -210,14 +201,14 @@ namespace ManagedSharpDemo
                 UnrealSharp.SharpDemo.UPal3AudioHelper.GetAudioStats(out int decodedAudio, out int failedAudio,
                     out int activeAudio, out long activePcmBytes);
                 UnrealSharp.Log.UnrealLogger.Log("Pal3",
-                    $"[Pal3Driver] actors={Engine.Core.Implementation.UEGameEntityFactory.CreatedCount}"
+                    $"[Pal3Driver] actors={GameEntityFactory.CreatedCount}"
                     + $" scripts={GameEntityScriptRuntime.ActiveScriptCount}"
                     + $" coroutines={Engine.Core.Implementation.CoroutineScheduler.ActiveCount}"
                     + $" meshes={Engine.Renderer.StaticMeshRenderer.UploadCount}"
                     + $" rcalls={Engine.Renderer.StaticMeshRenderer.RenderCalls}"
                     + $" tex={Engine.Diagnostics.DebugOverlay.AssetStats}"
                     + $" audio=decoded={decodedAudio} failed={failedAudio} active={activeAudio} pcmBytes={activePcmBytes}"
-                    + $" mstat={Pal3.Game.Data.UnityMaterial.SetTextureCalls}/{Pal3.Game.Data.UnityMaterial.BindFailures}"
+                    + $" mstat={Pal3.Game.Rendering.Material.Pal3Surface.SetTextureCalls}/{Pal3.Game.Rendering.Material.Pal3Surface.BindFailures}"
                     + $" reupl={Engine.Renderer.StaticMeshRenderer.ReuploadCount}"
                     + $" verts={Engine.Renderer.StaticMeshRenderer.TotalVertices}"
                     + $" tris={Engine.Renderer.StaticMeshRenderer.TotalTriangles}"
@@ -226,15 +217,11 @@ namespace ManagedSharpDemo
                     + $"..({Engine.Renderer.StaticMeshRenderer.MaxX:F0},{Engine.Renderer.StaticMeshRenderer.MaxY:F0},{Engine.Renderer.StaticMeshRenderer.MaxZ:F0})"
                     + camInfo
                     + ActorPositionsInfo()
-                    + $" t={UnityEngine.Time.time:F1}s");
+                    + $" t={Pal3.Presentation.GameClock.Seconds:F1}s");
             }
         }
 
-        // UE keyboard and the on-screen stick feed the same PlayerInputActions.
-        private UnityEngine.Vector2 _lastMovement;
-        private float _lastCameraAxis;
-        private float _lastCameraScroll;
-        private readonly Pal3TouchStick _touchStick = new();
+        private readonly PalTouchStick _touchStick = new("Script/Pal3.Frontend/Layouts/Pal3TouchStick.json");
         private readonly Pal3TouchButtons _touchButtons = new();
         private readonly Pal3BootRecovery _bootRecovery = new();
         private readonly Pal3InteractionHint _interactionHint = new();
@@ -247,6 +234,11 @@ namespace ManagedSharpDemo
         [UFunction(FunctionFlags.BlueprintCallable)]
         public string ExecutePal3Command(string command, string argument)
         {
+            if (string.Equals(command, "quit", StringComparison.OrdinalIgnoreCase))
+            {
+                RequestReturnToLauncher();
+                return "{\"ok\":true}";
+            }
             // Dev/automation only: re-render the start menu (the button handlers do the
             // same Show() call), so UI refresh paths can be verified without synthetic
             // input, which Slate drops in automation environments.
@@ -268,7 +260,6 @@ namespace ManagedSharpDemo
         public override void EndPlay(EEndPlayReason endPlayReason)
         {
             _automation.Stop();
-            if (Pal3Boot.IsGameReady) ServiceLocator.Instance.Get<Pal3.Game.Video.VideoManager>().Dispose();
             UnrealSharp.SharpDemo.UPal3AudioHelper.StopAllAudio();
             _dialogueChoices.Dispose();
             _worldMap.Dispose();
@@ -279,7 +270,7 @@ namespace ManagedSharpDemo
             _startMenu.RemoveWidget();
             _bootRecovery.Dispose();
             JsonUiDemo.Hide();
-            Pal3Boot.ReleaseGameComponentHost();
+            Pal3Boot.EndSession();
             Pal3Boot.ReleaseTransientAssets();
             base.EndPlay(endPlayReason);
         }
@@ -287,16 +278,15 @@ namespace ManagedSharpDemo
         private void PollInput(APlayerController pc, bool menuHasInput, string touchClick)
         {
             bool gameplayEnabled = !menuHasInput && Pal3Boot.HasPlayerControl();
-            bool cameraEnabled = gameplayEnabled && ServiceLocator.Instance.Get<CameraManager>().CanRotateByUser;
+            bool cameraEnabled = gameplayEnabled && Pal3Boot.Game.Camera.CanRotateByUser;
             var touch = _touchStick.Tick(pc, gameplayEnabled, cameraEnabled);
             var actions = Pal3Boot.InputActions;
             if (actions == null) return;
 
-            var gameplay = actions.Gameplay;
             if (gameplayEnabled && (pc.WasInputKeyJustPressed(Keys.M) ||
                 pc.WasInputKeyJustPressed(Keys.Gamepad_Special_Right)))
             {
-                gameplay.ToggleWorldMap.SimulatePerformed();
+                actions.RequestWorldMap();
                 gameplayEnabled = Pal3Boot.HasPlayerControl();
                 cameraEnabled &= gameplayEnabled;
             }
@@ -313,24 +303,14 @@ namespace ManagedSharpDemo
             const float cameraDeadZone = 0.25f;
             float cameraStrength = Math.Clamp((MathF.Abs(cameraX) - cameraDeadZone) / (1f - cameraDeadZone), 0f, 1f);
             float cameraAxis = MathF.CopySign(cameraStrength, cameraX);
-            if (cameraAxis != _lastCameraAxis)
-            {
-                gameplay.RotateCameraClockwise.InjectValue(MathF.Max(0f, cameraAxis));
-                gameplay.RotateCameraCounterClockwise.InjectValue(MathF.Max(0f, -cameraAxis));
-                _lastCameraAxis = cameraAxis;
-            }
-            if (scroll != _lastCameraScroll)
-            {
-                gameplay.OnScroll.InjectValue(scroll);
-                _lastCameraScroll = scroll;
-            }
+            actions.SetCamera(cameraAxis, scroll);
 
             if (!menuHasInput && Pal3Boot.IsGameReady &&
-                ServiceLocator.Instance.Get<GameStateManager>().GetCurrentState() == GameState.VideoPlaying)
+                Pal3Boot.Game.Story.State.GetCurrentState() == GameState.VideoPlaying)
             {
                 if (touchClick == Pal3TouchButtons.Continue || pc.WasInputKeyJustPressed(Keys.Escape) ||
                     pc.WasInputKeyJustPressed(Keys.SpaceBar) || pc.WasInputKeyJustPressed(Keys.Enter))
-                    actions.VideoPlaying.SkipVideo.SimulatePerformed();
+                    actions.RequestVideoSkip();
             }
             else if (!menuHasInput)
             {
@@ -338,13 +318,13 @@ namespace ManagedSharpDemo
                     pc.WasInputKeyJustPressed(UnrealSharp.InputCore.Keys.SpaceBar) ||
                     pc.WasInputKeyJustPressed(UnrealSharp.InputCore.Keys.Enter))
                 {
-                    actions.Cutscene.Continue.SimulatePerformed();
+                    actions.RequestContinue();
                 }
 
                 if ((touchClick == Pal3TouchButtons.Interact && gameplayEnabled) ||
                     pc.WasInputKeyJustPressed(UnrealSharp.InputCore.Keys.E))
                 {
-                    actions.Gameplay.Interact.SimulatePerformed();
+                    actions.RequestInteraction();
                 }
 
             }
@@ -363,24 +343,12 @@ namespace ManagedSharpDemo
             }
 
             // RC schedules a Game command, then supplies its vector to the same
-            // Unity InputAction adapter used by keyboard and touch.
+            // session input used by keyboard and touch.
             var scheduled = _automation.ReadMovement(gameplayEnabled && Pal3Boot.HasPlayerControl());
-            var movement = scheduled.Direction != UnityEngine.Vector2.zero ? scheduled.Direction :
-                x != 0f || y != 0f ? new UnityEngine.Vector2(x, y) : touch.Movement;
-            if (movement != _lastMovement)
-            {
-                actions.Gameplay.Movement.InjectValue(movement);
-                if (movement == UnityEngine.Vector2.zero)
-                {
-                    if (!scheduled.PathTookOver && Pal3Boot.HasPlayerControl())
-                        actions.Gameplay.Movement.SimulateCanceled();
-                }
-                else
-                {
-                    actions.Gameplay.Movement.SimulatePerformed();
-                }
-                _lastMovement = movement;
-            }
+            var movement = scheduled.Direction != System.Numerics.Vector2.Zero ? scheduled.Direction :
+                x != 0f || y != 0f ? new System.Numerics.Vector2(x, y) : touch.Movement;
+            actions.SetMovement(movement,
+                !scheduled.PathTookOver && Pal3Boot.HasPlayerControl());
         }
 
         // RC actor dumps can't see factory-spawned actors (TActorIterator from the
@@ -391,7 +359,7 @@ namespace ManagedSharpDemo
             try
             {
                 Pal3.Game.Scene.SceneManager? sceneManager =
-                    Engine.Services.ServiceLocator.Instance.Get<Pal3.Game.Scene.SceneManager>();
+                    Pal3Boot.Game.Scenes;
                 Pal3.Game.Scene.GameScene? scene = sceneManager.GetCurrentScene();
                 if (scene == null) return " actors=<no-scene>";
 
@@ -402,14 +370,14 @@ namespace ManagedSharpDemo
                         var entity = scene.GetActorGameEntity(actorId);
                         if (entity.IsNullOrDisposed()) return $" {label}=<none>";
                         var pos = entity.Transform.Position;
-                        var ue = Engine.Core.Implementation.UnityUeConvert.ToUePosition(pos);
+                        var ue = Engine.Core.Implementation.SceneCoordinates.ToUePosition(pos);
                         string native = "";
                         if (entity.NativeObject is UnrealSharp.Engine.AActor actor)
                         {
                             var loc = actor.ActorLocation;
                             native = $" nat=({loc.X:F0},{loc.Y:F0},{loc.Z:F0}) hid={(actor.ActorHiddenInGame ? 1 : 0)}";
                         }
-                        return $" {label}=({pos.x:F1},{pos.y:F1},{pos.z:F1}|ue{ue.X:F0},{ue.Y:F0},{ue.Z:F0}){native}";
+                        return $" {label}=({pos.X:F1},{pos.Y:F1},{pos.Z:F1}|ue{ue.X:F0},{ue.Y:F0},{ue.Z:F0}){native}";
                     }
                     catch (Exception)
                     {

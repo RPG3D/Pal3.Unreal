@@ -87,16 +87,16 @@ EVF 触发体是“底环 + 顶环”的棱柱：前一半顶点是底环，后�
 | 跳过 CG | 空格逐段跳过；触屏点右下「跳过」 |
 | 移动和转镜头 | WASD 按镜头方向移动（225 跑速），Q/R 转镜头（120°/s），按住鼠标右键拖动也可转镜头（2.0°/px）；触屏镜头 200°/s。桌面端光标常驻，右键捕获时锁定但保持可见。Android/iOS 使用左下移动摇杆和右下镜头摇杆；桌面预览设 `PAL4_TOUCH_STICK=1` |
 | 光标 | 桌面端常驻显示；右键拖动时锁定光标但保持可见 |
-| 交互 | 靠近出现头顶提示的物件后按 E。序章的剑和弓共用一次拾取交互。触屏点右下「交互」 |
-| 跳跃 | 靠近横倒树干等低矮障碍时，头顶出现「E 跳跃」（触屏「跳跃」）交互提示和原版黄色三帧箭头（`gy0:tiaoyuetishi1..3`）；按 E、触屏「交互」（此时按钮显示「跳跃」）或「跳跃」按钮都能直接跳过去；桌面也可按住空格蓄力、松开起跳，显示原版跳跃框（`JumpHintWindow.xml` 的红条+黑遮罩） |
-| 游戏内菜单 | Tab 打开或关闭，在本次会话内开关自动对话。触屏点右上「Menu」 |
-| 继续对白 | 默认等语音播完，缺语音文件时按字幕计时推进。关闭自动对话后等待空格，空格也可以结束当前语音并继续。触屏点右下「继续」 |
+| 交互 | 靠近出现头顶提示的物件后按 E。序章的剑和弓共用一次拾取交互。触屏点右下光标（`cursor/default.cur`），NPC 头顶显示原版对话气泡（`cursor/talk.ani`） |
+| 跳跃 | 靠近横倒树干等低矮障碍时，头顶出现「E 跳跃」（触屏「跳跃」）交互提示和原版黄色三帧箭头（`gy0:tiaoyuetishi1..3`）；按 E 或点「跳跃」按钮直接跳过去；桌面也可按住空格蓄力、松开起跳，显示原版跳跃框（`JumpHintWindow.xml` 的红条+黑遮罩） |
+| 游戏内菜单 | Tab 打开或关闭，在本次会话内开关自动对话。触屏点右上竖版游戏 Logo |
+| 继续对白 | 默认等语音播完，缺语音文件时按字幕计时推进。手动推进可点透明对白区，或按空格、回车、手柄确认键。对白文字使用描边和阴影 |
 
 GameHost 的游戏调试入口支持 `status`、`advance`、`fire <事件名>`、`scene <场景>/<块>`、`skip-movie`、`item-count <道具编号>` 和 `global <槽>=<值>`。查询 `status` 可读取对白、镜头、交互目标、BGM 及 VM 状态；`location` 是 UE 坐标，`pal4` 是 PAL4 坐标，剧情点和 `gi*` 位置使用 PAL4。自动化可通过 `title-action` 和 `menu-action` 调用标题页与游戏内菜单的同一套操作。`play --walk` 从 `M01/1` 的测试进度开始，用来复测青鸾峰和石沉溪洞路线。
 
 ### 跳跃
 
-原版跳跃是“按住空格蓄力、松开起跳”，并只在可跳点显示头顶黄色箭头。当前实现用碰撞体判定可跳点：从脚部+20 高度向前 90 单位打一条水平射线，命中的墙顶高出脚面 30..260 单位、且墙后有 180 以内落差的落脚地面，就视为可跳；箭头由 `gy0` 三帧序列循环，蓄力条用 `zhujiemian0` 的 `tiaoyuekuang`/`tiaoyuehongtiao`/`tiaoyueheitiao` 三张图，黑色遮罩随蓄力右移。跳跃是解析式抛物线（水平插值 + `sin(pi*t)` 高度），落点先经过碰撞验证，因此不会跳进墙里。交互提示与 GOB 提示共用 `Pal3InteractionHint.json`：可跳时在头顶显示「E 跳跃」/「跳跃」，按 E 或触屏「交互」以 0.8 蓄力起跳，触屏「跳跃」按钮用 0.85；桌面仍可用空格从 0 到 1 蓄力。
+原版跳跃是“按住空格蓄力、松开起跳”，并只在可跳点显示头顶黄色箭头。当前实现用碰撞体判定可跳点：从脚部+20 高度向前 90 单位打一条水平射线，命中的墙顶高出脚面 30..260 单位、且墙后有 180 以内落差的落脚地面，就视为可跳；箭头由 `gy0` 三帧序列循环，蓄力条用 `zhujiemian0` 的 `tiaoyuekuang`/`tiaoyuehongtiao`/`tiaoyueheitiao` 三张图，黑色遮罩随蓄力右移。跳跃是解析式抛物线（水平插值 + `sin(pi*t)` 高度），落点先经过碰撞验证，因此不会跳进墙里。交互提示与 GOB 提示共用 `Pal3InteractionHint.json`：可跳时在头顶显示「E 跳跃」/「跳跃」，按 E 或点「跳跃」以满蓄力起跳；桌面仍可用空格从 0 到 1 蓄力。
 
 巢湖 M05/1 的树干是低矮碰撞墙（约 120 高）：在 (1285,-315.7,1153) 面向 +X 可检测到 1.3 单位外的墙，落点 (1311,-315.7,1153)，CLI 蓄力 0.8 起跳后落到墙后，零 fault。
 
@@ -170,17 +170,48 @@ Android 设备已得到第一批真实事件，随后增加 `PAL4.Effects.Build/
 
 ## 代码分层
 
+共享格式与程序集依赖见[跨引擎 C# 模块](../SHARED_RUNTIME.md)。`Pal4.Core` 和 `Pal4.Cli` 不依赖 UE Glue。EVF 事件留在仙四，RW 数据块、DFF、ANM、DDS 和 Vec3f 来自 Pal.Rw。
+
+### 运行时网格
+
+- [Pal4WorldView](../../Script/Pal4.Frontend/Pal4WorldView.cs) 分帧准备 BSP、背景和水体，借用[两款游戏共用的批次构造器](../../Script/Shared/MeshBatch.cs)，通过 RuntimeAssets 一次创建每批 UStaticMesh。分层提交，批次在超过 64,000 个顶点前或达到 128 个材质槽时封口，单个 section 不拆分。暂存材质受强引用保护，提交和切图取消时均释放。沿用烘焙光照与原有碰撞，渲染网格不开物理碰撞。
+- [Pal4SceneEntitiesView](../../Script/Pal4.Frontend/Pal4SceneEntitiesView.cs) 按目录、模型、旋转和缩放共享静态网格。脚本可见性、提示范围和浮台位移依赖独立 Actor。动画 GOB 与 CPU 蒙皮回退使用 RuntimeAssets 动态网格，仅更新位置。默认 GPU 蒙皮和可变拓扑的粒子路径保持独立。
+- 水体与标题云层由 `M_Pal4Surface_Trans` 的 `UvScale`、`UvOffset` 参数驱动。水体保留 15 Hz UVA 和 20 Hz 翻页。寿阳和 Q08 原始 BSP 的 UV0 分别有 3 和 12 个顶点含非有限分量，仅修复对应分量，避免一次丢弃整批几何。
+- 用 GameHost 命令 `meshcheck` 查看静态组件、材质槽、动画物件和无效资源。DX12 复测标题、Q01、Q03S、M04、Q06Q、Q08、返回 Q01。寿阳有 6 个世界网格组件、241 个材质槽、30 个 GOB，CPU/GPU 来回切换后 69 个场景角色恢复 GPU 路径。该检查不衡量帧耗时。
+
+### 主线提示与物品通知
+
+[Pal4GameText](../../Script/Pal4.Core/Game/Pal4GameText.cs) 在后台一次读取 `database.cpk/Pal4db.db` 的物品名、奖励格式和主线说明。主线取 `Mission.TRUNK = 0` 中 `QUEST_ID` 不超过全局变量 0 的最大一项，显示 `DESCRIPTION`。Steam 版有 128 条非空说明和 170000 的清空记录。章节与地图继续使用简短标签，存档列表不附加说明。
+
+[Pal4Hud](../../Script/Pal4.Frontend/Pal4Hud.cs) 在可操作时显示详细目标，缺表时仍可查看章节和地图。GameHost 命令 `quest-hint` 可核对当前目标。寿阳 21700 应指向阳春客栈，柳府 22300 应提示留意光门。拾取奖励使用[共享临时提示](../SHARED_RUNTIME.md#临时提示)。
+
+### DDS 与特效
+
+[Pal4DiffuseTexture](../../Script/Pal4.Frontend/Pal4DiffuseTexture.cs) 将 CPK 解出的 DDS 字节交给 RuntimeAssets 的 `LoadDDSFromBytes`。它和仙五的文件接口共用格式校验、透明分类、BC 能力判断和上传。原先只采样第 0 级时设置 `TopMipOnly`。不支持的 BC 格式或含透明像素的 DXT1 由原生层解码。需要逐像素校色的旧湖面保留 Pal.Rw 路径。
+
+- `texture-stats` 按托管模块累计成功上传的 BC、原生 RGBA 和旧湖面处理次数。切图前后取差值，不能当作当前驻留数。`RuntimeTexture.AllowBC 0` 只影响后续上传，验证时需要重载场景。
+- [Pal4EffectView](../../Script/Pal4.Frontend/Pal4EffectView.cs) 沿用 EFT 模拟与既有密度。普通粒子四边形支持保持竖直，纯四边形发射器的透明层同组件提交，独立保留透明材质批次。条带和需要跨类型排序的透明组保留程序化网格。纯实例特效不再创建空 PMC。
+- 同剧情点切换前可用 `effects-renderer sprite` 或 `effects-renderer procedural` 选择新建实例的路径。加载完成后执行 `effects-upload-stats reset`、`tick-profile on`，采样后读取 `tick-profile off`、`effects-upload-stats` 和 `effects-renderer stats`。PMC 顶点数和实例数是不同计量，分别除以帧数比较。
+
+### 分层和存档回归
+
+- 使用 `effects-state` 核对青鸾峰的 H_224 和 Q08 的 H_225。按对象顺序，`alphaBlend` 应为 false、true、false，实例路径的 `spriteBatch` 和程序化路径的 `section` 应分别为 0、1、2。加法批次只能在同一透明层间隔内合并。切换路径后重新进入剧情点。
+- 在独立 UserDir 中打开 `save-046`，用 `warp -4402.8296,5379.0796,2906.7625` 登上 M15/2 的 trans22。此时 `load-state` 可能同时显示 `canWalk=True`、`canSave=False`。立即打开存档菜单，`save-menu-save` 与 `native-save` 都应返回 `not-controllable` 且不写盘。恢复游戏，待脚本结束后再验证正常存档。
+
+### 核心与前端
+
 | 模块 | 职责 |
 |---|---|
 | [Pal4GameSession](../../Script/Pal4.Core/Game/Pal4GameSession.cs) | CLI 与 UE 的共享会话，负责 VM、场景入口解析、场景块、EVF、碰撞、交互、对白等待、BGM 选曲、`.cam` 时序、周期脚本和 75/150 移动速度 |
 | [Pal4WorldAssets](../../Script/Pal4.Core/Game/Pal4WorldAssets.cs) | 按材质拆分 BSP，定位当前块的 DDS 或 PNG 纹理、`_ltMap.cfg` 和背景 DFF |
 | [Pal4ActorAssets](../../Script/Pal4.Core/Game/Pal4ActorAssets.cs) | 读取云天河 `101` 的 DFF、贴图和 ANM，映射 HAnim 骨架与 inverse bind，采样并变形网格 |
 | [PAL4 场景实体](../../Script/Pal4.Core/Formats/ScenePopulation.cs) | 读取 GOB、NPC、交互范围、绑定脚本和参数区（拾取 `GET_ITEM`、机关/动作参数）。UE 视图处理角色和物件的显示、姿态和头顶提示位置；NPC 提示取当前网格包围盒顶部 +8（角色高约 65–77），GOB 取包围盒顶部 +16。[UE 场景视图](../../Script/Pal4.Frontend/Pal4SceneEntitiesView.cs) |
+| [共享菜单](../SHARED_RUNTIME.md#共享菜单-mvc) | 仙四、仙五、前传共用标题和暂停菜单命令、存读档与剧情点交互。仙四的脚本与原版存档入口由 [APal4Driver.Menu](../../Script/Pal4.Frontend/APal4Driver.Menu.cs) 对接。 |
 | [Pal4.Frontend](../../Script/Pal4.Frontend) | 通过 GameHost 会话接入 UE，负责输入、相机、坐标转换、显示、音视频和对白头像 |
 | [Pal4StartMenuLayout](../../Script/Pal4.Core/UI/Pal4StartMenuLayout.cs) / [Pal4StartMenu](../../Script/Pal4.Frontend/Pal4StartMenu.cs) | 原版 `MainWindow.xml` + `biaoti` 图集转 JSON-UMG；统一比例、四边锚点、边框带拉伸、剧情点按钮三态 |
 | [Pal4LoadingLayout](../../Script/Pal4.Core/UI/Pal4LoadingLayout.cs) / [Pal4LoadingScreen](../../Script/Pal4.Frontend/Pal4LoadingScreen.cs) | 原版 `loading.xml`：全屏 `ditu`、`juaner` 四帧、光带遮罩/缓动；场景切换和 CG 转换共用 |
 | [Pal4MoviePlayback](../../Script/Pal4.Frontend/Pal4MoviePlayback.cs) + [RuntimeBinkVideo](../../Source/RuntimeBinkVideo) | `.bik` 运行时转换（ffmpeg/VLC）、`Saved/Movies/PAL4` 缓存、加载/跳过 |
-| [CeguiLayoutTranslator](../../Script/Pal4.Frontend/CeguiLayoutTranslator.cs) | 将项目的标题页和游戏内菜单 XML 转为内存 JSON，覆盖容器、文本、图像、按钮和统一尺寸。主题和按键映射由同目录 JSON 提供，布局随 UFS 暂存 |
+| [CeguiLayoutTranslator](../../Script/Shared/UI/CeguiLayoutTranslator.cs) | 将项目的标题页和游戏内菜单 XML 转为内存 JSON，覆盖容器、文本、图像、按钮和统一尺寸。主题和按键映射由同目录 JSON 提供，布局随 UFS 暂存 |
 | [Pal4SurfaceMaterial](../../Script/Pal4.Frontend/Pal4SurfaceMaterial.cs) | PAL4 专用不透明、遮罩和半透明材质，按 UV0 读漫反射、UV1 读烘焙光照。UE 网格与纹理上传继续使用通用接口。[材质资产](../../Content/PAL4/Materials) · [生成脚本](../../Script/Tools/make_pal4_materials.py) |
 | [Pal4StoryPoint](../../Script/Pal4.Core/Game/Pal4StoryPoint.cs) | 菜单仅列扫描原版存档得到的 77 个常规入口；开发者、旧手动点和流程快照仅供内部诊断 |
 | [GameDataPaths](../../Script/GameHost.Contracts/GameDataPaths.cs) | `Saved/GameHost/GamePaths.ini` 的每游戏数据目录 |
@@ -201,12 +232,14 @@ Android 设备已得到第一批真实事件，随后增加 `PAL4.Effects.Build/
 2. **渲染与时序**。用 PAL4 独立材质复核石沉溪洞昼夜、室外天空和透明裁切。随后覆盖水面、UVA、其余相机指令、物件动画与 AMF 动作事件。
 3. **玩法与音效**。补存储式机关（旋转/平移/定时激活/平台载人）与 Machine 联动、GOB 音效/特效/NPC 淡出；补 `giPlayerDoAction` 的动作时长 sync 与动作/走跑混合；存读档、商店、战斗分别验收。
 4. **场景入口**。恢复权威 scene/block→init 表，替换 N02/N03→N01 命名约定；审计所有 data-only 块。
-5. **移动端性能**。测场景加载时间、首层 RGBA 上传、分区数量与同屏角色成本。当前稳定播放时 CPU 蒙皮以 30 Hz 为上限，每次更新提交完整顶点位置和法线。分别测 ANM 与骨骼姿态采样、CPU 顶点变形、UE 网格上传。如果变形或上传成为帧率瓶颈，再评估迁移至 UE GPU 顶点变形路径。C# 继续负责 ANM 解码、姿态采样和脚本动作时序。
+5. **移动端性能**。测场景加载、分区数量与同屏角色成本。默认使用 GPU 蒙皮，CPU 回退使用动态网格并只更新位置。对照时固定存档、镜头、分辨率和渲染设置。
 6. **视频发布**。Mac 包内置 ffmpeg；iOS 的 Bink 转换/播放路径补齐。
 
 ## 待办
 
-- **复测场景分帧上传和剔除粒度**（2026-12-13，仅记录）。`Pal4WorldView.BeginUpload` 将 BSP 与背景分段追加到一个可见的 `UProceduralMeshComponent`，`APal4Driver` 跨帧调用 `StepUpload`。UE 创建新 section 时会标记渲染状态变更，重建代理会复制该组件全部已提交的 section，视锥剔除也只能按组件进行。用寿阳城北同存档、同机位比较加载帧、Base Pass、阴影与 RHI 绘制次数。可参考[仙剑五场景分块](../PAL5/SCENE_MESH.md)，先验证延迟显示，再评估按空间分组，单独回归天空、水体、透明排序与切图。仙剑四尚未改动或实测。
+- **动态特效**。柳府的动态条带、模型与混合透明层仍有 PMC 重建开销。后续先按 `fx.build.*` 和 `fx.submit.*` 分开采样，保持绘制次序和原版轨道。
+
+- **复测剔除粒度**。当前按层与批量限制提交静态网格。若 Android 实测仍受过度绘制影响，再对照寿阳同机位的加载时间、Base Pass 与 RHI 绘制次数，评估按空间分组。
 
 ### 已知未修（2026-12-01）
 
@@ -357,7 +390,7 @@ GPU 特效（扩大 billboard 材质化、自定义 VF/实例化、粒子/VAT）
 
 移动端默认按引擎设备档渲染 1280×720（`r.MobileContentScaleFactor=1.0`，见 `BaseDeviceProfiles.ini` 的 `Android_Epic`/`Android_High` 等）。只改基础 `[Android DeviceProfile]` 不生效：子档覆盖父档，且本机命中 `Android_Adreno7xx_Vulkan`。项目现在在 `Config/DefaultDeviceProfiles.ini` 覆盖 `Android`/`Android_Epic`/`Android_Adreno7xx`/`Android_Adreno7xx_Vulkan` 为 `+CVars=r.MobileContentScaleFactor=2`，并在 `Config/Android/AndroidEngine.ini` 的 `[SystemSettings]` 同步；真机日志 `Setting Width=2152 and Height=1440 (requested scale = 2.000000)`。运行时 `exec r.MobileContentScaleFactor 2` 或 `r.SetRes` 不会改窗口（前者只响应 SetByConsole 的尺寸重建，后者移动端忽略）。
 
-已实现非蒙皮 GOB 动画：`DffReader.ReadHanimBoneFrames` 解析骨骼→帧映射，`Pal4AnimatedProp` 采样 ANM 并重建帧矩阵，`Pal4SceneEntitiesView.LoadAnimatedProp` 为每个 atomic 建一个 ProceduralMesh 组件。**2026-12-06 修正**：每帧把 `frameWorld * gobLocal` 在 PAL 空间烘焙进顶点位置，再按静态 GOB 相同的 `ToUnreal` 转换上传（`UpdateProceduralVertices`），不再把 PAL 矩阵当成 UE 组件变换。此前用 `C^T * M * C` 做分量变换，真机上箭头面片会立起来、动画变成上下/左右摆动；烘焙顶点与静态 DFF 路径完全一致，面片保持与地面平行。注意两个组件层级坑：`SpawnActor` 的 actor 在挂第一个组件前没有 RootComponent，`SetActorLocation` 必须放在组件创建之后，否则所有动画 GOB 会停在世界原点；同时第一个加入的组件会成为 root，root 的 relative transform 等同于 actor transform，因此要先加一个空的 `USceneComponent` 作 root，再挂各 atomic 的 ProceduralMesh，避免变换被叠加两次。根帧位移按静态路径约定丢弃（GOB placement 已带位置）；蒙皮/多 clump 等不支持的情况自动回退静态渲染。`tools/Pal4Tests` 的 `entrance1` 用例断言 1.533 s 时长、原子帧位移，以及各采样时刻顶点仍共面（与地面平行）。
+历史方案（已由上方运行时网格替换）。非蒙皮 GOB 动画中，`DffReader.ReadHanimBoneFrames` 解析骨骼→帧映射，`Pal4AnimatedProp` 采样 ANM 并重建帧矩阵，`Pal4SceneEntitiesView.LoadAnimatedProp` 为每个 atomic 建一个 ProceduralMesh 组件。**2026-12-06 修正**：每帧把 `frameWorld * gobLocal` 在 PAL 空间烘焙进顶点位置，再按静态 GOB 相同的 `ToUnreal` 转换上传（`UpdateProceduralVertices`），不再把 PAL 矩阵当成 UE 组件变换。此前用 `C^T * M * C` 做分量变换，真机上箭头面片会立起来、动画变成上下/左右摆动；烘焙顶点与静态 DFF 路径完全一致，面片保持与地面平行。注意两个组件层级坑：`SpawnActor` 的 actor 在挂第一个组件前没有 RootComponent，`SetActorLocation` 必须放在组件创建之后，否则所有动画 GOB 会停在世界原点；同时第一个加入的组件会成为 root，root 的 relative transform 等同于 actor transform，因此要先加一个空的 `USceneComponent` 作 root，再挂各 atomic 的 ProceduralMesh，避免变换被叠加两次。根帧位移按静态路径约定丢弃（GOB placement 已带位置）；蒙皮/多 clump 等不支持的情况自动回退静态渲染。`tools/Pal4Tests` 的 `entrance1` 用例断言 1.533 s 时长、原子帧位移，以及各采样时刻顶点仍共面（与地面平行）。
 
 ### 全屏淡入淡出（2026-12-06）
 

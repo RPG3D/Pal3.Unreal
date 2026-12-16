@@ -1,16 +1,9 @@
 using System.Text.Json;
 using Pal4.Core.Game;
+using Pal4.Core.UI;
 using UnrealSharp.SharpDemo;
 
 namespace ManagedSharpDemo;
-
-/// <summary>One port-native save slot on disk (auto slot 0, manual 1..N).</summary>
-internal sealed record Pal4SaveSlotInfo(
-    int Slot, bool Auto, DateTime SavedAtUtc, int PlaySeconds,
-    string Scene, string Block, uint Progress)
-{
-    public string Label => Auto ? "自动存档" : $"槽位 {Slot}";
-}
 
 /// <summary>
 /// Reads/writes the PAL4 port-native JSON saves under Saved/PAL4Saves.
@@ -19,8 +12,8 @@ internal sealed record Pal4SaveSlotInfo(
 /// </summary>
 internal sealed class Pal4SaveStore
 {
-    public const int AutoSlot = 0;
-    public const int ManualSlots = 20;
+    public const int AutoSlot = Pal.UI.SaveMenuController.AutoSlot;
+    public const int ManualSlots = Pal4SaveMenuController.ManualSlots;
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -87,9 +80,7 @@ internal sealed class Pal4SaveStore
         {
             Pal4SaveSnapshot? snapshot = Read(slot);
             if (snapshot == null) continue;
-            uint progress = snapshot.Globals.Count > 0 ? snapshot.Globals[0] : 0;
-            slots.Add(new Pal4SaveSlotInfo(slot, slot == AutoSlot, snapshot.SavedAtUtc,
-                snapshot.PlaySeconds, snapshot.Scene, snapshot.Block, progress));
+            slots.Add(Pal4SaveSlotInfo.FromSnapshot(slot, snapshot));
         }
 
         return slots;

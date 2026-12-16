@@ -12,7 +12,7 @@
 |---|---|---|---|---|
 | 访问违例 / assert | `CrashReportClient` + `Saved/Crashes/<GUID>/`（minidump + `CrashContext.runtime-xml`，含调用栈、模块） | ✅ 已在用（本次 coreclr AV 就是从 `Saved/Crashes` + Windows 事件日志定位的） | 无 | — |
 | GameThread 心跳停止 | `FThreadHeartBeat`，依赖构建配置和 `-debughangdetection` | PIE 使用项目探针 | — | 托管看门狗（`PAL3_WATCHDOG_SECONDS`，默认 20s） |
-| 卡在某个脚本 Update | 无（UE 看不到托管帧） | ❌ | 无 | ✅ 单脚本耗时 >100ms 记 `SLOW` |
+| 单个表现脚本异常 | UE 日志 | 已接入 | 托管异常 | 记录脚本类型与异常栈，无逐脚本耗时统计 |
 | 卡在协程 | 无 | ❌ | 无 | ✅ `CoroutineScheduler.Tick` 总耗时 >100ms 记 `SLOW` |
 | 托管未捕获异常 | 无 | ❌ | `AppDomain.UnhandledException` 可挂 | ✅ 已挂，写文件 + UE 日志 |
 | 后台任务异常被吞 | 无 | ❌ | `TaskScheduler.UnobservedTaskException` | ✅ 已挂 |
@@ -24,7 +24,7 @@
 
 ## 2. 已实现：`ManagedDiagnostics`
 
-位置：`Script/Engine/Diagnostics/ManagedDiagnostics.cs`，由 `APal3Driver.BeginPlay` 安装、`Tick` 每帧心跳。
+位置：`Script/Pal3.Frontend/Host/Diagnostics/ManagedDiagnostics.cs`，由 `APal3Driver.BeginPlay` 安装、`Tick` 每帧心跳。
 
 ### 开关（环境变量）
 
@@ -33,14 +33,13 @@
 | `PAL3_WATCHDOG_SECONDS` | 20 | 主循环无心跳多少秒判定为卡死 |
 | `PAL3_DIAG_DIR` | `./Saved/Logs` | 报告目录 |
 | `PAL3_TRACE_EXCEPTIONS` | 关 | `1` = 记录 first-chance 异常（1/200 节流，排查"被吞异常"用） |
-| `PAL3_TRACE_UPDATES` | 关 | `1` = 逐脚本打印 `[TickTrace]`，用于缩小发生崩溃的帧内范围 |
 
 ### 产物
 
 ```
 Saved/Logs/managed-diag-YYYYMMDD.log        # 追加写，进程硬崩也保留
 [Diag] HANG no frame for 25.0s (phase=..., heartbeat=..., uptime=...)
-[Diag] SLOW SomeController.Update took 812ms
+[Diag] SLOW CoroutineScheduler.Tick took 812ms
 [Diag] UNHANDLED System.NullReferenceException ...
 ```
 
@@ -48,9 +47,9 @@ Saved/Logs/managed-diag-YYYYMMDD.log        # 追加写，进程硬崩也保留
 
 ### 已接入的探针
 
-- `GameEntityScriptRuntime.TickAll`：每个脚本 `Update` 计时，>100ms 报 `SLOW`（能直接指到类名）；
-- `CoroutineScheduler.Tick`：整体计时，>100ms 报 `SLOW`；
-- `APal3Driver.Tick`：每 2s 打印 `actors/scripts/coroutines/meshes/pawn/bounds` 心跳，卡死前后对比最后一行即可知道世界状态。
+- [APal3Driver.Tick](../Script/Pal3.Frontend/APal3Driver.cs) 先处理挂载和协程，再依次更新剧情、表现脚本、相机和脚本延迟更新。每两秒打印一次心跳，`actors` 表示会话累计创建量，`scripts` 仅统计参与帧更新的脚本。
+- [GameEntityScriptRuntime](../Script/Pal3.Frontend/Host/GameEntityScriptRuntime.cs) 记录出错脚本的类型与异常栈。在同一编辑器里返回游戏列表后再次进入，核对每次启动都有 `[Pal3Boot] SMOKE PASS`。
+- [CoroutineScheduler.Tick](../Script/Pal3.Frontend/Host/Coroutine/CoroutineScheduler.cs) 总耗时超过 100ms 时记录 `SLOW`。
 
 ---
 
@@ -96,7 +95,7 @@ MyGame.exe -debughangdetection -log
 3. 查 Windows 事件日志 → `P4: coreclr.dll, P7: c0000005` → 托管/互操作层 AV；
 4. 对照日志最后一行（`Script [1511] finished running`）+ 当时刚激活的系统（12 个 `Mv3ModelRenderer`）→ 锁定"首次运行角色 Update"这条新路径；
 5. 静态审查该路径的 native 调用（`UETransform` 未校验 `IsValid`、`Destroy` 不级联）→ 修复；
-6. 仍未复现时：`PAL3_TRACE_UPDATES=1` 逐脚本追踪，最后一行即元凶。
+6. 仍未复现时，结合驱动心跳和 Mono 采样检查热点。最后一条日志只能确定最近一次有记录的执行位置。
 
 ## 6. PAL3 主菜单布局
 
@@ -144,7 +143,11 @@ $env:PAL3_AUTOMATION_DIR = 'D:/UEProject/SharpDemo/Saved/Pal3Automation'
 - PAL3 尚未启动时，`status` 返回 `bootError` 和 `storagePermissionRequired`。补齐数据或授权后，可用 `retry-boot` 调用与启动界面「重试」共用的入口。
 - 菜单切图、剧情跳转、读档和剧情脚本切图使用分帧加载。UE 游戏线程逐批创建纹理、网格、角色和物件，单帧分配约 8 ms，单个批次可能超出预算。加载期间 JSON UMG 显示当前阶段。
 - `scene`、`checkpoint` 和 `load` 返回时可能仍在加载。用 `status` 读取 `loadingScene`、`loadingPhase`、`loadingProgress` 和 `sceneLoadError`，或用 `wait -State Gameplay -City <city> -Scene <scene>` 等待可操作场景。进度条按阶段及已处理的批次推进。日志中的 `Scene loaded across` 记录帧数、总耗时和最慢批次。
-- `[Lighting]` 记录场景的昼夜标记、环境光、平台 `gain` 和材质实际使用的 `surface` 线性 RGB 增益。整体倍率从 `Config/DefaultEngine.ini` 的 `[Pal3.Lighting]` 读取，键名为平台名加 `SceneBrightness`。当前仅配置 `AndroidSceneBrightness=1.4`，未配置的平台使用 `1.0`。烘焙阴影贴图与景天房间的局部烛光仍分别作用。
+- `[Lighting]` 记录实际选择的 `.lgt` 路径与光源总数。`status.sceneLightCount` 是解析数量，`shaderLightCount` 是交给材质的数量。两者可能不同。例如渝州西南夜景有 27 个光源，共享参数集合只上传前 16 个。场景切换会更新有效数量。
+- 光照对比先固定地图、昼夜、脚本对白和镜头，等待淡入与材质编译完成。渝州 `q01/b` 应读到 13 盏灯，可检查永安当门前路面明暗分界和红色门板。开场 `q01/yn09a` 使用 `yn09/1/yn09.lgt` 的 7 盏灯，可在“有贼”对白检查景天、细颈花瓶和油灯。
+- 地面与墙壁先查 POL 双层材质的 `Pal3Tex/UV0` 和 `ShadowTex/UV1`。按 OpenPAL3 的 UNORM 色值相乘后再转回 UE 线性输出。角色和单层 POL 按距离选两盏灯，CVD 门窗等按衰减后的强度选灯。CVD 也使用这 16 个候选，光源较多的地图可能与 OpenPAL3 从全表选择的结果有差异。
+- 角色脚下阴影使用 `basedata.cpk\shadow.tga` 的灰度乘数。本机仙三素材的白色边缘与深色中心存在 RGB，问情篇的 RGB 为黑色，乘数存在 Alpha。脚下出现黑方块时先检查 `RoleShadow` 参数及 TGA 的通道。火光同时读取火焰序列和 `effect/flare4`，优先 DDS，缺失时使用 BMP。
+- `Script/Tools/make_pal3_materials.py` 维护 `Content/PAL3/M_Pal3Tex*` 和 `MPC_Pal3Lighting`。重新生成时需启用 PythonScriptPlugin、EditorScriptingUtilities 和 `-AllowCommandletRendering`。变更材质时须同步更新资产。仙三与问情篇使用独立相机曝光，`[Pal3.Lighting]` 下的 `<平台名>SceneBrightness` 为线性倍率，默认 1.0。
 - `wait` 可按状态、场景、脚本 ID、最近命令、waiter、玩家动作和对白子串等待。它轮询当前状态，已经结束的短动作需要在发生前开始等待。`advance` 等效于一次手动继续，遇到打字动画可能先补全文字。
 - UI 和自动化共用开始、选段及切图路径。UE 日志里的 `[PAL3 transition]` 记录目标、同步分发耗时、失败详情或分发后的状态。后续剧情是否到达预期位置，以 `wait` 或 `status` 为准。
 - 诊断面板和对白栏由 C# 管状态，JSON 管布局。游戏中按 Tab 打开主菜单，可开关诊断面板和自动对白。RuntimeWidgetLayout 提供通用的挂载、按键事件、文本、显隐和贴图接口。RC 仍支持 `start`、`advance`、`auto`、`overlay`、`demo`，以及 Actor 查询和控制台命令。
@@ -195,9 +198,11 @@ $driver = '/Game/PAL3/Maps/LV_Pal3.LV_Pal3:PersistentLevel.Pal3Driver_C_0'
 
 支持 MV3 计算着色器的渲染后端默认启用 GPU 顶点动画。GPU 从原版 MV3 的压缩关键帧插值位置，静态法线、UV、材质、动作事件和挂点沿用原有数据。仅当渲染收集需要该模型时才派发插值。传 `-CPUMv3` 可强制走 CPU 路径做同构建对照，设备能力或 GPU 资源不足时也会回退到 CPU。用 `-ProfileMv3 -trace=cpu,frame` 记录 Game Thread 的 `Pal3.Mv3.UpdateMeshPose` 和渲染收集阶段的 `Mv3EvaluatePose`。自动化测试 `SharpDemo.Mv3.GpuPose` 在启用 GPU 路径时读取 GPU 输出，检查坐标、循环插值与共享顶点。
 
+仙三和问情篇共用 `Pal3.Frontend` 和 `APal3Driver`。RC 的 `quit` 请求返回游戏列表。GameHost 重载宿主地图后重新查找 GameHostDriver，选择下一款游戏并启动。建议使用隔离 UserDir 依次检查两版的 `status`、`list`、`slots`，再验证移动、转镜头、切图、99 号槽保存和恢复。
+
 ### 存档往返回归
 
-在「存档与读档」左侧滚动选择自动存档或手动槽位 1–99，再用右侧按钮读取或写入。进入可操作状态后可写入手动槽位，覆盖旧存档需要再次确认。PAL3 统一使用 UE 的项目保存目录下的 `Saves`，存档仍采用上游的 `slot_N_v1.txt` 命令格式。
+在「存档与读档」左侧滚动选择自动存档或手动槽位 1–99，再用右侧按钮读取或写入。进入可操作状态后可写入手动槽位，覆盖旧存档需要再次确认。仙三使用 UE 项目保存目录下的 `Saves`，问情篇使用 `PAL3A/Saves`，存档仍采用上游的 `slot_N_v1.txt` 命令格式。
 
 ```powershell
 .\tools\pal3-play.ps1 slots -ObjectPath $driver

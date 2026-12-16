@@ -71,7 +71,7 @@ internal sealed class Pal4EffectView : IDisposable
         public float LastYaw = float.NaN;
         public float LastPitch = float.NaN;
         public BspDrawSection? Clump;
-        public required DrawBatch Batch;
+        public DrawBatch? Batch;
         public FVector[]? Vertices;
         public int[]? Triangles;
         public FVector2D[]? Uv;
@@ -100,8 +100,7 @@ internal sealed class Pal4EffectView : IDisposable
         public bool Dirty;
     }
 
-    // Additive layers are order-independent. Only combine within one effect
-    // component, preserving its transform, lifetime, culling and sort boundary.
+    // Only additive draws on the same side of an alpha layer commute.
     // Standard-alpha particles and clumps keep their own sections.
     private sealed class DrawBatch
     {
@@ -142,6 +141,7 @@ internal sealed class Pal4EffectView : IDisposable
         public readonly Dictionary<UMaterialInterface, DrawBatch> AdditiveBatches = new();
         public int GpuBillboards;
         public bool CanUseInstancedSprites;
+        public bool HasAlphaLayers;
         // Sound3DObject/PlaySound3DTask: one fire flag and one playing handle
         // per authored sound. The native per-object latch stops the previous
         // sample before a restarted task, so repeated cycles cannot stack.
@@ -327,6 +327,8 @@ internal sealed class Pal4EffectView : IDisposable
                 label = r.Definition.Label, instancePath = r.Definition.InstancePath,
                 kind = r.Definition.Kind.ToString(),
                 section = r.Section,
+                spriteBatch = r.SpriteBatch?.MaterialIndex,
+                alphaBlend = BlendFor(r.Definition) == Blend.Alpha,
                 model = r.Definition.Model, texture = r.Clump?.Material.Diffuse ?? r.Definition.Texture,
                 gpu = r.GpuBillboard!=null && _gpuBillboardsEnabled,
                 visible = r.GpuBillboard != null && _gpuBillboardsEnabled ? pose.Visible : r.Visible,
@@ -654,6 +656,10 @@ internal sealed class Pal4EffectView : IDisposable
         }
     }
 
+    private static Blend BlendFor(Pal4EffectObject item) =>
+        item.AlphaBlend || (item.Kind == Pal4EffectObjectKind.Clump && item.HasAlphaAnimation)
+            ? Blend.Alpha : item.Kind == Pal4EffectObjectKind.Clump ? Blend.Masked : Blend.Additive;
+
     private static int RenderOrder(Pal4EffectObject effectObject) => effectObject.Kind switch
     {
         Pal4EffectObjectKind.Particle => effectObject.RenderBeforeClump ? 0 : 2,
@@ -668,10 +674,11 @@ internal sealed class Pal4EffectView : IDisposable
         if (definition == null) return null;
 
         FVector originWorld = Pal4WorldView.ToUnreal(origin.X, origin.Y, origin.Z);
-        UProceduralMeshComponent mesh = _owner.AddComponentByClass<UProceduralMeshComponent>(
-            false, new FTransform(new FRotator(0, 0, 0), originWorld - _ownerLocation));
-        // These materials are unlit; shadow-map submissions add no lighting to them.
-        mesh.CastShadow = false;
+        // Keep ordered layers together. A pure particle effect can move as one
+        // unit, but mixed alpha clumps/ribbons need a single procedural component.
+        bool ordered = definition.Objects.Any(item => BlendFor(item) == Blend.Alpha);
+        bool particleQuads = definition.Objects.All(item =>
+            item.Kind == Pal4EffectObjectKind.Particle && !item.ParticleStrip);
         var instance = new Instance
         {
             Name = name,
@@ -684,11 +691,9 @@ internal sealed class Pal4EffectView : IDisposable
             Loop = loop,
             Weather = weather,
             Duration = duration,
-            Mesh = mesh,
             OriginWorld = originWorld,
-            CanUseInstancedSprites = _spriteRendererEnabled &&
-                !definition.Objects.Any(item => item.AlphaBlend ||
-                    (item.Kind == Pal4EffectObjectKind.Clump && item.HasAlphaAnimation)),
+            HasAlphaLayers = ordered,
+            CanUseInstancedSprites = _spriteRendererEnabled && (!ordered || particleQuads),
             SoundsFired = new bool[definition.Sounds.Count],
             SoundHandles = new int[definition.Sounds.Count],
         };
@@ -696,8 +701,7 @@ internal sealed class Pal4EffectView : IDisposable
         int section = 0;
         // Native queues objects into a normal list and a Render_Last list
         // (default 1), with Render_BeforeClump particles ahead of clumps.
-        // Additive layers are order-independent; this order matters for the
-        // standard-alpha billboards/strips/cylinders that share a section.
+        // Preserve the stable order of layers within each list.
         foreach (Pal4EffectObject effectObject in definition.Objects.OrderBy(RenderOrder))
         {
             if (effectObject.Kind == Pal4EffectObjectKind.Clump)
@@ -713,7 +717,7 @@ internal sealed class Pal4EffectView : IDisposable
 
         if (instance.Renderables.Count == 0 && definition.Sounds.Count == 0)
         {
-            mesh.DestroyComponent(_owner);
+            DestroyInstance(instance);
             return null;
         }
 
@@ -778,21 +782,33 @@ internal sealed class Pal4EffectView : IDisposable
         if (texture == null) return;
         Pal4GpuBillboard? gpu=allowGpu && Pal4GpuBillboardTrack.TryCreate(effectObject) is {} track
             ? Pal4GpuBillboard.Create(track,instance.Rotation,instance.Scale) : null;
-        UMaterialInterface? material = CreateMaterial(effectObject, textureName, texture, gpu);
+        Blend blend = BlendFor(effectObject);
+        UMaterialInterface? material = CreateMaterial(blend, textureName, texture, gpu);
         if (material == null) return;
 
-        bool upright = effectObject.UprightBillboard;
-        // Fixed tracks already use WPO without a per-frame upload. Standard
-        // alpha layers retain their authored order in the procedural component.
+        // Alpha attenuates earlier additive light, but not later light. End the
+        // current merge range without discarding any submitted layers or MIDs.
+        if (blend == Blend.Alpha)
+        {
+            instance.SpriteBatchesByMaterial.Clear();
+            instance.AdditiveBatches.Clear();
+        }
+
+        bool particle = effectObject.Kind == Pal4EffectObjectKind.Particle;
+        bool upright = particle ? effectObject.ParticleAxisXZ : effectObject.UprightBillboard;
         bool sprite = instance.CanUseInstancedSprites && gpu == null &&
-            (effectObject.Kind == Pal4EffectObjectKind.Billboard ||
-             effectObject.Kind == Pal4EffectObjectKind.Particle) &&
-            !effectObject.ParticleAxisXZ && !effectObject.ParticleStrip;
+            (effectObject.Kind == Pal4EffectObjectKind.Billboard || particle) && !effectObject.ParticleStrip;
+        // Preserve the existing live population when changing the submission path.
+        int particleCapacity = sprite && !instance.HasAlphaLayers && !effectObject.ParticleAxisXZ
+            ? effectObject.MaxParticles
+            : Math.Min(effectObject.MaxParticles,
+                instance.Weather ? MaxProceduralWeatherParticlesPerEmitter : MaxProceduralParticlesPerEmitter);
         if (sprite)
         {
             UPal4EffectRenderComponent spriteMesh = EnsureSpriteMesh(instance);
             var spriteKey = (material, upright);
-            if (!instance.SpriteBatchesByMaterial.TryGetValue(spriteKey, out SpriteDrawBatch? spriteBatch))
+            if (blend == Blend.Alpha ||
+                !instance.SpriteBatchesByMaterial.TryGetValue(spriteKey, out SpriteDrawBatch? spriteBatch))
             {
                 spriteBatch = new SpriteDrawBatch
                 {
@@ -800,7 +816,7 @@ internal sealed class Pal4EffectView : IDisposable
                     Upright = upright,
                 };
                 instance.SpriteBatches.Add(spriteBatch);
-                instance.SpriteBatchesByMaterial.Add(spriteKey, spriteBatch);
+                if (blend == Blend.Additive) instance.SpriteBatchesByMaterial.Add(spriteKey, spriteBatch);
                 spriteMesh.SetSpriteMaterial(spriteBatch.MaterialIndex, material);
             }
             var spriteFrame = effectObject.SampleFrame(0, instance.Loop);
@@ -808,7 +824,6 @@ internal sealed class Pal4EffectView : IDisposable
             {
                 Definition = effectObject,
                 Section = -1,
-                Batch = new DrawBatch { Section = -1 },
                 GpuBillboard = null,
                 Pose = spriteFrame.Pose,
                 ParentTransform = spriteFrame.ParentTransform,
@@ -818,9 +833,6 @@ internal sealed class Pal4EffectView : IDisposable
             };
             if (effectObject.Kind == Pal4EffectObjectKind.Particle)
             {
-                // The vertex factory expands these quads on the GPU. Honor the
-                // EFT density, including additive effects that rely on overlap.
-                int particleCapacity = effectObject.MaxParticles;
                 spriteRenderable.ParticleCapacity = particleCapacity;
                 spriteRenderable.Particles = new List<Particle>(particleCapacity);
                 spriteRenderable.SpriteInstances = new List<FPal4EffectSpriteInstance>(particleCapacity);
@@ -834,7 +846,7 @@ internal sealed class Pal4EffectView : IDisposable
             return;
         }
 
-        bool additive = effectObject.Kind != Pal4EffectObjectKind.Clump && !effectObject.AlphaBlend;
+        bool additive = blend == Blend.Additive;
         DrawBatch batch;
         if (additive && instance.AdditiveBatches.TryGetValue(material, out DrawBatch? existing)) batch = existing;
         else
@@ -842,7 +854,13 @@ internal sealed class Pal4EffectView : IDisposable
             batch = new DrawBatch { Section = section++ };
             instance.Batches.Add(batch);
             if (additive) instance.AdditiveBatches.Add(material, batch);
-            instance.Mesh!.SetMaterial(batch.Section, material);
+            if (instance.Mesh == null)
+            {
+                instance.Mesh = _owner.AddComponentByClass<UProceduralMeshComponent>(
+                    false, new FTransform(new FRotator(0, 0, 0), instance.OriginWorld - _ownerLocation));
+                instance.Mesh.CastShadow = false;
+            }
+            instance.Mesh.SetMaterial(batch.Section, material);
         }
         var initialFrame = effectObject.SampleFrame(0, instance.Loop);
         var renderable = new Renderable
@@ -861,9 +879,6 @@ internal sealed class Pal4EffectView : IDisposable
         };
         if (effectObject.Kind == Pal4EffectObjectKind.Particle)
         {
-            // This path still rebuilds and uploads complete quads on the CPU.
-            int particleCapacity = Math.Min(effectObject.MaxParticles,
-                instance.Weather ? MaxProceduralWeatherParticlesPerEmitter : MaxProceduralParticlesPerEmitter);
             renderable.ParticleCapacity = particleCapacity;
             renderable.Particles = new List<Particle>(particleCapacity);
         }
@@ -873,13 +888,10 @@ internal sealed class Pal4EffectView : IDisposable
         if(gpu!=null) instance.GpuBillboards++;
     }
 
-    private UMaterialInterface? CreateMaterial(Pal4EffectObject effectObject, string textureName, UTexture2D texture, Pal4GpuBillboard? gpu)
+    private UMaterialInterface? CreateMaterial(Blend blend, string textureName, UTexture2D texture, Pal4GpuBillboard? gpu)
     {
         // Vertex colours carry each object's/particle's own tint and fade;
         // changing a shared material parameter would recolour other effects.
-        Blend blend = effectObject.AlphaBlend ? Blend.Alpha
-            : effectObject.Kind != Pal4EffectObjectKind.Clump ? Blend.Additive
-            : effectObject.HasAlphaAnimation ? Blend.Alpha : Blend.Masked;
         var key = (textureName, blend);
         if (gpu==null && _materials.TryGetValue(key, out var cached) && cached != null && cached.IsValid()) return cached;
         string asset = blend == Blend.Additive ? "M_Pal4Effect" : blend == Blend.Alpha ? "M_Pal4Effect_Alpha" : "M_Pal4Effect_Clump";
@@ -903,6 +915,7 @@ internal sealed class Pal4EffectView : IDisposable
     private UTexture2D? GetTexture(string name)
     {
         if (name.Length == 0) return null;
+        name = Pal4EffectLibrary.NormalizeTexture(name);
         if (_textures.TryGetValue(name, out UTexture2D? cached)) return cached;
         UTexture2D? texture = _library.LoadTexture(name);
         _textures[name] = texture;
@@ -1011,7 +1024,9 @@ internal sealed class Pal4EffectView : IDisposable
                 if (renderable.Particles != null)
                 {
                     if (deltaTime > 0f) AdvanceParticles(renderable, deltaTime);
-                    if (rebuild && (renderable.Visible || wasVisible))
+                    // The last particle's disappearance still needs one empty upload.
+                    if (rebuild && ((renderable.Visible && renderable.Particles.Count > 0) ||
+                        renderable.SpriteInstances!.Count > 0))
                     {
                         BuildParticleSpriteInstances(instance, renderable);
                         renderable.SpriteBatch!.Dirty = true;
@@ -1058,10 +1073,8 @@ internal sealed class Pal4EffectView : IDisposable
             }
             if (rebuild)
             {
-                if (renderable.LastPose == null || wasVisible != renderable.Visible)
-                {
-                    renderable.Batch.Dirty = true;
-                }
+                if (renderable.Batch is { } batch && (renderable.LastPose == null || wasVisible != renderable.Visible))
+                    batch.Dirty = true;
                 renderable.LastPose = renderable.Pose;
                 // Compare camera motion with the last uploaded geometry, so
                 // many small camera steps cannot leave billboards stale.
@@ -1238,7 +1251,7 @@ internal sealed class Pal4EffectView : IDisposable
         renderable.Triangles = triangles;
         renderable.Uv = uv;
         renderable.Colors = colors;
-        renderable.Batch.Dirty = true;
+        renderable.Batch!.Dirty = true;
     }
 
     private void FlushSpriteBatches(Instance instance, Pal4TickProfile? profile = null)
@@ -1685,7 +1698,7 @@ internal sealed class Pal4EffectView : IDisposable
         {
             var vertex = part.Vertices[i];
             vertices[i] = ObjectPoint(instance, renderable, new Vector3(vertex.Position.X, vertex.Position.Y, vertex.Position.Z));
-            uv[i] = new FVector2D(vertex.Uv0.X, vertex.Uv0.Y);
+            if (renderable.Uv == null) uv[i] = new FVector2D(vertex.Uv0.X, vertex.Uv0.Y);
         }
         Upload(instance, renderable, vertices, renderable.Triangles ?? part.Indices.ToArray(), uv, colors);
     }

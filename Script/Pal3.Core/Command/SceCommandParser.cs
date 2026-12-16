@@ -5,12 +5,30 @@
 
 namespace Pal3.Core.Command
 {
+    using DataReader;
     using System;
     using System.IO;
     using System.Reflection;
     using Contract.Constants;
-    using DataReader;
     using Utilities;
+
+    /// <summary>
+    /// Defines the interface for parsing SCE commands from a binary reader.
+    /// </summary>
+    public interface ISceCommandParser
+    {
+        /// <summary>
+        /// Parse the next SceCommand from the given reader
+        /// in the SCE script data block.
+        /// </summary>
+        /// <param name="reader">The binary reader to read from.</param>
+        /// <param name="codepage">The codepage to use for decoding strings.</param>
+        /// <param name="commandId">The ID of the parsed command.</param>
+        /// <returns>The parsed command.</returns>
+        public ICommand ParseNextCommand(GameBoxReader reader,
+            int codepage,
+            out ushort commandId);
+    }
 
     /// <summary>
     /// Parser logic for parsing SceCommand in .sce script data block.
@@ -24,7 +42,7 @@ namespace Pal3.Core.Command
             _sceCommandTypeResolver = Requires.IsNotNull(sceCommandTypeResolver, nameof(sceCommandTypeResolver));
         }
 
-        public ICommand ParseNextCommand(IBinaryReader reader,
+        public ICommand ParseNextCommand(GameBoxReader reader,
             int codepage,
             out ushort commandId)
         {
@@ -36,16 +54,16 @@ namespace Pal3.Core.Command
                 throw new InvalidDataException($"Command Id is invalid: {commandId}");
             }
 
-            Type commandType = _sceCommandTypeResolver.GetType(commandId, userVariableMask);
+            var layout = _sceCommandTypeResolver.Resolve(commandId, userVariableMask);
 
-            if (commandType == null)
+            if (layout == null)
             {
                 throw new InvalidDataException(
                     $"Command Type not found for command id: {commandId} " +
                     $"user variable mask: {Convert.ToString(userVariableMask, 2)})");
             }
 
-            PropertyInfo[] properties = commandType.GetProperties();
+            var (commandType, properties) = layout;
             object[] args = new object[properties.Length];
 
             for (int i = properties.Length - 1; i >= 0; i--)
@@ -72,11 +90,11 @@ namespace Pal3.Core.Command
                 }
             }
 
-            return Activator.CreateInstance(commandType, args) as ICommand;
+            return (ICommand)Activator.CreateInstance(commandType, args)!;
         }
 
         // Read property value by type, property index and parameter flag using reflection
-        private static object ReadPropertyValue(IBinaryReader reader,
+        private static object ReadPropertyValue(GameBoxReader reader,
             Type propertyType,
             int codepage)
         {

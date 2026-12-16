@@ -7,7 +7,7 @@ namespace Pal3.Core.DataReader.Scn
 {
     using System;
     using Contract.Enums;
-    using Newtonsoft.Json;
+    using System.Text.Json.Serialization;
     using Primitives;
 
     // SCN (.scn) file header
@@ -42,28 +42,15 @@ namespace Pal3.Core.DataReader.Scn
         /// Check if two scene share the same model.
         /// </summary>
         /// <param name="sceneInfo">ScnSceneInfo</param>
+        /// <param name="profile">Scene model naming convention.</param>
         /// <returns>True if two scene share the same model</returns>
-        public bool ModelEquals(ScnSceneInfo sceneInfo)
+        public bool ModelEquals(ScnSceneInfo sceneInfo, Pal3Profile profile)
         {
-            #if PAL3
+            static string Key(string model, bool sideStory) =>
+                sideStory && model.EndsWith("y", StringComparison.OrdinalIgnoreCase) ? model[..^1] : model;
             return string.Equals(CityName, sceneInfo.CityName, StringComparison.OrdinalIgnoreCase) &&
-                   string.Equals(Model, sceneInfo.Model, StringComparison.OrdinalIgnoreCase);
-
-            #elif PAL3A
-            var modelAName = Model;
-            if (modelAName.EndsWith("y", StringComparison.OrdinalIgnoreCase))
-            {
-                modelAName = modelAName[..^1];
-            }
-            var modelBName = sceneInfo.Model;
-            if (modelBName.EndsWith("y", StringComparison.OrdinalIgnoreCase))
-            {
-                modelBName = modelBName[..^1];
-
-            }
-            return string.Equals(CityName, sceneInfo.CityName, StringComparison.OrdinalIgnoreCase) &&
-                   string.Equals(modelAName, modelBName, StringComparison.OrdinalIgnoreCase);
-            #endif
+                   string.Equals(Key(Model, profile.IsPal3A), Key(sceneInfo.Model, profile.IsPal3A),
+                       StringComparison.OrdinalIgnoreCase);
         }
 
         public bool Is(string cityName, string sceneName)
@@ -227,9 +214,7 @@ namespace Pal3.Core.DataReader.Scn
 
         public int[] Parameters;
 
-        #if PAL3A
         public uint NotUsed; // always 0
-        #endif
 
         // 触发条件
         public byte RequireSpecialAction;          // 对应特殊行走技能,0xFF为无此条件
@@ -240,9 +225,7 @@ namespace Pal3.Core.DataReader.Scn
         public byte RequireAllMechanismsSolved;    // 场景中所有需检测的机关都为开
         public string FailedMessage;               // char[16] 失败提示字符串名称
 
-        #if PAL3A
         public ushort LinkedObjectGroupId;        // 同时触发的关联编号 （如阳名百纳二的机关浮板，神魔结界的三相桥）
-        #endif
 
         public uint ScriptId;
 
@@ -259,9 +242,7 @@ namespace Pal3.Core.DataReader.Scn
         public GameBoxVector3 GameBoxBoundsMax;
 
         public float GameBoxXRotation;     // 绕X轴旋转
-        #if PAL3A
         public float GameBoxZRotation;     // 绕Z轴旋转
-        #endif
         public string SfxName;             // 音效文件名
 
         public uint EffectModelType;
@@ -269,9 +250,7 @@ namespace Pal3.Core.DataReader.Scn
         public uint ScriptActivated;
         public uint ScriptMoved;
 
-        #if PAL3A
         public uint CanOnlyBeTriggeredOnce;
-        #endif
 
         public uint[] Reserved;            // PAL3: 52 DWORDs PAL3A: 44 DWORDs
     }

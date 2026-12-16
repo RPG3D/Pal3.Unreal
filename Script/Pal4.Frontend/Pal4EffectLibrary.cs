@@ -8,8 +8,8 @@ namespace ManagedSharpDemo;
 
 /// <summary>
 /// Loads PAL4 <c>Effect.cpk</c> scripts and their DDS textures. One archive is
-/// kept open per session; parsed definitions and texture bytes are cached
-/// because ambient effects reference the same few names from every block.
+/// kept open per session. The view caches uploaded textures by normalized name,
+/// so this library only retains definitions and clumps.
 /// </summary>
 internal sealed class Pal4EffectLibrary : IDisposable
 {
@@ -17,8 +17,6 @@ internal sealed class Pal4EffectLibrary : IDisposable
     private Pal4CpkArchive? _archive;
     private bool _openFailed;
     private readonly Dictionary<string, Pal4EffectDefinition?> _definitions =
-        new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, byte[]?> _textureBytes =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, IReadOnlyList<BspDrawSection>?> _clumps = new(StringComparer.OrdinalIgnoreCase);
 
@@ -66,11 +64,9 @@ internal sealed class Pal4EffectLibrary : IDisposable
         return definition;
     }
 
-    public byte[]? GetTextureBytes(string texture)
+    private byte[]? GetTextureBytes(string key)
     {
-        string key = NormalizeTexture(texture);
         if (key.Length == 0) return null;
-        if (_textureBytes.TryGetValue(key, out byte[]? cached)) return cached;
 
         byte[]? bytes = null;
         Pal4CpkArchive? archive = OpenArchive();
@@ -94,11 +90,10 @@ internal sealed class Pal4EffectLibrary : IDisposable
             }
         }
 
-        _textureBytes[key] = bytes;
         if (bytes == null)
         {
             UnrealSharp.Log.UnrealLogger.LogWarning("Pal4",
-                $"[pal4] effect texture '{texture}' not found");
+                $"[pal4] effect texture '{key}' not found");
         }
 
         return bytes;
@@ -171,7 +166,7 @@ internal sealed class Pal4EffectLibrary : IDisposable
         return name.Replace('\\', '/').TrimStart('/');
     }
 
-    private static string NormalizeTexture(string texture)
+    internal static string NormalizeTexture(string texture)
     {
         string name = (texture ?? string.Empty).Trim().Trim('"', '\'');
         name = name.Replace('\\', '/').TrimStart('/');
@@ -219,7 +214,6 @@ internal sealed class Pal4EffectLibrary : IDisposable
         _archive?.Dispose();
         _archive = null;
         _definitions.Clear();
-        _textureBytes.Clear();
         _clumps.Clear();
     }
 }

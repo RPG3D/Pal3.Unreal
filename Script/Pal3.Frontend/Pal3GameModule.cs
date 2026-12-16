@@ -1,17 +1,22 @@
 using GameHost.Contracts;
+using Pal3.Core;
+using Pal3.Runtime;
 using UnrealSharp;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
 
 namespace ManagedSharpDemo;
 
-public sealed class Pal3GameModule : IGameModule
+public sealed class Pal3GameModule() : Pal3Module(Pal3Profile.Original);
+public sealed class Pal3AGameModule() : Pal3Module(Pal3Profile.SideStory);
+
+public abstract class Pal3Module(Pal3Profile profile) : IGameModule
 {
-    public string GameId => Pal3.Game.Constants.GameConstants.AppName.ToLowerInvariant();
+    public string GameId => profile.GameId;
 
-    public IGameSession CreateSession() => new Pal3Session();
+    public IGameSession CreateSession() => new HostSession(new Pal3Session(profile));
 
-    private sealed class Pal3Session : IGameSession
+    private sealed class HostSession(Pal3Session session) : IGameSession
     {
         private APal3Driver? _driver;
 
@@ -19,9 +24,18 @@ public sealed class Pal3GameModule : IGameModule
 
         public void Start()
         {
-            _driver = UGameplayStatics.SpawnActor(actorType: new TSubclassOf<APal3Driver>(typeof(APal3Driver)),
-                spawnMethod: ESpawnActorCollisionHandlingMethod.AlwaysSpawn)
-                ?? throw new InvalidOperationException("Could not create the PAL3 session driver.");
+            ActivePal3.Bind(session);
+            try
+            {
+                _driver = UGameplayStatics.SpawnActor(actorType: new TSubclassOf<APal3Driver>(typeof(APal3Driver)),
+                    spawnMethod: ESpawnActorCollisionHandlingMethod.AlwaysSpawn)
+                    ?? throw new InvalidOperationException("Could not create the PAL3 session driver.");
+            }
+            catch
+            {
+                ActivePal3.Unbind(session);
+                throw;
+            }
         }
 
         public string ExecuteCommand(string command, string argument) =>
@@ -30,8 +44,15 @@ public sealed class Pal3GameModule : IGameModule
 
         public void Dispose()
         {
-            if (_driver is { } driver && driver.IsValid()) driver.DestroyActor();
-            _driver = null;
+            try
+            {
+                if (_driver is { } driver && driver.IsValid()) driver.DestroyActor();
+            }
+            finally
+            {
+                _driver = null;
+                ActivePal3.Unbind(session);
+            }
         }
     }
 }

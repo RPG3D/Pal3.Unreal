@@ -11,9 +11,9 @@ namespace Pal3.Core.DataReader.Gdb
     using System.Linq;
     using Contract.Enums;
 
-    public sealed class GdbFileReader : IFileReader<GdbFile>
+    public sealed class GdbFileReader(Pal3Profile profile) : IFileReader<GdbFile>
     {
-        public GdbFile Read(IBinaryReader reader, int codepage)
+        public GdbFile Read(GameBoxReader reader, int codepage)
         {
             _ = reader.ReadString(128, codepage); // header string
 
@@ -67,7 +67,7 @@ namespace Pal3.Core.DataReader.Gdb
                 comboSkillInfos);
         }
 
-        private static CombatActorInfo ReadCombatActorInfo(IBinaryReader reader, int codepage)
+        private static CombatActorInfo ReadCombatActorInfo(GameBoxReader reader, int codepage)
         {
             uint id = reader.ReadUInt32();
             CombatActorType type = (CombatActorType) reader.ReadUInt16();
@@ -149,7 +149,7 @@ namespace Pal3.Core.DataReader.Gdb
             };
         }
 
-        private SkillInfo ReadSkillInfo(IBinaryReader reader, int codepage)
+        private SkillInfo ReadSkillInfo(GameBoxReader reader, int codepage)
         {
             uint id = reader.ReadUInt32();
             SkillType type = (SkillType)reader.ReadByte();
@@ -231,7 +231,7 @@ namespace Pal3.Core.DataReader.Gdb
             };
         }
 
-        private static GameItemInfo ReadGameItemInfo(IBinaryReader reader, int codepage)
+        private GameItemInfo ReadGameItemInfo(GameBoxReader reader, int codepage)
         {
             uint id = reader.ReadUInt32();
             string name = reader.ReadString(32, codepage);
@@ -255,34 +255,7 @@ namespace Pal3.Core.DataReader.Gdb
             short[] combatStateImpactValue = reader.ReadInt16s(31);
             _ = reader.ReadBytes(2); // padding
 
-            #if PAL3
-            int comboCount = reader.ReadInt32();
-            short spSavingPercentage = reader.ReadInt16();
-            short mpSavingPercentage = reader.ReadInt16();
-            short criticalAttackAmplifyPercentage = reader.ReadInt16();
-            short specialSkillSuccessRate = reader.ReadInt16();
-            uint oreId = reader.ReadUInt32();
-            uint productId = reader.ReadUInt32();
-            int productPrice = reader.ReadInt32();
-            uint[] synthesisMaterialIds = reader.ReadUInt32s(2);
-            uint synthesisProductId = reader.ReadUInt32();
-            #elif PAL3A
-            int unknown1 = reader.ReadInt32();
-            uint unknown2 = reader.ReadUInt32();
-
-            short spSavingPercentage = reader.ReadInt16();
-            short mpSavingPercentage = reader.ReadInt16();
-            short criticalAttackAmplifyPercentage = reader.ReadInt16();
-            short specialSkillSuccessRate = reader.ReadInt16();
-
-            PlayerActorId creatorActorId = (PlayerActorId)reader.ReadInt32();
-            uint materialId = reader.ReadUInt32();
-            int productType = reader.ReadInt32();
-            uint productId = reader.ReadUInt32();
-            uint requiredFavorValue = reader.ReadUInt32();
-            #endif
-
-            return new GameItemInfo()
+            var item = new GameItemInfo()
             {
                 Id = id,
                 Name = name,
@@ -302,34 +275,39 @@ namespace Pal3.Core.DataReader.Gdb
                 CombatStateImpacts = GetCombatStateImpacts(
                     GetCombatStateImpactTypes(combatStateImpactTypes), combatStateImpactValue),
 
-                #if PAL3
-                ComboCount = comboCount,
-                SpSavingPercentage = spSavingPercentage,
-                MpSavingPercentage = mpSavingPercentage,
-                CriticalAttackAmplifyPercentage = criticalAttackAmplifyPercentage,
-                SpecialSkillSuccessRate = specialSkillSuccessRate,
-                OreId = oreId,
-                ProductId = productId,
-                ProductPrice = productPrice,
-                SynthesisMaterialIds = synthesisMaterialIds,
-                SynthesisProductId = synthesisProductId,
-                #elif PAL3A
-                Unknown1 = unknown1,
-                Unknown2 = unknown2,
-                SpSavingPercentage = spSavingPercentage,
-                MpSavingPercentage = mpSavingPercentage,
-                CriticalAttackAmplifyPercentage = criticalAttackAmplifyPercentage,
-                SpecialSkillSuccessRate = specialSkillSuccessRate,
-                CreatorActorId = creatorActorId,
-                MaterialId = materialId,
-                ProductType = productType,
-                ProductId = productId,
-                RequiredFavorValue = requiredFavorValue,
-                #endif
             };
+
+            if (profile.IsPal3A)
+            {
+                item.Unknown1 = reader.ReadInt32();
+                item.Unknown2 = reader.ReadUInt32();
+            }
+            else item.ComboCount = reader.ReadInt32();
+
+            item.SpSavingPercentage = reader.ReadInt16();
+            item.MpSavingPercentage = reader.ReadInt16();
+            item.CriticalAttackAmplifyPercentage = reader.ReadInt16();
+            item.SpecialSkillSuccessRate = reader.ReadInt16();
+            if (profile.IsPal3A)
+            {
+                item.CreatorActorId = (PlayerActorId)reader.ReadInt32();
+                item.MaterialId = reader.ReadUInt32();
+                item.ProductType = reader.ReadInt32();
+                item.ProductId = reader.ReadUInt32();
+                item.RequiredFavorValue = reader.ReadUInt32();
+            }
+            else
+            {
+                item.OreId = reader.ReadUInt32();
+                item.ProductId = reader.ReadUInt32();
+                item.ProductPrice = reader.ReadInt32();
+                item.SynthesisMaterialIds = reader.ReadUInt32s(2);
+                item.SynthesisProductId = reader.ReadUInt32();
+            }
+            return item;
         }
 
-        private ComboSkillInfo ReadComboSkillInfo(IBinaryReader reader, int codepage)
+        private ComboSkillInfo ReadComboSkillInfo(GameBoxReader reader, int codepage)
         {
             string name = reader.ReadString(32, codepage);
             uint id = reader.ReadUInt32();
@@ -348,9 +326,7 @@ namespace Pal3.Core.DataReader.Gdb
             _ = reader.ReadBytes(3); // padding
             short[] attributeImpactValue = reader.ReadInt16s(12);
 
-            #if PAL3A
-            int unknown = reader.ReadInt32();
-            #endif
+            int unknown = profile.IsPal3A ? reader.ReadInt32() : 0;
 
             return new ComboSkillInfo()
             {
@@ -364,9 +340,7 @@ namespace Pal3.Core.DataReader.Gdb
                 Description = description,
                 TargetRangeType = targetRangeType,
                 AttributeImpacts = GetActorAttributeImpacts(attributeImpactType, attributeImpactValue),
-                #if PAL3A
                 Unknown = unknown,
-                #endif
             };
         }
 

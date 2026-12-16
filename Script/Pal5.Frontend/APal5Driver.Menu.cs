@@ -1,5 +1,6 @@
-using Pal4.Core.Game;
+using Pal.UI;
 using Pal5.Core.Game;
+using Pal5.Runtime;
 using UnrealSharp;
 using UnrealSharp.Engine;
 using UnrealSharp.InputCore;
@@ -9,9 +10,46 @@ namespace ManagedSharpDemo;
 
 public partial class APal5Driver
 {
+    private TitleMenuController? _titleCommands;
+
+    private string HandleTitleAction(string action)
+    {
+        if (_titleMenu is not { } menu || _pauseMenu != null || _titleBuild != null ||
+            _returnToLauncher) return "unavailable";
+        _titleCommands ??= new TitleMenuController(
+            () => { StartFromTitle(); return "ok"; },
+            () => MenuAction("open"),
+            () =>
+            {
+                _returnToLauncher = true;
+                _titleMenu?.Dispose();
+                _titleMenu = null;
+            },
+            () => MenuLayouts.ShowAbout(_titleMenu!.Widget,
+                _data!.Profile.ScriptedTitle ? "仙剑奇侠传五前传" : "仙剑奇侠传五"));
+        if (_titleCommands.Dispatch(action) is { } result) return result;
+
+        switch (action.ToLowerInvariant())
+        {
+            case Pal5TitleMenu.Dlc: menu.SetStatus("扩展内容尚未开放。"); break;
+            case Pal5TitleMenu.History: menu.SetStatus("仙剑起源尚未开放。"); break;
+            case Pal5TitleMenu.Gallery: menu.SetStatus("前尘忆梦回廊尚未实现。"); break;
+            case Pal5TitleMenu.Music:
+                if (_titleDirector?.Context is not { } title || title.Data.TitleMusicId is not int theme)
+                    return "unavailable";
+                int id = title.MusicId == theme ? -1 : theme;
+                title.PlayMusic(id, 90);
+                if (id < 0) title.StopLastSound();
+                _context?.PlayMusic(id, 90);
+                menu.SetStatus(id < 0 ? "标题音乐已关闭" : "");
+                return "ok";
+            default: return "unknown-action";
+        }
+        return "unavailable";
+    }
+
     private Pal5SaveStore? _saves;
-    private Pal4AudioSettings _volumes = new();
-    private (int Map, int Progress)? _autoSaved;
+    private AudioLevels _volumes = new();
 
     private void ApplyVolumes(bool persist)
     {
@@ -23,11 +61,7 @@ public partial class APal5Driver
 
     private void AutoSave()
     {
-        if (_autoStory || _director?.Error != null || _context is not { CanSave: true, Scene: { } scene }) return;
-        var key = (scene.MapId, _context.StoryProgress);
-        if (_autoSaved == key) return;
-        _autoSaved = key; // A failed write must not cause per-frame retries.
-        try { _saves!.Write(0, _director!.CaptureSave()); }
+        try { _story!.AutoSave(); }
         catch (Exception error)
         {
             UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"Auto save failed: {error.Message}");
@@ -44,14 +78,13 @@ public partial class APal5Driver
         Pal5PauseMenu? menu = null;
         try
         {
-            menu = new Pal5PauseMenu(_saves!, _data!.StorySnapshots,
-                _titleMenu != null, _titleMenu == null && _context!.CanSave && _director!.Error == null);
+            menu = new Pal5PauseMenu(_story!, _titleMenu != null);
             if (_titleMenu != null)
             {
                 menu.Saves();
                 _titleMenu.Widget.Visibility = ESlateVisibility.Collapsed;
             }
-            else menu.Main(_autoDialogue, _autoStory);
+            else menu.Main();
             _pauseMenu = menu;
             _hud?.SetVisible(false);
             _remoteSeconds = 0;
@@ -83,6 +116,7 @@ public partial class APal5Driver
     private string StartDirectStory(Pal5StoryPoint point, Pal5Save snapshot)
     {
         if (_data!.Maps.Find(point.Map) is not { } map) return "error: 未知剧情地图";
+        ClosePause();
         _loading?.Dispose();
         _loading = Pal5LoadingScreen.Create(_data, map.MapId, map.Name, map.DisplayName,
             zOrder: 240);
@@ -90,10 +124,9 @@ public partial class APal5Driver
         _loadingSceneBase = 0f;
         _loadingSceneScale = 0.9f;
         _loading?.SetProgress(0.05f, "正在读取剧情");
-        Pal5LuaDirector ready;
         try
         {
-            ready = Pal5LuaDirector.FromSave(_data, snapshot);
+            _story!.Restore(snapshot);
         }
         catch (Exception error)
         {
@@ -112,7 +145,7 @@ public partial class APal5Driver
             else _titleMenu?.SetStatus("剧情点读取失败。");
             return "error: " + error.Message;
         }
-        ResumeFrom(ready);
+        ShowRestoredScene();
         return "ok";
     }
 
@@ -128,93 +161,62 @@ public partial class APal5Driver
     {
         try
         {
-            // Cooked FNames can reuse the display casing of another name (Slot_1).
-            action = action.ToLowerInvariant();
-            if (action == "open" && _pauseMenu == null)
+            if (string.Equals(action, "open", StringComparison.OrdinalIgnoreCase) && _pauseMenu == null)
             {
                 OpenPause();
                 return _pauseMenu == null ? "unavailable" : "ok";
             }
             if (_pauseMenu is not { } menu) return "closed";
-            if (action is "back" or "pal4_audio_close" or "save_close" or "saves_back" or "story_close")
+            var result = menu.Controller.Dispatch(menu.Page, action);
+            switch (result.Action)
             {
-                if (menu.FromTitle && menu.Page == "story") menu.Saves();
-                else if (menu.FromTitle || menu.Page == "main") ClosePause();
-                else menu.Main(_autoDialogue, _autoStory);
-                return "ok";
+                case Pal5MenuAction.Main: menu.Main(); break;
+                case Pal5MenuAction.Close: ClosePause(); break;
+                case Pal5MenuAction.Settings: menu.Settings(_volumes, () => ApplyVolumes(true), _stick); break;
+                case Pal5MenuAction.Presentation: return menu.PresentationAction(action);
+                case Pal5MenuAction.Title: ClosePause(); StartStory(_data!, forceTitle: true); break;
+                case Pal5MenuAction.Launcher: ClosePause(); _returnToLauncher = true; break;
+                case Pal5MenuAction.Toggles: menu.RefreshToggles(); break;
+                case Pal5MenuAction.Saves: menu.Saves(); break;
+                case Pal5MenuAction.Selection: menu.ShowSelection(); break;
+                case Pal5MenuAction.ScrollUp: menu.Scroll(true); break;
+                case Pal5MenuAction.ScrollDown: menu.Scroll(false); break;
+                case Pal5MenuAction.Confirm: menu.Message("再次点击写入存档，确认覆盖当前槽位。"); break;
+                case Pal5MenuAction.Saved: menu.ShowSelection(saved: true); break;
+                case Pal5MenuAction.Load:
+                    _story!.Restore(result.Save!);
+                    ShowRestoredScene();
+                    break;
+                case Pal5MenuAction.Stories: menu.Stories(); break;
+                case Pal5MenuAction.StoryPage: menu.ShowStoryPage(); break;
+                case Pal5MenuAction.StartStory:
+                    if (result.Point?.Snapshot is not { } snapshot) return "error: 剧情点缺少采集快照";
+                    return StartDirectStory(result.Point, snapshot);
             }
-            if (action == "pal4_presentation_resume" || action == "pal4_menu_resume")
-            {
-                ClosePause();
-                return "ok";
-            }
-
-            switch (menu.Page)
-            {
-                case "main":
-                    switch (action)
-                    {
-                        case "pal4_menu_auto": _autoDialogue = !_autoDialogue; break;
-                        case "pal4_menu_diagnostics": SetAutoStory(!_autoStory); break;
-                        case "pal4_menu_saves": menu.Saves(); return "ok";
-                        case "pal4_menu_story": menu.Stories(); return "ok";
-                        case "pal4_menu_audio": menu.Settings(_volumes, () => ApplyVolumes(true), _stick); return "ok";
-                        case "pal4_menu_maze": ClosePause(); _returnToLauncher = true; return "ok";
-                        case "pal4_menu_mainmenu":
-                            ClosePause();
-                            StartStory(_data!, forceTitle: true);
-                            return "ok";
-                        default: return "unknown";
-                    }
-                    menu.RefreshToggles(_autoDialogue, _autoStory);
-                    return "ok";
-                case "settings": return menu.PresentationAction(action);
-                case "saves":
-                    if (action == "saves_original") { menu.Stories(); return "ok"; }
-                    return menu.SaveAction(action, _director!.CaptureSave,
-                        snapshot => ResumeFrom(Pal5LuaDirector.FromSave(_data!, snapshot)));
-                case "story":
-                    if (menu.StoryAction(action) is not { } point)
-                        return action is "story_prev" or "story_next" ? "ok" : "unknown";
-                    if (point.Snapshot is not { } snapshot)
-                        return "error: 剧情点缺少采集快照";
-                    ClosePause();
-                    return StartDirectStory(point, snapshot);
-                default: return "unknown";
-            }
+            return result.Status;
         }
         catch (Exception error) { return ReportMenuError(error); }
     }
 
-    private void ResumeFrom(Pal5LuaDirector ready)
+    private void ShowRestoredScene()
     {
         // All reads, validation, and Lua preparation have succeeded. Only now
         // retire the current scene. Use the normal staged scene build even
         // when loading an earlier location within the same map.
         ClosePause();
         if (_titleMenu != null) StartFromTitle();
-        _director!.Dispose();
         _audio!.Dispose();
         _audio = new Pal5AudioPlayback(_data!);
         ApplyVolumes(false);
         _weather?.Dispose();
         _weather = new Pal5WeatherView(this);
-        _director = ready;
-        _context = ready.Context;
-        // Restored snapshots are free-roam states. Live sessions must wait
-        // for UI choices instead of auto-picking the first option.
-        _context.AutoChoose = false;
-        _context.ChoiceSelector = null;
-        BindStoryAudio();
-        _autoStory = false;
-        _startedStoryScripts.Clear();
-        _nextStoryScript = null;
+        _tips.Clear();
+        BindStoryEvents();
         _manualRoad = false;
-        _remoteSeconds = _dialogShownTime = 0;
+        _remoteSeconds = 0;
         _shownSceneVersion = -1;
-        _shownNameRevision = _context.NameSeRevision;
+        _shownNameRevision = _context!.NameSeRevision;
         _shownCameraSeRevision = _context.CameraSeRevision;
-        _autoSaved = (_context.Scene!.MapId, _context.StoryProgress);
         BeginSceneLoad();
         _audio.PlayMusic(_context.MusicId, _context.MusicVolume);
     }

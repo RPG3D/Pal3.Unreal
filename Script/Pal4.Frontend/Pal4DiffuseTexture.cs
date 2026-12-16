@@ -1,5 +1,6 @@
 using Pal4.Core.Formats;
 using UnrealSharp.Engine;
+using UnrealSharp.RuntimeAssets;
 using UnrealSharp.SharpDemo;
 
 namespace ManagedSharpDemo;
@@ -8,12 +9,28 @@ internal readonly record struct Pal4DiffuseTexture(UTexture2D Texture, bool Cuto
 {
     private static readonly Lazy<byte[]> LakeColorMap = new(BuildLakeColorMap);
 
+    // Cumulative game-thread counts, including repeated uploads on scene changes.
+    private static int _compressed, _decoded, _lake;
+    internal static string Summary => $"dds bc={_compressed} nativeRgba={_decoded} lakeRgba={_lake}";
+
     public static Pal4DiffuseTexture Upload(byte[] bytes, bool generateMips = false, bool legacyLakeBlend = false)
     {
         if (bytes.AsSpan().StartsWith("DDS "u8))
         {
+            if (!legacyLakeBlend)
+            {
+                var options = new FRuntimeTextureOptions { AllowCompressed = true, TopMipOnly = !generateMips };
+                var native = URuntimeTextureLibrary.LoadDDSFromBytes(bytes, options, out var info)
+                    ?? throw new InvalidDataException("Cannot upload PAL4 DDS texture");
+                if (info.BlockCompressed) _compressed++;
+                else _decoded++;
+                return new Pal4DiffuseTexture(native, info.UsesAlphaCutout, info.UsesAlphaBlend);
+            }
+
+            // The legacy lake blend needs a per-pixel colour correction before mip generation.
             DdsImage image = DdsReader.Read(bytes);
-            if (legacyLakeBlend) AdjustLakeColor(image.Pixels);
+            AdjustLakeColor(image.Pixels);
+            _lake++;
 
             UTexture2D texture = (generateMips
                 ? UPal3AssetHelper.CreateMippedTextureFromRgba(image.Width, image.Height, image.Pixels)

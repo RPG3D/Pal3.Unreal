@@ -586,6 +586,7 @@ namespace Pal5.Cli
             var points = data.StorySnapshots;
             int start = Math.Clamp(ArgInt(args, "--start", 0), 0, points.Count);
             CheckSnapshotCoverage(data, points);
+            Pal5RuntimeChecks.Run(data);
             var timer = Stopwatch.StartNew();
             for (int i = start; i < points.Count; i++)
             {

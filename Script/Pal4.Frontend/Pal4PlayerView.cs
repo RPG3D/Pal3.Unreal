@@ -3,7 +3,7 @@ using Pal4.Core.Game;
 using UnrealSharp.Core;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
-using UnrealSharp.ProceduralMeshComponent;
+using UnrealSharp.RuntimeAssets;
 using UnrealSharp.RuntimeSkinRenderer;
 using UnrealSharp.SharpDemo;
 
@@ -24,7 +24,6 @@ internal sealed class Pal4PlayerView : IDisposable
     private readonly List<PoseUpload> _sections = new();
     private readonly List<UMaterialInterface> _materials = new();
     private readonly int _bodySections;
-    private UProceduralMeshComponent? _mesh;
     private URuntimeSkinComponent? _gpuMesh;
     private Pal4SkinCache.Skin? _skin;
     private Pal4SkinCache.Preparation? _preparation;
@@ -114,7 +113,7 @@ internal sealed class Pal4PlayerView : IDisposable
             {
                 // A native bind can fail after material creation. Keep the
                 // materials referenced by the CPU component while waiting.
-                if (_gpuMesh == null && _mesh == null) ApplyCpuPose(null, 0);
+                if (_gpuMesh == null && _sections.Count == 0) ApplyCpuPose(null, 0);
                 return false;
             }
             _renderedClip = _initialIdle != null ? _idleAnimation : null;
@@ -255,7 +254,7 @@ internal sealed class Pal4PlayerView : IDisposable
     {
         SetGpuPose(clip, time);
         if (GpuActive) return;
-        _mesh?.SetVisibility(false);
+        foreach (var part in _sections) part.Mesh.SetVisibility(false);
         _gpuMesh!.SetVisibility(true);
         GpuActive = true;
     }
@@ -263,7 +262,7 @@ internal sealed class Pal4PlayerView : IDisposable
     private void ApplyCpuPose(Pal4Animation? clip, float time)
     {
         _assets.Model.Sample(clip, time);
-        if (_mesh == null)
+        if (_sections.Count == 0)
         {
             CreateCpuMesh();
         }
@@ -273,15 +272,15 @@ internal sealed class Pal4PlayerView : IDisposable
             {
                 PoseUpload upload = _sections[i];
                 upload.CopyPose();
-                _mesh.UpdateMeshSection(i, upload.Positions, upload.Normals, Array.Empty<FVector2D>(),
-                    Array.Empty<FVector2D>(), Array.Empty<FVector2D>(), Array.Empty<FVector2D>(),
-                    Array.Empty<FLinearColor>(), Array.Empty<FProcMeshTangent>());
+                if (!URuntimeStaticMeshLibrary.UpdateDeformingMesh(upload.Mesh, upload.Positions))
+                    throw new InvalidOperationException($"Cannot update PAL4 pose {_actorId}");
             }
         }
         if (GpuActive)
         {
             _gpuMesh!.SetVisibility(false);
-            _mesh!.SetVisibility(true);
+            for (int i = 0; i < _sections.Count; i++)
+                _sections[i].Mesh.SetVisibility(i < _bodySections || _weaponVisible);
             GpuActive = false;
         }
     }
@@ -294,10 +293,10 @@ internal sealed class Pal4PlayerView : IDisposable
         if (_weaponVisible == visible) return;
         _weaponVisible = visible;
         if (_gpuMesh != null) _gpuMesh.SetSkinPose(_gpuClip, _gpuTime, visible);
-        if (_mesh == null) return;
+        if (GpuActive) return;
         for (int section = _bodySections; section < _sections.Count; section++)
         {
-            _mesh.SetMeshSectionVisible(section, visible);
+            _sections[section].Mesh.SetVisibility(visible);
         }
     }
 
@@ -402,25 +401,36 @@ internal sealed class Pal4PlayerView : IDisposable
 
     private void CreateCpuMesh()
     {
-        _mesh = _owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
-        _mesh.CastShadow = false;
-        for (int index = 0; index < _assets.Model.Sections.Count; index++)
+        // Unlit PAL4 surfaces only need new positions after the initial upload.
+        try
         {
-            Pal4ActorSection section = _assets.Model.Sections[index];
-            var upload = new PoseUpload(section);
-            upload.CopyPose();
-            _sections.Add(upload);
-            var uv = new List<FVector2D>(section.Uv.Length);
-            foreach (var value in section.Uv)
+            for (int i = 0; i < _assets.Model.Sections.Count; i++)
             {
-                uv.Add(new FVector2D(value.X, value.Y));
+                var section = _assets.Model.Sections[i];
+                var upload = new PoseUpload(section);
+                upload.CopyPose();
+                var uv = section.Uv.Select(v => new FVector2D(Pal4WorldView.FiniteUv(v.X), Pal4WorldView.FiniteUv(v.Y))).ToArray();
+                var normals = section.Normals.Select(n => Pal4WorldView.ToUnreal(n.X, n.Y, n.Z)).ToArray();
+                upload.Mesh = URuntimeStaticMeshLibrary.AttachDeformingMesh(_owner, upload.Positions,
+                    section.Triangles, normals, uv, _materials[i])
+                    ?? throw new InvalidDataException($"Cannot create CPU skin {_actorId} section {i}");
+                _sections.Add(upload);
+                upload.Mesh.CastShadow = false;
+                if (i >= _bodySections) upload.Mesh.SetVisibility(_weaponVisible);
             }
-
-            UPal3DebugOverlay.CreateProceduralSection(_mesh, index, upload.Positions, section.Triangles, upload.Normals,
-                uv, Array.Empty<FVector2D>(), false);
-            _mesh.SetMaterial(index, _materials[index]);
-            if (index >= _bodySections) _mesh.SetMeshSectionVisible(index, _weaponVisible);
         }
+        catch
+        {
+            ClearCpuMesh();
+            throw;
+        }
+    }
+
+    private void ClearCpuMesh()
+    {
+        foreach (var part in _sections)
+            if (part.Mesh.IsValid()) part.Mesh.DestroyComponent(_owner);
+        _sections.Clear();
     }
 
     private UMaterialInterface CreateMaterial(Pal4ActorSection section)
@@ -441,10 +451,7 @@ internal sealed class Pal4PlayerView : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        if (_mesh is { } mesh && mesh.IsValid())
-        {
-            mesh.DestroyComponent(_owner);
-        }
+        ClearCpuMesh();
         if (_gpuMesh is { } gpuMesh && gpuMesh.IsValid())
         {
             gpuMesh.DestroyComponent(_owner);
@@ -455,7 +462,6 @@ internal sealed class Pal4PlayerView : IDisposable
             UPal3AssetHelper.ReleaseTransientAsset(texture.Texture);
         }
 
-        _mesh = null;
         _gpuMesh = null;
         _skin = null;
         _materials.Clear();
@@ -484,16 +490,14 @@ internal sealed class Pal4PlayerView : IDisposable
     private sealed class PoseUpload(Pal4ActorSection section)
     {
         public FVector[] Positions { get; } = new FVector[section.Positions.Length];
-        public FVector[] Normals { get; } = new FVector[section.Normals.Length];
+        public UMeshComponent Mesh { get; set; } = null!;
 
         public void CopyPose()
         {
             for (int i = 0; i < Positions.Length; i++)
             {
                 var position = section.Positions[i];
-                var normal = section.Normals[i];
                 Positions[i] = Pal4WorldView.ToUnreal(position.X, position.Y, position.Z);
-                Normals[i] = Pal4WorldView.ToUnreal(normal.X, normal.Y, normal.Z);
             }
         }
     }

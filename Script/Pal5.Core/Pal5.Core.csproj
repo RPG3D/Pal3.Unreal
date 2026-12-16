@@ -12,13 +12,7 @@
     <ProjectReference Include="../Pal.SceneRuntime/Pal.SceneRuntime.csproj" />
     <!-- Shared LZO1X decompressor used by PAL5 .alp weight rasters. -->
     <Compile Include="../Pal3.Core/DataReader/Cpk/Lzo/MiniLzo.cs" Link="Archive/MiniLzo.cs" />
-    <!-- RenderWare stream / DFF / DDS / ANM readers already proven by the PAL4 port. -->
-    <Compile Include="../Pal4.Core/Formats/Rwbs.cs" Link="Formats/Rwbs.cs" />
-    <Compile Include="../Pal4.Core/Formats/EvfFile.cs" Link="Formats/EvfFile.cs" />
-    <Compile Include="../Pal4.Core/Formats/DffFile.cs" Link="Formats/DffFile.cs" />
-    <Compile Include="../Pal4.Core/Formats/DffTransforms.cs" Link="Formats/DffTransforms.cs" />
-    <Compile Include="../Pal4.Core/Formats/DdsReader.cs" Link="Formats/DdsReader.cs" />
-    <Compile Include="../Pal4.Core/Formats/AnmFile.cs" Link="Formats/AnmFile.cs" />
+    <ProjectReference Include="../Pal.Rw/Pal.Rw.csproj" />
     <PackageReference Include="LuaCSharp" Version="0.5.8" />
     <!-- Quest-update snapshots recorded by the Pal5 CLI story command. -->
     <EmbeddedResource Include="Resources\StorySnapshots\pal5.json.gz" LogicalName="Pal5.Core.Resources.StorySnapshots.pal5.json.gz" />

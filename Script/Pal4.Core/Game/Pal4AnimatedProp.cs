@@ -8,9 +8,8 @@ namespace Pal4.Core.Game
 
     /// <summary>
     /// A non-skinned PAL4 GOB whose DFF frames are driven by an <c>.anm</c>
-    /// clip. The scene renderer keeps the geometry in atomic-local space and
-    /// gives every atomic component its frame transform, so playback costs a
-    /// handful of transform updates per frame instead of a vertex upload.
+    /// clip. Sections stay in atomic-local space. The host can sample frame
+    /// transforms and apply them without rebuilding topology or material data.
     ///
     /// This covers the animated entrance arrows (OT01/OT02) and similar prop
     /// actions: <c>PAL4_GameObject-action</c> selects the clip shipped next to

@@ -54,6 +54,9 @@ struct RUNTIMEASSETS_API FRuntimeTextureOptions
 	bool bBlackMask = false;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Texture")
 	bool bAllowCompressed = false;
+	/** Preserve level-zero sampling for atlases and surfaces without mip filtering. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Texture")
+	bool bTopMipOnly = false;
 };
 
 USTRUCT(BlueprintType)
@@ -91,6 +94,10 @@ class RUNTIMEASSETS_API URuntimeTextureLibrary : public UBlueprintFunctionLibrar
 public:
 	UFUNCTION(BlueprintCallable, Category="RuntimeTexture")
 	static UTexture2D* LoadDDS(const FString& Path, FRuntimeTextureOptions Options, FRuntimeTextureInfo& Info);
+	/** Same decoder and ownership as LoadDDS, for an already unpacked archive entry. */
+	UFUNCTION(BlueprintCallable, Category="RuntimeTexture")
+	static UTexture2D* LoadDDSFromBytes(TArray<uint8> Bytes, FRuntimeTextureOptions Options, FRuntimeTextureInfo& Info);
+
 	/** Load a DDS once and bound alpha coverage within normalized (minU,minV,maxU,maxV)
 	 * rectangles. Results include padding and the footprint of filtered lower mips.
 	 * Empty or invalid regions retain their input bounds. */

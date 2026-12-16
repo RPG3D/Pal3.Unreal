@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <IsEditorOnly>true</IsEditorOnly>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -9,5 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Pal5.Core/Pal5.Core.csproj" />
+    <ProjectReference Include="../Pal5.Runtime/Pal5.Runtime.csproj" />
   </ItemGroup>
 </Project>

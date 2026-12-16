@@ -2,7 +2,7 @@ using System.Diagnostics;
 using GameHost.Contracts;
 using System.Globalization;
 using System.Text.Json;
-using Engine.Services;
+using global::Pal3.Presentation;
 using Pal3.Core.Contract.Constants;
 using Pal3.Core.Command.SceCommands;
 using Pal3.Game;
@@ -16,12 +16,11 @@ using Pal3.Game.GameSystems.Team;
 using Pal3.Game.Scene;
 using Pal3.Game.Script;
 using Pal3.Game.State;
-using Debug = UnityEngine.Debug;
-using Pal3Game = global::Pal3.Game.Pal3;
+using Debug = global::Pal3.Presentation.Debug;
 
 namespace ManagedSharpDemo
 {
-    internal sealed class Pal3Automation(Pal3TouchStick touchStick)
+    internal sealed class Pal3Automation(PalTouchStick touchStick)
     {
         private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
         private FileCommandServer? _channel;
@@ -29,7 +28,7 @@ namespace ManagedSharpDemo
         private double _cameraUntil;
         private float _cameraAxis;
         private double _movementUntil;
-        private UnityEngine.Vector2 _movementDirection;
+        private System.Numerics.Vector2 _movementDirection;
         private bool _pathTookOver;
 
         public void Start()
@@ -87,7 +86,7 @@ namespace ManagedSharpDemo
 
         private object Execute(FileCommandRequest request, Action afterTransition)
         {
-            if (Pal3Boot.IsGameReady && ServiceLocator.Instance.Get<SceneManager>().IsLoading &&
+            if (Pal3Boot.IsGameReady && Pal3Boot.Game.Scenes.IsLoading &&
                 request.Command is not ("status" or "list" or "slots"))
             {
                 throw new InvalidOperationException("A PAL3 scene is already loading.");
@@ -101,7 +100,7 @@ namespace ManagedSharpDemo
                 case "pose": return SampleActorPose(request.Argument);
                 case "slots":
                     if (!Pal3Boot.IsGameReady) throw new InvalidOperationException("PAL3 is not ready.");
-                    var saves = ServiceLocator.Instance.Get<SaveManager>();
+                    var saves = Pal3Boot.Game.Saves;
                     return Enumerable.Range(0, SaveManager.ManualSlotCount + 1).Select(slot => new
                     {
                         slot,
@@ -131,31 +130,30 @@ namespace ManagedSharpDemo
                     Engine.Diagnostics.DebugOverlay.IsOverlayVisible = visible;
                     return Snapshot();
                 case "touch-sticks":
-                    if (!Pal3TouchStick.IsSupported) throw new InvalidOperationException("Touch controls are disabled.");
+                    if (!PalTouchStick.IsSupported) throw new InvalidOperationException("Touch controls are disabled.");
                     if (!bool.TryParse(request.Argument, out bool transparent)) throw new ArgumentException("Use true or false.");
-                    touchStick.FullyTransparent = transparent;
-                    return new { transparent = touchStick.FullyTransparent };
+                    touchStick.Hidden = transparent;
+                    return new { transparent = touchStick.Hidden };
                 case "demo":
                     JsonUiDemo.Show();
                     return new { visible = JsonUiDemo.IsVisible };
                 case "advance":
                     if (!Pal3Boot.IsGameReady) throw new InvalidOperationException("PAL3 is not ready.");
-                    if (ServiceLocator.Instance.Get<GameStateManager>().GetCurrentState() == GameState.VideoPlaying)
+                    if (Pal3Boot.Game.Story.State.GetCurrentState() == GameState.VideoPlaying)
                     {
-                        ServiceLocator.Instance.Get<Pal3.Game.Video.VideoManager>().Skip();
+                        ActivePal3.Session.Input.RequestVideoSkip();
                         return Snapshot();
                     }
-                    ServiceLocator.Instance.Get<DialogueManager>().RequestContinue();
-                    ServiceLocator.Instance.Get<CaptionRenderer>().RequestContinue();
+                    ActivePal3.Session.Input.RequestContinue();
                     return Snapshot();
                 case "video":
                     if (!Pal3Boot.IsGameReady || string.IsNullOrWhiteSpace(request.Argument))
                         throw new InvalidOperationException("Use video <clip name> after PAL3 starts.");
-                    Pal3Game.Instance.Execute(new PlayVideoCommand(request.Argument));
+                    Pal3Boot.Game.Story.Execute(new PlayVideoCommand(request.Argument));
                     return Snapshot();
                 case "choose":
                     if (!Pal3Boot.IsGameReady || !int.TryParse(request.Argument, out int choice) || choice < 1 ||
-                        !ServiceLocator.Instance.Get<DialogueManager>().TryChoose(choice - 1))
+                        !Pal3Boot.Game.Story.Dialogue.TryChoose(choice - 1))
                     {
                         throw new ArgumentException("Choose a valid 1-based index from the pending dialogue choices.");
                     }
@@ -166,7 +164,7 @@ namespace ManagedSharpDemo
                     return Snapshot();
                 case "rotate-camera":
                     RequirePlayerControl();
-                    if (!ServiceLocator.Instance.Get<CameraManager>().CanRotateByUser)
+                    if (!Pal3Boot.Game.Camera.CanRotateByUser)
                         throw new InvalidOperationException("This PAL3 camera is locked.");
                     var (turn, duration, strength) = ParseTimedDirection(request.Argument, allowStrength: true);
                     _cameraAxis = turn switch
@@ -175,7 +173,7 @@ namespace ManagedSharpDemo
                         "right" => strength,
                         _ => throw new ArgumentException("Camera direction must be left or right.")
                     };
-                    _cameraUntil = GameTimeProvider.Instance.TimeSinceStartup + duration;
+                    _cameraUntil = GameClock.Seconds + duration;
                     return Snapshot();
                 case "move-to":
                     RequirePlayerControl();
@@ -183,7 +181,7 @@ namespace ManagedSharpDemo
                     return Snapshot();
                 case "interact":
                     RequirePlayerControl();
-                    Pal3Game.Instance.Execute(new Pal3.Game.Command.Extensions.PlayerInteractionRequest());
+                    ActivePal3.Session.Input.RequestInteraction();
                     return Snapshot();
                 case "scene-script":
                     RequirePlayerControl();
@@ -192,7 +190,7 @@ namespace ManagedSharpDemo
             }
 
             if (!Pal3Boot.IsGameReady || (!Pal3Boot.WaitingForMenuStart &&
-                ServiceLocator.Instance.Get<GameStateManager>().GetCurrentState() != GameState.Gameplay))
+                Pal3Boot.Game.Story.State.GetCurrentState() != GameState.Gameplay))
             {
                 throw new InvalidOperationException("Start, load, checkpoint and scene require the title or gameplay state.");
             }
@@ -241,19 +239,19 @@ namespace ManagedSharpDemo
                 throw new ArgumentException("Use '<city> <scene> <scene-script-id>', e.g. 'q01 b 287'.");
             }
 
-            var scene = ServiceLocator.Instance.Get<SceneManager>().GetCurrentScene();
+            var scene = Pal3Boot.Game.Scenes.GetCurrentScene();
             if (scene == null || !scene.GetSceneInfo().Is(tokens[0], tokens[1]))
             {
                 throw new InvalidOperationException("The requested PAL3 scene is not loaded.");
             }
 
-            Pal3Game.Instance.Execute(new Pal3.Core.Command.SceCommands.ScriptExecuteCommand(id));
+            Pal3Boot.Game.Story.Execute(new Pal3.Core.Command.SceCommands.ScriptExecuteCommand(id));
         }
 
         public float GetCameraAxis(bool enabled)
         {
             if (!enabled) _cameraUntil = 0;
-            return GameTimeProvider.Instance.TimeSinceStartup < _cameraUntil ? _cameraAxis : 0f;
+            return GameClock.Seconds < _cameraUntil ? _cameraAxis : 0f;
         }
 
         private static (string Direction, float Seconds, float Strength) ParseTimedDirection(string? argument,
@@ -276,11 +274,11 @@ namespace ManagedSharpDemo
             return (tokens[0].ToLowerInvariant(), seconds, strength);
         }
 
-        public (UnityEngine.Vector2 Direction, bool PathTookOver) ReadMovement(bool enabled)
+        public (System.Numerics.Vector2 Direction, bool PathTookOver) ReadMovement(bool enabled)
         {
             if (!enabled) _movementUntil = 0;
-            var direction = GameTimeProvider.Instance.TimeSinceStartup < _movementUntil
-                ? _movementDirection : UnityEngine.Vector2.zero;
+            var direction = GameClock.Seconds < _movementUntil
+                ? _movementDirection : System.Numerics.Vector2.Zero;
             bool pathTookOver = _pathTookOver;
             _pathTookOver = false;
             return (direction, pathTookOver);
@@ -297,7 +295,7 @@ namespace ManagedSharpDemo
                 "right" => new(1, 0),
                 _ => throw new ArgumentException("Direction must be up, down, left or right.")
             };
-            _movementUntil = GameTimeProvider.Instance.TimeSinceStartup + seconds;
+            _movementUntil = GameClock.Seconds + seconds;
             _pathTookOver = false;
         }
 
@@ -311,22 +309,15 @@ namespace ManagedSharpDemo
                 throw new ArgumentException("Use '<tile-x> <tile-y> [walk|run]', e.g. '81 357 run'.");
             }
 
-            var services = ServiceLocator.Instance;
-            var scene = services.Get<SceneManager>().GetCurrentScene();
-            int actorId = services.Get<PlayerActorManager>().GetPlayerActorId();
+            var scene = Pal3Boot.Game.Scenes.GetCurrentScene();
+            int actorId = Pal3Boot.Game.Story.Player.GetPlayerActorId();
             var movement = scene?.GetActorGameEntity(actorId)?.GetComponent<ActorMovementController>();
             if (scene == null || movement == null ||
-                !scene.GetTilemap().TryGetTile(new UnityEngine.Vector2Int(x, y), movement.GetCurrentLayerIndex(), out var tile) ||
-                !tile.IsWalkable())
-            {
+                !ActivePal3.Session.Story!.TryMoveTo(scene.GetTilemap(), movement.GetCurrentLayerIndex(),
+                    new TileCoord(x, y), tokens.Length == 3 && tokens[2] == "run"))
                 throw new InvalidOperationException("The destination is not walkable on the player's current layer.");
-            }
-
             _movementUntil = 0;
             _pathTookOver = true;
-            var game = Pal3Game.Instance;
-            game.Execute(new ActorStopActionAndStandCommand(actorId));
-            game.Execute(new ActorPathToCommand(actorId, x, y, tokens.Length == 3 && tokens[2] == "run" ? 1 : 0));
         }
 
         public string ExecuteRemote(string command, string argument, Action afterTransition)
@@ -387,36 +378,37 @@ namespace ManagedSharpDemo
                 storagePermissionRequired = Pal3Boot.StoragePermissionRequired
             };
 
-            var services = ServiceLocator.Instance;
-            var sceneManager = services.Get<SceneManager>();
+            var sceneManager = Pal3Boot.Game.Scenes;
             var scene = sceneManager.GetCurrentScene();
             var info = scene?.GetSceneInfo();
-            var player = services.Get<PlayerActorManager>();
+            var player = Pal3Boot.Game.Story.Player;
             int actorId = player.GetPlayerActorId();
-            var scripts = services.Get<ScriptManager>().GetScriptStatus();
-            var saves = services.Get<SaveManager>();
-            var caption = services.Get<CaptionRenderer>();
+            var scripts = Pal3Boot.Game.Story.Scripts.GetScriptStatus();
+            var saves = Pal3Boot.Game.Saves;
+            var caption = Pal3Boot.Game.Caption;
             bool playerHasControl = Pal3Boot.HasPlayerControl();
-            var gameState = services.Get<GameStateManager>().GetCurrentState();
+            var gameState = Pal3Boot.Game.Story.State.GetCurrentState();
             return new
             {
                 state = sceneManager.IsLoading ? "Loading" :
                     Pal3Boot.WaitingForMenuStart && gameState != GameState.VideoPlaying ? "Title" : gameState.ToString(),
                 city = info?.CityName,
                 scene = info?.SceneName,
-                story = services.Get<IUserVariableStore<ushort, int>>().Get(ScriptConstants.MainStoryVariableId),
+                story = Pal3Boot.Game.Story.Variables.Get(ScriptConstants.MainStoryVariableId),
                 player = DescribeActor(sceneManager.IsLoading ? null : scene, actorId),
                 playerHasControl,
-                cameraCanRotate = playerHasControl && services.Get<CameraManager>().CanRotateByUser,
+                cameraCanRotate = playerHasControl && Pal3Boot.Game.Camera.CanRotateByUser,
                 cameraYaw = Pal3Boot.CameraActor?.ActorRotation.Yaw,
                 autoDialogue,
                 dialogue = DialoguePresentation.Text,
                 captionOpacity = caption.DisplayTexture != null ? caption.Opacity : (float?)null,
-                hasLocalSceneLight = UnityEngine.SceneLighting.LocalLightPosition.HasValue,
+                hasLocalSceneLight = scene?.SceneLightCount > 0,
+                sceneLightCount = scene?.SceneLightCount ?? 0,
+                shaderLightCount = scene?.ShaderLightCount ?? 0,
                 choices = DialoguePresentation.Choices,
                 choicePrompt = DialoguePresentation.ChoicePrompt,
                 diagnosticsVisible = Engine.Diagnostics.DebugOverlay.IsOverlayVisible,
-                team = services.Get<TeamManager>().GetActorsInTeam().Select(actor => actor.ToString()).Order().ToArray(),
+                team = Pal3Boot.Game.Story.Team.GetActorsInTeam().Select(ActivePal3.Profile.Actors.PlayerKey).Order().ToArray(),
                 scripts,
                 loadingScene = sceneManager.IsLoading,
                 loadingPhase = sceneManager.LoadingPhase,
@@ -424,7 +416,7 @@ namespace ManagedSharpDemo
                 sceneLoadError = sceneManager.LastLoadError,
                 loadingSave = saves.IsRestoring,
                 saveLoadError = saves.LastLoadError,
-                simulationSeconds = Engine.Services.GameTimeProvider.Instance.TimeSinceStartup
+                simulationSeconds = GameClock.Seconds
             };
         }
 
@@ -438,8 +430,8 @@ namespace ManagedSharpDemo
                 var position = entity?.Transform.Position;
                 return new
                 {
-                    id = actorId, tileX = tile?.x, tileY = tile?.y,
-                    x = position?.x, y = position?.y, z = position?.z,
+                    id = actorId, tileX = tile?.X, tileY = tile?.Y,
+                    x = position?.X, y = position?.Y, z = position?.Z,
                     layer = movement?.GetCurrentLayerIndex(),
                     action = entity?.GetComponent<ActorActionController>()?.GetCurrentAction()
                 };
@@ -457,7 +449,7 @@ namespace ManagedSharpDemo
                 throw new ArgumentException("Use a non-negative PAL3 actor ID.");
             }
 
-            var scene = Pal3Boot.IsGameReady ? ServiceLocator.Instance.Get<SceneManager>().GetCurrentScene() : null;
+            var scene = Pal3Boot.IsGameReady ? Pal3Boot.Game.Scenes.GetCurrentScene() : null;
             var entity = scene?.GetActorGameEntity(actorId);
             var action = entity?.GetComponent<ActorActionController>();
             var position = entity?.Transform.Position;
@@ -470,13 +462,13 @@ namespace ManagedSharpDemo
             {
                 actorId,
                 action = action?.GetCurrentAction(),
-                x = position?.x,
-                y = position?.y,
-                z = position?.z,
-                forward = forward is { } direction ? new { direction.x, direction.y, direction.z } : null,
+                x = position?.X,
+                y = position?.Y,
+                z = position?.Z,
+                forward = forward is { } direction ? new { direction.X, direction.Y, direction.Z } : null,
                 fingerprints = renderers.Select(renderer => renderer.FingerprintMesh()).ToArray(),
                 meshBackends = renderers.Select(renderer => renderer.UsesGpuMv3 ? "gpu" : "cpu").ToArray(),
-                simulationSeconds = GameTimeProvider.Instance.TimeSinceStartup
+                simulationSeconds = GameClock.Seconds
             };
         }
     }

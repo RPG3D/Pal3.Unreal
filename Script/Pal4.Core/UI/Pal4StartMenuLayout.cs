@@ -131,7 +131,9 @@ namespace Pal4.Core.UI
             error["fontSize"] = Math.Max(10, 18 * scale);
             error["wrap"] = true;
             error["align"] = "right";
-            error["color"] = new JsonArray(1, 0.62, 0.55, 1);
+            error["color"] = new JsonArray(1, 0.94, 0.8, 1);
+            error["outlineSize"] = 2;
+            error["outlineColor"] = new JsonArray(0.02, 0.06, 0.08, 0.95);
             children.Add(error);
 
             var json = new JsonObject

@@ -17,10 +17,11 @@ with socket.socket() as listener:listener.bind(('127.0.0.1',0));port=listener.ge
 env=os.environ.copy()
 if args.data_path:env[args.game.upper()+'_DATA_PATH']=str(args.data_path.resolve())
 command_line=[str(args.editor.resolve()),str(root/'SharpDemo.uproject'),'-UserDir='+str(out/'User'),'-unattended','-nosplash','-nosound','-ini:RemoteControl:[/Script/RemoteControlCommon.RemoteControlSettings]:RemoteControlHttpServerPort='+str(port),'-ExecCmds=WebControl.StartServer','-abslog='+str(log)]
+if os.name == 'nt':command_line += ['-dx12','-sm6']
 probe=root/'Script/PluginRegression/ReloadProbe.cs';original=probe.read_bytes();source_changed=False
 frontend=root/'Script/Pal3.Frontend/APal3Driver.cs';frontend_original=frontend.read_bytes();frontend_changed=False
-frontend_dlls=[root/'Binaries/Managed/net10.0'/name for name in ['Pal3.Frontend.dll','Pal3A.Frontend.dll']]
-def frontend_hashes():return [hashlib.sha256(path.read_bytes()).hexdigest() for path in frontend_dlls]
+frontend_dll = root / 'Binaries/Managed/net10.0/Pal3.Frontend.dll'
+def frontend_hash(): return hashlib.sha256(frontend_dll.read_bytes()).hexdigest()
 
 stream=(out/'stdout.log').open('w')
 try:process=subprocess.Popen(command_line,cwd=root,env=env,stdout=stream,stderr=subprocess.STDOUT,start_new_session=os.name!='nt')
@@ -90,13 +91,13 @@ try:
             wait(lambda:text().count('C# Hot Reload completed')>completed,'restore hot reload')
             wait(lambda:probe_revisions()==['revision-1','revision-1'],'restored functions')
             print('PASS ordinary hot reload in both projects',flush=True)
-            hashes=frontend_hashes()
+            previous_hash=frontend_hash()
             frontend_completed=text().count('C# Hot Reload completed')
             marker=b'BeginPlay - starting managed runtime smoke probe'
             assert marker in frontend_original
             frontend.write_bytes(frontend_original.replace(marker,marker+b' [ordinary-hot-reload]'));frontend_changed=True
-            wait(lambda:all(a!=b for a,b in zip(frontend_hashes(),hashes)),'both game Frontend DLLs recompiled')
-            wait(lambda:text().count('C# Hot Reload completed')>=frontend_completed+2,'both frontend reloads completed')
+            wait(lambda:frontend_hash()!=previous_hash,'shared PAL3 frontend recompiled')
+            wait(lambda:text().count('C# Hot Reload completed')>frontend_completed,'shared frontend reload completed')
             print('PASS actual PAL3/PAL3A frontend recompilation',flush=True)
 
         assert 'An explicit assembly set is active' not in text()
@@ -108,7 +109,7 @@ try:
         host=wait(find_host,'game host')
         assert not command('host-status')['running']
         menu=wait(lambda:command('host-ui')['result'] if command('host-ui')['result']['visible'] else None,'menu')
-        expected_games = ['pal3', 'pal3a', 'pal4']
+        expected_games = ['pal3', 'pal3a', 'pal4', 'pal5', 'pal5q']
         game_ids = {game['id'] for game in menu['games']}
         assert set(expected_games) <= game_ids, menu
         for game in expected_games:
@@ -130,6 +131,9 @@ try:
             if state.get('sceneLoadError'):raise RuntimeError(str(state))
             return state if state.get('state')=='Gameplay' and not state.get('loadingScene') and state.get('playerHasControl') else None
         scene=wait(gameplay,'first debug scene')
+        assert scene['team'] == (['JingTian'] if args.game=='pal3' else ['NanGongHuang']), scene
+        assert len(command('slots')['result'])==100
+        assert len(command('list')['result']['scenes'])==(4 if args.game=='pal3' else 3)
         command('save','99');command('load','99');loaded=wait(gameplay,'save reload')
         for i in range(3):command('gc');time.sleep(1);sample()
         result={'game':args.game,'passed':True,'hotReload':args.check_hot_reload,'peakRssKiB':peak,'title':expected,'scene':scene,'loaded':loaded,'log':str(log)}
@@ -142,10 +146,10 @@ try:
                 if process.poll() is None:
                     try:call(native,'StopPieSession');time.sleep(2)
                     except Exception:pass
-                try:hashes=frontend_hashes()
+                try:previous_hash=frontend_hash()
                 finally:frontend.write_bytes(frontend_original)
                 if process.poll() is None:
-                    wait(lambda:all(a!=b for a,b in zip(frontend_hashes(),hashes)),'restore both frontend bodies')
+                    wait(lambda:frontend_hash()!=previous_hash,'restore shared frontend')
 
 finally:
     try:

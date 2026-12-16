@@ -29,7 +29,12 @@ internal static class Pal4SoundChecks
             "A missing sound resolves to null instead of a guessed path");
         check(Pal4SoundLibrary.ReadWav(root, "WA06") is { Length: > 44 },
             "The original PAL4 item reward sound WA06 is available");
-        var catalog = Pal4ItemNames.Load(root);
+        var catalog = Pal4GameText.Load(root);
+        check(catalog.MainQuestHint(0).Length == 0 && catalog.MainQuestHint(10200).Length == 0 &&
+              catalog.MainQuestHint(10201).Contains("小木屋") && catalog.MainQuestHint(10299) == catalog.MainQuestHint(10201) &&
+              catalog.MainQuestHint(10300).Contains("石沉溪洞") && catalog.MainQuestHint(21700).Contains("阳春客栈") &&
+              catalog.MainQuestHint(161200).Length > 0 && catalog.MainQuestHint(170000).Length == 0,
+            "PAL4 Mission thresholds, intermediate values and ending marker");
         var names = catalog.Names;
         check(names.TryGetValue(3000, out string? propertyName) && propertyName.Length > 0 &&
               names.TryGetValue(3501, out string? equipmentName) && equipmentName.Length > 0,

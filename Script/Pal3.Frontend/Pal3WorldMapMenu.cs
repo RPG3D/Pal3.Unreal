@@ -1,4 +1,3 @@
-using Engine.Services;
 using Pal3.Core.Contract.Constants;
 using Pal3.Game;
 using Pal3.Game.GameSystems.WorldMap;
@@ -15,7 +14,7 @@ internal sealed class Pal3WorldMapMenu : IDisposable
 
     public bool Tick(APlayerController pc)
     {
-        var map = Pal3Boot.IsGameReady ? ServiceLocator.Instance.Get<WorldMapManager>() : null;
+        var map = Pal3Boot.IsGameReady ? Pal3Boot.Game.Map : null;
         if (map?.IsVisible() != true)
         {
             if (_widget == null) return false;
@@ -65,7 +64,7 @@ internal sealed class Pal3WorldMapMenu : IDisposable
     private static string BuildLayout(WorldMapManager map)
     {
         var destinations = new List<(string Id, string Label)>();
-        string[] names = WorldMapConstants.WorldMapRegions;
+        string[] names = ActivePal3.Profile.WorldMap.WorldMapRegions;
         for (int region = 0; region < names.Length; region++)
         {
             if (map.CanTravelTo(region)) destinations.Add(($"region_{region}", names[region]));

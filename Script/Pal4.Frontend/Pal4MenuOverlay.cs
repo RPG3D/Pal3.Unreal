@@ -1,9 +1,7 @@
 using Pal4.Core.Formats;
 using Pal4.Core.Game;
-using System.Numerics;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
-using UnrealSharp.ProceduralMeshComponent;
 using UnrealSharp.SharpDemo;
 
 namespace ManagedSharpDemo;
@@ -16,16 +14,13 @@ namespace ManagedSharpDemo;
 internal sealed class Pal4MenuOverlay : IDisposable
 {
     private readonly AActor _owner;
-    private readonly UProceduralMeshComponent _mesh;
-    private readonly List<SectionState> _sections = new();
+    private UStaticMeshComponent? _mesh;
+    private readonly List<(UMaterialInstanceDynamic Material, Pal4UvAnimation Animation)> _clips = new();
+    public bool Valid => _mesh != null && Pal4WorldView.ValidMesh(_mesh);
     private readonly List<UTexture2D> _textures = new();
     private float _elapsed;
 
-    private Pal4MenuOverlay(AActor owner, UProceduralMeshComponent mesh)
-    {
-        _owner = owner;
-        _mesh = mesh;
-    }
+    private Pal4MenuOverlay(AActor owner) => _owner = owner;
 
     public static Pal4MenuOverlay? TryCreate(AActor owner, Pal4WorldAssets assets, string dffPath, string uvaPath)
     {
@@ -46,31 +41,22 @@ internal sealed class Pal4MenuOverlay : IDisposable
             }
         }
 
-        UProceduralMeshComponent mesh = owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
-        mesh.CastShadow = false;
-        var overlay = new Pal4MenuOverlay(owner, mesh);
+        var overlay = new Pal4MenuOverlay(owner);
         try
         {
-            for (int index = 0; index < sections.Count; index++)
+            var batch = new MeshBatch();
+            foreach (var section in sections)
             {
-                BspDrawSection section = sections[index];
-                Pal4WorldView.UploadSection(mesh, section, index);
-                UTexture2D? texture = overlay.UploadTexture(assets, section.Material.Diffuse);
-                if (texture != null)
-                {
-                    UMaterialInterface? material = Pal4SurfaceMaterial.Create(
-                        masked: false, diffuse: texture, translucent: true, twoSidedTranslucency: true);
-                    if (material != null) mesh.SetMaterial(index, material);
-                }
-
-                animations.TryGetValue(section.Material.Name, out Pal4UvAnimation? animation);
-                overlay._sections.Add(new SectionState(index, section, animation));
+                var texture = overlay.UploadTexture(assets, section.Material.Diffuse);
+                var material = Pal4SurfaceMaterial.Create(false, texture, translucent: true, twoSidedTranslucency: true);
+                Pal4WorldView.AddSection(batch, section, material);
+                if (animations.TryGetValue(section.Material.Name, out var animation))
+                    overlay._clips.Add((material, animation));
             }
+            overlay._mesh = Pal4WorldView.Attach(owner, batch.Build());
         }
         catch
         {
-            // The component was added to the driver actor before the loop; on
-            // failure it must not stay visible behind the menu or in-game.
             overlay.Dispose();
             throw;
         }
@@ -100,31 +86,16 @@ internal sealed class Pal4MenuOverlay : IDisposable
 
     public void Tick(float deltaTime)
     {
-        if (_sections.TrueForAll(section => section.Animation == null)) return;
         _elapsed += deltaTime;
-
-        foreach (SectionState state in _sections)
-        {
-            if (state.Animation is not { } animation) continue;
-
-            Pal4UvKey key = animation.Sample(_elapsed);
-            var uv0 = new List<FVector2D>(state.BaseUv.Count);
-            foreach (Vector2 uv in state.BaseUv)
-            {
-                uv0.Add(new FVector2D(
-                    uv.X * key.ScaleX + key.OffsetX,
-                    uv.Y * key.ScaleY + key.OffsetY));
-            }
-
-            _mesh.UpdateMeshSection(state.Index, state.Positions, state.Normals, uv0,
-                Array.Empty<FVector2D>(), Array.Empty<FVector2D>(), Array.Empty<FVector2D>(),
-                Array.Empty<FLinearColor>(), Array.Empty<FProcMeshTangent>());
-        }
+        foreach (var (material, animation) in _clips)
+            Pal4SurfaceMaterial.SetUv(material, animation.Sample(_elapsed));
     }
 
     public void Dispose()
     {
-        if (_mesh.IsValid()) _mesh.DestroyComponent(_owner);
+        if (_mesh != null && _mesh.IsValid()) _mesh.DestroyComponent(_owner);
+        _mesh = null;
+        _clips.Clear();
         foreach (UTexture2D texture in _textures)
         {
             UPal3AssetHelper.ReleaseTransientAsset(texture);
@@ -132,30 +103,5 @@ internal sealed class Pal4MenuOverlay : IDisposable
 
         if (_textures.Count > 0) UPal3AssetHelper.RequestTransientAssetCollection();
         _textures.Clear();
-        _sections.Clear();
-    }
-
-    private sealed class SectionState
-    {
-        public SectionState(int index, BspDrawSection section, Pal4UvAnimation? animation)
-        {
-            Index = index;
-            Animation = animation;
-            BaseUv = new List<Vector2>(section.Vertices.Count);
-            Positions = new List<FVector>(section.Vertices.Count);
-            Normals = new List<FVector>(section.Vertices.Count);
-            foreach (BspDrawVertex vertex in section.Vertices)
-            {
-                BaseUv.Add(vertex.Uv0);
-                Positions.Add(Pal4WorldView.ToUnreal(vertex.Position.X, vertex.Position.Y, vertex.Position.Z));
-                Normals.Add(Pal4WorldView.ToUnreal(vertex.Normal.X, vertex.Normal.Y, vertex.Normal.Z));
-            }
-        }
-
-        public int Index { get; }
-        public Pal4UvAnimation? Animation { get; }
-        public List<Vector2> BaseUv { get; }
-        public List<FVector> Positions { get; }
-        public List<FVector> Normals { get; }
     }
 }

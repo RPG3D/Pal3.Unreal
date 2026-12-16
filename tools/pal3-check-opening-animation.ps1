@@ -81,6 +81,17 @@ $initial = & $client status @rc | ConvertFrom-Json
 try {
     & $client auto true @rc | Out-Null
     & $client start @rc | Out-Null
+    # Cold Bink conversion or a long intro must not consume the animation test timeout.
+    $introDeadline = [DateTimeOffset]::UtcNow.AddSeconds(30)
+    do {
+        $boot = & $client status @rc | ConvertFrom-Json
+        if ($boot.state -eq 'VideoPlaying') {
+            & $client advance @rc | Out-Null
+            break
+        }
+        if ($boot.scripts.id -contains 1001) { break }
+        Start-Sleep -Milliseconds 120
+    } while ([DateTimeOffset]::UtcNow -lt $introDeadline)
     & $client wait -ScriptId 1001 -DialogueContains '有贼' -TimeoutSeconds 70 @rc | Out-Null
 
     $jingTian = Wait-AnimatedPose 0 z19 20

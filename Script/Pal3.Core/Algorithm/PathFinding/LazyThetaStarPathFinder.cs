@@ -7,17 +7,6 @@ namespace Pal3.Core.Algorithm.PathFinding
 {
     using System;
     using System.Collections.Generic;
-    using PriorityQueue;
-
-    public enum SearchType
-    {
-        None,
-        Start,
-        Goal,
-        Open,
-        Expanded,
-        Path
-    }
 
     internal class SearchNode
     {
@@ -27,37 +16,10 @@ namespace Pal3.Core.Algorithm.PathFinding
 
         public bool IsObstacle { get; set; }
 
-        public SearchType SearchType { get; set; }
-
         public SearchNode Parent { get; private set; }
 
-        private bool _opened;
-        public bool Opened
-        {
-            get => _opened;
-            set
-            {
-                _opened = value;
-                if (_opened)
-                {
-                    _closed = false;
-                }
-            }
-        }
-
-        private bool _closed;
-        public bool Closed
-        {
-            get => _closed;
-            set
-            {
-                _closed = value;
-                if (_closed)
-                {
-                    _opened = false;
-                }
-            }
-        }
+        public bool Opened { get; set; }
+        public bool Closed { get; set; }
 
         public float GCost { get; set; } = float.MaxValue;
 
@@ -69,11 +31,6 @@ namespace Pal3.Core.Algorithm.PathFinding
             GCost = gCost;
         }
 
-        // GCost + HCost
-        public float CalculateFCost()
-        {
-            return GCost + HCost;
-        }
     }
 
     /// <summary>
@@ -110,12 +67,10 @@ namespace Pal3.Core.Algorithm.PathFinding
 
             SearchNode startNode = nodes[from.x, from.y];
             startNode.IsObstacle = false;
-            startNode.SearchType = SearchType.Start;
             startNode.GCost = 0;
 
             SearchNode endNode = nodes[to.x, to.y];
             endNode.IsObstacle = false;
-            startNode.SearchType = SearchType.Goal;
 
             return SearchPath(startNode, endNode, nodes, heuristicFunc);
         }
@@ -125,15 +80,19 @@ namespace Pal3.Core.Algorithm.PathFinding
             SearchNode[,] nodes,
             Func<(int x, int y), (int x, int y), int> heuristicFunc)
         {
-            IPriorityQueue<(int x, int y), float> searchQueue = new SimplePriorityQueue<(int x, int y)>();
-
-            AddNodeToQueue(startNode, searchQueue);
-            while (searchQueue.Count > 0)
+            // Preserve FIFO order for equal costs so symmetric routes take the same turns.
+            var searchQueue = new PriorityQueue<SearchNode, (float Cost, int Order)>();
+            int order = 0;
+            void Enqueue(SearchNode node)
             {
-                (int x, int y) currentPosition = searchQueue.Dequeue();
-                SearchNode node = GetNode(currentPosition.x, currentPosition.y, nodes);
+                searchQueue.Enqueue(node, (node.GCost + node.HCost, order++));
+                node.Opened = true;
+            }
 
-                if (!(node.X == startNode.X && node.Y == startNode.Y))
+            Enqueue(startNode);
+            while (searchQueue.TryDequeue(out var node, out _))
+            {
+                if (node != startNode)
                 {
                     if (!LineOfSight(node.Parent, node, nodes))
                     {
@@ -154,31 +113,16 @@ namespace Pal3.Core.Algorithm.PathFinding
                     }
                 }
 
-                if (currentPosition.x == endNode.X &&
-                    currentPosition.y == endNode.Y) break;
+                if (node == endNode) break;
 
-                node.SearchType = SearchType.Expanded;
                 node.Closed = true;
-
-                List<SearchNode> neighbors = GetNeighbors(node, nodes);
-                for (int i = 0; i < neighbors.Count; i++)
+                foreach (var neighbor in GetNeighbors(node, nodes))
                 {
-                    SearchNode neighbor = neighbors[i];
-                    if (IsNeighborValid(neighbor))
-                    {
-                        if (neighbor.Opened == false)
-                            neighbor.SetParent(null, float.MaxValue);
-
-                        float oldGCost = neighbor.GCost;
-                        ComputeCost(node, neighbor, startNode, heuristicFunc);
-                        if (neighbor.GCost < oldGCost)
-                        {
-                            if (neighbor.Opened == false)
-                            {
-                                AddNodeToQueue(neighbor, searchQueue);
-                            }
-                        }
-                    }
+                    if (neighbor.Closed) continue;
+                    float oldGCost = neighbor.GCost;
+                    ComputeCost(node, neighbor, startNode, heuristicFunc);
+                    if (!neighbor.Opened && neighbor.GCost < oldGCost)
+                        Enqueue(neighbor);
                 }
             }
 
@@ -187,7 +131,6 @@ namespace Pal3.Core.Algorithm.PathFinding
             while (lastNode != null)
             {
                 path.Add((lastNode.X, lastNode.Y));
-                lastNode.SearchType = SearchType.Path;
                 lastNode = lastNode.Parent;
             }
 
@@ -203,18 +146,6 @@ namespace Pal3.Core.Algorithm.PathFinding
         private static SearchNode GetNode(int x, int y, SearchNode[,] nodes)
         {
             return IsPositionInsideGrid(x, y, nodes) ? nodes[x, y] : null;
-        }
-
-        private static bool IsNeighborValid(SearchNode neighbor)
-        {
-            return neighbor.Closed == false;
-        }
-
-        private static void AddNodeToQueue(SearchNode node, IPriorityQueue<(int x, int y), float> queue)
-        {
-            queue.Enqueue((node.X, node.Y), node.CalculateFCost());
-            node.Opened = true;
-            node.SearchType = SearchType.Open;
         }
 
         private static void ComputeCost(SearchNode currentNode,

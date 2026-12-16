@@ -19,4 +19,10 @@ namespace Pal3.Core.Contract.Constants
 
         public const ushort MainStoryVariableId = 0x8000; // 32768
     }
+
+    public static class TaskConstants
+    {
+        public const string InitTaskId = "071";
+        public const string SecondTaskId = "072";
+    }
 }

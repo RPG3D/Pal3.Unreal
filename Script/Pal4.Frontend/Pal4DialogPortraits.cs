@@ -77,6 +77,7 @@ internal sealed class Pal4DialogPortraits : IDisposable
             {
                 _widget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(_layoutPath, 81, false);
                 if (_widget == null) return false;
+                _widget.Visibility = ESlateVisibility.HitTestInvisible;
                 ClearSlots(_widget);
             }
 

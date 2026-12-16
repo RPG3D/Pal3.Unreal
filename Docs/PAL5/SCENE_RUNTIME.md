@@ -87,8 +87,8 @@
 ### 剧情点 loading 与快照直读
 
 - **嵌入的任务更新快照**：`Pal5GameData.StorySnapshots` 从嵌入资源 `Resources/StorySnapshots/{GameId}.json.gz` 读取 `Pal5.Cli story --snapshots` 录制的快照（本传 139 条、前传 198 条），每条经 `Pal5Save.Parse` 校验并作为带 `Snapshot` 的 `Pal5StoryPoint`；`check-snapshots` 对本传 139/139、前传 198/198 逐条执行 `FromSave` 并将结果重新 `CaptureSave` 对比旗标/物品/主控/角色/事件/已执行脚本。旧的手写 48/4 剧情点数组与 `Pal5StoryPoint.For` 已删除，菜单只使用采集目录；资源缺失或损坏时菜单无法打开并写入错误日志，不回退旧数据。`check-saves` 同样校验嵌入目录，包含回归点存在性断言、一条恢复后继续下一段的冒烟测试，以及 `ValidateSnapshot` 对主控/全员位置朝向、NPC、事件参数、相机、天气/音乐/旗标/物品/已执行脚本的完整往返比对；`check-snapshots` 拒绝空快照文件；`story --snapshots x.json.gz` 可直接生成嵌入资源格式。
-- **点击立即 loading 并直读**：`MenuAction("story")` 对带快照的条目先 `ClosePause()` 并创建目标地图 `Pal5LoadingScreen`（z-order 240、无取消按钮），再调用 `Pal5LuaDirector.FromSave` 直接恢复完整存档；成功则 `ResumeFrom()` 复用同一 loading 进入场景构建（0–90%，角色 90–99%，`SetProgress` 每次最多推进 6%），失败则关闭 loading、恢复剧情列表并显示错误。该路径不运行任何 Lua 重放，也不受默认选项重建影响；剧情点没有回放回退路径。UE `-game` 实测（`Pal5Snapshots/verify_snapshot_direct.py`）：前传菜单第 3 条（夏侯府 flag 14/quest 503）选中后 0.26s 状态为 `loading=1` 且目标地图/旗标已恢复，5.57s 场景完成，队伍 1/NPC 35 与快照一致；本传第 3 条（猿啼峰 flag 7/quest 507）0.30s 进入 loading、2.47s 完成，队伍 2/NPC 3 一致；两边目标地图的 `loading screen map=` 日志均只有一次，证明 `BeginSceneLoad` 复用了准备期的 loading 界面。
-- **菜单输入**。非编辑器环境的 FName 可能复用全局名称表中的大小写，例如 `slot_1` 显示为 `Slot_1`。暂停菜单在触摸与 RC 共用的 `MenuAction` 入口统一转小写。标题、HUD 和对话也忽略按钮 ID 大小写。`Slate.JsonWidget.LogTouch 1` 仅输出点中行的判定和按钮 ID，默认关闭。
+- **点击立即 loading 并直读**：`StartDirectStory` 对带快照的条目先 `ClosePause()` 并创建目标地图 `Pal5LoadingScreen`（z-order 240、无取消按钮），再通过 `Pal5StoryController.Restore` 直接恢复完整存档；成功则 `ShowRestoredScene()` 复用同一 loading 进入场景构建（0–90%，角色 90–99%，`SetProgress` 每次最多推进 6%），失败则关闭 loading、恢复剧情列表并显示错误。该路径不运行任何 Lua 重放，也不受默认选项重建影响；剧情点没有回放回退路径。UE `-game` 实测（`Pal5Snapshots/verify_snapshot_direct.py`）：前传菜单第 3 条（夏侯府 flag 14/quest 503）选中后 0.26s 状态为 `loading=1` 且目标地图/旗标已恢复，5.57s 场景完成，队伍 1/NPC 35 与快照一致；本传第 3 条（猿啼峰 flag 7/quest 507）0.30s 进入 loading、2.47s 完成，队伍 2/NPC 3 一致；两边目标地图的 `loading screen map=` 日志均只有一次，证明 `BeginSceneLoad` 复用了准备期的 loading 界面。
+- **菜单输入**。非编辑器环境的 FName 可能复用全局名称表中的大小写，例如 `slot_1` 显示为 `Slot_1`。暂停菜单在触摸与 RC 共用的 `Pal5MenuController.Dispatch` 中统一转小写。标题、HUD 和对话也忽略按钮 ID 大小写。`Slate.JsonWidget.LogTouch 1` 仅输出点中行的判定和按钮 ID，默认关闭。
 - **NPC 交互状态**。存档与剧情快照记录 `npc.Disable` 的结果，旧存档缺字段时沿用原来的可交互默认值，避免重放有副作用的初始化脚本。更新采集资源时跑完整的 `story --snapshots` 和 `check-saves`，后者比对序列化后的 Disabled 字段。
 - **跟随**。编队变化后保留有效槽位，主控角色使用脚本给定的位置。日常拥挤时按跟随速度分步避让，只有首次重叠、超过 200 单位或持续受阻 1 秒才尝试沿可走区域重新集合。前传地图 1068、1059、34 覆盖折返，1085 和 28 覆盖旧队形与换队长。
 - **battle.GetRndNumber 固定种子范围随机**：故事会话此前只在标题会话注册该函数，常规会话落入未知 API 兜底返回 0，前传 `xuanguangdianhuanjing.lua` 的 `npc.CreateFloat(b,a,x,50,z)` 因此用 nil 表项创建出 handle/model 0 的占位 NPC；`Pal5Save.Parse` 拒绝这种 NPC，任务 601 快照无法恢复。现常规会话按 `[low, high]` 闭区间（支持负区间）用固定种子 xorshift 返回整数，标题会话仍固定返回首个编排；前传 1063 的 6 面光壁恢复为真实 NPC 100–105/模型 4111–4120。
@@ -102,9 +102,11 @@
 
 ### 交互、对白样式与休息点脚本
 
-- [APal5Driver](../../Script/Pal5.Frontend/APal5Driver.cs) 支持按 E、点击/触摸屏幕上的 NPC、或点击右下角「交互」按钮触发交互；按钮只在 `CanExplore` 且 120 单位内有可交互对象时显示，同一时刻只触发最近目标。可交互条件是 NPC 可见、未 `npc.Disable`、未 `SetAppear(2)` 且 `npcdata.xml` 配置了非零 `脚本id`。触发时主角转向目标、记录 `CurrentNpcHandle` 并以该 handle 作为参数启动脚本，`npc.GetCurrentID()` 返回该 handle。命中检测与 `interact-info` 使用玩家控制器投影得到的视口像素，与鼠标、触摸输入同坐标系。触摸使用按下/抬起位移 ≤28 px 且 ≤0.7 s 的点击判定，屏幕拾取阈值取 `max(72, viewportY * 0.13)`，最远 320 单位。
+- [APal5Driver](../../Script/Pal5.Frontend/APal5Driver.cs) 支持按 E、点击/触摸屏幕上的 NPC、或点击右下角原版红剑光标触发交互；按钮只在 `CanExplore` 且 120 单位内有可交互对象时显示，同一时刻只触发最近目标。可交互条件是 NPC 可见、未 `npc.Disable`、未 `SetAppear(2)` 且 `npcdata.xml` 配置了非零 `脚本id`。触发时主角转向目标、记录 `CurrentNpcHandle` 并以该 handle 作为参数启动脚本，`npc.GetCurrentID()` 返回该 handle。命中检测与 `interact-info` 使用玩家控制器投影得到的视口像素，与鼠标、触摸输入同坐标系。触摸使用按下/抬起位移 ≤28 px 且 ≤0.7 s 的点击判定，屏幕拾取阈值取 `max(72, viewportY * 0.13)`，最远 320 单位。
 - 恢复点 NPC 101（配置 4351，`脚本id=9081` → `m007_e04_touch`）交互后进入 `ui.DialogChoose(8000, 9082, 70097, 70098)`（`DialogChoose` 的第二个参数是结果脚本编号，不是第二选项）。选项「再逛逛吧……」走 `m007_e04_touch_result` 的 `SetWideScreen(0)`/`EndScene` 返回；选择休息走 `player_sleep` 并触发恢复效果/`精、神回复满值`。`interact` / `interact-info` RC 命令可直接验证。
-- 对白框 `Pal5Dialog.json` 去掉全屏背景框（`dialog_root` 透明）并取消独立「继续」按钮，直接点击对话框区域或按空格/回车/鼠标左键推进；保留左右头像切图（`bq-*@` 5×4 表情图集，主角度量仍按 `SyncPortrait` 映射；实测 `dialog_portrait.png` 中姜云凡头像正常显示）。文字改为 `outlineSize=3` + `outlineColor` 的字体描边（`RuntimeWidgetLayout` 支持 `outlineSize`/`outlineColor`）加轻阴影，避免在亮场景上文字与背景颜色混淆。`ResumeFrom` 接管现场时强制 `AutoChoose=false`，否则恢复后的 `DialogChoose` 会自动选中第一项（交互休息会被直接执行）。
+- 右上角菜单使用当前版本的标题 Logo，与标题页共用一张纹理。右下角交互取本传或前传安装目录的 `Mouse/SB_gongji.ani`。精简数据目录时保留 `Mouse`，读取和回退见[共享 HUD](../SHARED_RUNTIME.md#游戏内图标与对白)。
+- 原版 `ui.Message` 走[共享临时提示](../SHARED_RUNTIME.md#临时提示)，不改当前对白、语音、选择和移动控制。原版 Lua 自己调用的等待仍生效。提示期间暂时隐藏右上任务说明，`ui.AddQuest` 不额外生成重复消息。可用 `tip-preview 71378` 在前传预览“侠道人道”，本传可用 `tip-preview 51714`。两者都读取原版 `str.xml`，用 `ui-status` 分别查看 `tip` 与 `dialog`。前传脚本 11005 在缺少避毒珠时传入字符串编号 `"89646"`，也需要查表。没有对应表项的数字字符串保留原文。
+- 对白框 `Pal5Dialog.json` 去掉全屏背景框（`dialog_root` 透明）并取消独立「继续」按钮，直接点击对话框区域或按空格/回车/鼠标左键推进；保留左右头像切图（`bq-*@` 5×4 表情图集，主角度量仍按 `SyncPortrait` 映射；实测 `dialog_portrait.png` 中姜云凡头像正常显示）。文字改为 `outlineSize=3` + `outlineColor` 的字体描边（`RuntimeWidgetLayout` 支持 `outlineSize`/`outlineColor`）加轻阴影，避免在亮场景上文字与背景颜色混淆。`Pal5StoryController.Restore` 接管现场时强制 `AutoChoose=false`，否则恢复后的 `DialogChoose` 会自动选中第一项（交互休息会被直接执行）。
 
 ## 验证
 
@@ -127,6 +129,8 @@ dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- --data "$
 新增程序集需在 `Pal5.Core` 之前加载。部署时核对 `Pal.SceneRuntime.dll`、用户程序集加载顺序及游戏清单，旧基包单换游戏 DLL 会缺依赖。
 
 ## 后续验证顺序
+
+- 前传明州支线 `gz01_1.lua`（14091）调用 `SetFilterTexture(10259,0)` 再发消息 71378。DX12 编辑器下从进度 21 用 RC 切到 1065 后执行该脚本，确认“侠道人道”以富文本提示出现、Dialog 保持关闭。当前按编号查找没有找到 10259 对应的遮罩，转场背景还需从正常地图入口对照原版，不能用这次直接切场的相机判断画面。
 
 1. 继续核对原版角色尺寸、门口和多层通行策略，以及 kind 4 对相机的作用。将镜头避障单独验证。
 2. 明州 810 个 DFF 摆放对应 76 个模型。已按 Cell 接入[静态网格与 ISM](SCENE_MESH.md#运行时静态网格)。现有 UV2 包含世界空间光照项，跨朝向共享前需验证光照、法线、切线和背面剔除。

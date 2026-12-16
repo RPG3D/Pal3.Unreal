@@ -4,7 +4,7 @@ using Pal4.Core.Game;
 using UnrealSharp;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
-using UnrealSharp.ProceduralMeshComponent;
+using UnrealSharp.RuntimeAssets;
 using UnrealSharp.SharpDemo;
 
 namespace ManagedSharpDemo;
@@ -14,6 +14,10 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
     private readonly Pal4ObjectAssets _objects = new(dataRoot);
     private readonly string _actorArchive = Path.Combine(dataRoot, "PALActor.cpk");
     private readonly List<PropView> _props = new();
+    // Keep one actor per named GOB for scripts, visibility and moving platforms.
+    // Equal transforms share render data; the actor owns the translation.
+    private readonly Dictionary<(string Folder, string Model, Vector3 Rotation, float Scale), UStaticMesh> _propMeshes = new();
+    private int _propErrors;
     private readonly List<CharacterView> _npcs = new();
     private readonly Dictionary<(string Folder, string Name), UMaterialInterface> _propMaterials = new();
     private readonly List<UTexture2D> _propTextures = new();
@@ -40,6 +44,16 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
     private const float MidAnimationDistance = 1800f;
 
     public int PropCount => _props.Count;
+
+    public string CheckMeshes()
+    {
+        int invalid = _props.Count(p => !p.Actor.IsValid() || (p.StaticMesh is { } mesh
+            ? !Pal4WorldView.ValidMesh(mesh)
+            : p.Components.Count == 0 || p.Components.Any(c => !c.Mesh.IsValid())));
+        return $"gobs={_props.Count} sharedAssets={_propMeshes.Count} animated={_props.Count(p => p.Animated != null)} " +
+               $"badGobs={invalid} errors={_propErrors} propsValid={!_building && invalid == 0 && _propErrors == 0}";
+    }
+
     public int NpcCount => _npcs.Count;
     public bool CompanionVisible => _party.Values.Any(view => view.Visible);
     public int CharacterCount => _npcs.Count + _party.Count;
@@ -397,39 +411,31 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
                 return;
             }
 
-            IReadOnlyList<BspDrawSection>? sections = _objects.ReadModel(definition);
-            if (sections == null || sections.Count == 0)
-            {
-                throw new InvalidDataException($"DFF {definition.Folder}{definition.Model} unavailable");
-            }
-
             actor = SpawnActor();
             actor.ActorHiddenInGame = true;
-            UProceduralMeshComponent mesh = actor.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
-            mesh.CastShadow = false; // PAL4 props use the unlit imported-material path.
-            float radians = MathF.PI / 180f;
-            Vector3 rotation = definition.Rotation * radians;
-            Matrix4x4 local = Matrix4x4.CreateScale(definition.Scale)
-                * Matrix4x4.CreateRotationX(rotation.X)
-                * Matrix4x4.CreateRotationY(rotation.Y)
-                * Matrix4x4.CreateRotationZ(rotation.Z);
-            for (int i = 0; i < sections.Count; i++)
+            var key = (definition.Folder, definition.Model, definition.Rotation, definition.Scale);
+            if (!_propMeshes.TryGetValue(key, out var asset))
             {
-                BspDrawSection section = sections[i];
-                Pal4WorldView.UploadSection(mesh, section, i, localTransform: local);
-                if (GetPropMaterial(definition, section.Material.Diffuse) is { } material)
-                {
-                    mesh.SetMaterial(i, material);
-                }
+                var sections = _objects.ReadModel(definition);
+                if (sections == null || sections.Count == 0)
+                    throw new InvalidDataException($"DFF {definition.Folder}{definition.Model} unavailable");
+                var batch = new MeshBatch();
+                var local = LocalMatrix(definition);
+                foreach (var section in sections)
+                    Pal4WorldView.AddSection(batch, section, GetPropMaterial(definition, section.Material.Diffuse), localTransform: local);
+                asset = batch.Build();
             }
+            var mesh = Pal4WorldView.Attach(actor, asset);
+            _propMeshes[key] = asset;
 
             Vector3 position = definition.Position;
             actor.SetActorLocation(Pal4WorldView.ToUnreal(position.X, position.Y, position.Z));
-            _props.Add(new PropView(definition, actor));
+            _props.Add(new PropView(definition, actor) { StaticMesh = mesh });
             UnrealSharp.Log.UnrealLogger.Log("Pal4", $"[pal4] GOB {definition.Name} model {definition.Model}");
         }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException)
         {
+            _propErrors++;
             if (actor is { } failed && failed.IsValid())
             {
                 failed.DestroyActor();
@@ -439,12 +445,17 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         }
     }
 
-    /// <summary>
-    /// Animated props (entrance arrows and similar GOB actions) keep one
-    /// procedural-mesh component per atomic. Vertices stay in atomic-local
-    /// space and the animation only moves component transforms, so a looping
-    /// action costs no vertex uploads.
-    /// </summary>
+    private static Matrix4x4 LocalMatrix(GobPlacement definition)
+    {
+        Vector3 rotation = definition.Rotation * (MathF.PI / 180f);
+        return Matrix4x4.CreateScale(definition.Scale)
+            * Matrix4x4.CreateRotationX(rotation.X)
+            * Matrix4x4.CreateRotationY(rotation.Y)
+            * Matrix4x4.CreateRotationZ(rotation.Z);
+    }
+
+    // Animated atomics retain their original PAL-space basis. Fixed topology
+    // and UVs stay resident; the dynamic path updates positions only.
     private void LoadAnimatedProp(GobPlacement definition, Pal4AnimatedProp animated)
     {
         AActor? actor = null;
@@ -452,12 +463,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         {
             actor = SpawnActor();
             actor.ActorHiddenInGame = true;
-            float radians = MathF.PI / 180f;
-            Vector3 rotation = definition.Rotation * radians;
-            Matrix4x4 local = Matrix4x4.CreateScale(definition.Scale)
-                * Matrix4x4.CreateRotationX(rotation.X)
-                * Matrix4x4.CreateRotationY(rotation.Y)
-                * Matrix4x4.CreateRotationZ(rotation.Z);
+            var local = LocalMatrix(definition);
             Vector3 position = definition.Position;
 
             // The first component added to an actor becomes its root, and a
@@ -469,20 +475,25 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
             var view = new PropView(definition, actor, local, animated);
             foreach (Pal4AnimatedProp.Section section in animated.Sections)
             {
-                UProceduralMeshComponent mesh = actor.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
-                mesh.CastShadow = false;
-                // Bake the frame world into the vertices, exactly like the
-                // static DFF path. Component-space rotation conversion proved
-                // unreliable on device (the DFF basis is PAL-space), and these
-                // props only carry a handful of vertices.
-                Matrix4x4 world = animated.FrameWorld(section.Frame) * local;
-                Pal4WorldView.UploadSection(mesh, section.Mesh, 0, localTransform: world);
-                if (GetPropMaterial(definition, section.Mesh.Material.Diffuse) is { } material)
+                var source = section.Mesh;
+                var positions = new FVector[source.Vertices.Count];
+                var normals = new FVector[positions.Length];
+                var uv = new FVector2D[positions.Length];
+                var world = animated.FrameWorld(section.Frame) * local;
+                for (int i = 0; i < positions.Length; i++)
                 {
-                    mesh.SetMaterial(0, material);
+                    var v = source.Vertices[i];
+                    positions[i] = TransformPoint(v, world);
+                    var n = Vector3.TransformNormal(new Vector3(v.Normal.X, v.Normal.Y, v.Normal.Z), world);
+                    if (n.LengthSquared() > 0) n = Vector3.Normalize(n);
+                    normals[i] = Pal4WorldView.ToUnreal(n.X, n.Y, n.Z);
+                    uv[i] = new FVector2D(Pal4WorldView.FiniteUv(v.Uv0.X), Pal4WorldView.FiniteUv(v.Uv0.Y));
                 }
-
-                view.Components.Add(mesh);
+                var mesh = URuntimeStaticMeshLibrary.AttachDeformingMesh(actor, positions,
+                    Pal4WorldView.Triangles(source, world), normals, uv, GetPropMaterial(definition, source.Material.Diffuse))
+                    ?? throw new InvalidDataException($"Cannot attach animated GOB {definition.Name}");
+                mesh.CastShadow = false;
+                view.Components.Add((mesh, positions));
             }
 
             // SpawnActor starts at the origin; move the actor once the root and
@@ -494,6 +505,7 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException)
         {
+            _propErrors++;
             if (actor is { } failed && failed.IsValid())
             {
                 failed.DestroyActor();
@@ -514,35 +526,27 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         for (int i = 0; i < view.Components.Count; i++)
         {
             Pal4AnimatedProp.Section section = animated.Sections[i];
-            // Bake the frame world in PAL space, then convert the resulting
-            // positions exactly like the static DFF path. Keeping the mesh in
-            // component space avoids rotating the whole quad out of the ground
-            // plane through a basis conversion.
             Matrix4x4 world = animated.FrameWorld(section.Frame) * view.Local;
-            IReadOnlyList<BspDrawVertex> source = section.Mesh.Vertices;
-            var positions = new FVector[source.Count];
-            for (int v = 0; v < positions.Length; v++)
-            {
-                BspDrawVertex vertex = source[v];
-                Vector3 position = Vector3.Transform(
-                    new Vector3(vertex.Position.X, vertex.Position.Y, vertex.Position.Z), world);
-                positions[v] = Pal4WorldView.ToUnreal(position.X, position.Y, position.Z);
-            }
-
-            UPal3DebugOverlay.UpdateProceduralVertices(view.Components[i], 0, positions);
+            var (mesh, positions) = view.Components[i];
+            for (int v = 0; v < positions.Length; v++) positions[v] = TransformPoint(section.Mesh.Vertices[v], world);
+            if (!URuntimeStaticMeshLibrary.UpdateDeformingMesh(mesh, positions))
+                throw new InvalidOperationException($"Cannot update animated GOB {view.Definition.Name}");
         }
     }
 
-    private UMaterialInterface? GetPropMaterial(GobPlacement definition, string name)
+    private static FVector TransformPoint(BspDrawVertex v, Matrix4x4 world)
     {
-        if (name.Length == 0)
-        {
-            return null;
-        }
+        var p = Vector3.Transform(new Vector3(v.Position.X, v.Position.Y, v.Position.Z), world);
+        return Pal4WorldView.ToUnreal(p.X, p.Y, p.Z);
+    }
 
+    private UMaterialInterface GetPropMaterial(GobPlacement definition, string name)
+    {
         var key = (definition.Folder, name);
         if (!_propMaterials.TryGetValue(key, out UMaterialInterface? material))
         {
+            if (name.Length == 0)
+                return _propMaterials[key] = Pal4SurfaceMaterial.Create(false, null);
             byte[]? bytes = _objects.ReadTexture(definition, name);
             if (bytes == null)
             {
@@ -725,6 +729,8 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         }
 
         _props.Clear();
+        _propMeshes.Clear();
+        _propErrors = 0;
         _npcs.Clear();
         _npcSkins.Clear();
         _propMaterials.Clear();
@@ -752,7 +758,8 @@ internal sealed class Pal4SceneEntitiesView(string dataRoot) : IDisposable
         Matrix4x4 Local = default, Pal4AnimatedProp? Animated = null)
     {
         public bool Visible { get; set; }
-        public List<UProceduralMeshComponent> Components { get; } = new();
+        public UStaticMeshComponent? StaticMesh { get; init; }
+        public List<(UMeshComponent Mesh, FVector[] Positions)> Components { get; } = new();
         public float Time { get; set; }
         public Pal4FloatingPlatformPose? LastPlatformPose { get; set; }
     }

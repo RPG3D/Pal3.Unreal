@@ -1,9 +1,11 @@
 namespace ManagedSharpDemo;
 
 using System.Text.Json.Nodes;
+using Pal5.Core.Game;
 using UnrealSharp;
 using UnrealSharp.Core;
 using UnrealSharp.CoreUObject;
+using UnrealSharp.Engine;
 using UnrealSharp.RuntimeWidgetLayout;
 using UnrealSharp.UMG;
 
@@ -13,15 +15,31 @@ internal sealed class Pal5Hud : IDisposable
     public const string Menu = "hud_menu";
     public const string Interact = "hud_interact";
     private string _shownQuest = string.Empty;
+    private string? _shownMap;
+    private float _shownMapAlpha = -1f;
+    public int MapWrites { get; private set; }
     private bool _interactVisible;
     private bool _interactClicked;
     private bool _hudVisible = true;
 
-    private Pal5Hud(URuntimeJsonWidget widget) => Widget = widget;
+    private readonly HudArtwork _art;
+    public UTexture2D? Logo { get; }
+
+    private Pal5Hud(URuntimeJsonWidget widget, Pal5GameData data)
+    {
+        Widget = widget;
+        _art = new HudArtwork(widget);
+        Logo = _art.BindImage(Menu, "菜单", () => Pal5NativeTexture.Load(data,
+            data.UiImagePath(Pal5TitleMenu.LogoAtlas(data)), out _,
+            new() { Region = new FVector4(0, 0, 1024, 512) }), 0, 0, 1024, 512);
+        _art.BindCursor(Interact, data.Vfs.Resolve("/Mouse/SB_gongji.ani"),
+            data.Vfs.Resolve("/Mouse/SB_putong.ani"));
+        _art.Show(Interact, false);
+    }
 
     public URuntimeJsonWidget Widget { get; }
 
-    public static Pal5Hud? Create()
+    public static Pal5Hud? Create(Pal5GameData data)
     {
         // JSON coordinates are design units and the UMG layer applies the
         // viewport DPI scale (0.67 at 720p); compensate so the HUD keeps its
@@ -63,36 +81,10 @@ internal sealed class Pal5Hud : IDisposable
                         ["shadowOffset"] = new JsonArray(2, 2),
                         ["shadowColor"] = new JsonArray(0, 0, 0, 0.95f)
                     },
-                    new JsonObject
-                    {
-                        ["type"] = "button",
-                        ["id"] = Menu,
-                        ["anchor"] = "top_right",
-                        ["position"] = new JsonArray(-28 * s, 20 * s),
-                        ["size"] = new JsonArray(150 * s, 66 * s),
-                        ["text"] = "菜 单",
-                        ["fontSize"] = 27 * s,
-                        ["align"] = "center",
-                        ["color"] = new JsonArray(0.93, 0.90, 0.80, 1),
-                        ["normalColor"] = new JsonArray(0.05f, 0.14f, 0.14f, 0.72f),
-                        ["hoverColor"] = new JsonArray(0.14f, 0.34f, 0.30f, 0.9f),
-                        ["pressedColor"] = new JsonArray(0.22f, 0.48f, 0.40f, 1),
-                    },
-                    new JsonObject
-                    {
-                        ["type"] = "button",
-                        ["id"] = Interact,
-                        ["anchor"] = "bottom_right",
-                        ["position"] = new JsonArray(-28 * s, -92 * s),
-                        ["size"] = new JsonArray(150 * s, 66 * s),
-                        ["text"] = "交 互",
-                        ["fontSize"] = 27 * s,
-                        ["align"] = "center",
-                        ["color"] = new JsonArray(0.93, 0.90, 0.80, 1),
-                        ["normalColor"] = new JsonArray(0.20f, 0.16f, 0.06f, 0.78f),
-                        ["hoverColor"] = new JsonArray(0.42f, 0.34f, 0.14f, 0.94f),
-                        ["pressedColor"] = new JsonArray(0.62f, 0.50f, 0.22f, 1),
-                    },
+                    Image(Menu, "top_right", -28, 14, 170, 85),
+                    HitArea(Menu, "top_right", -18, 10, 190, 92),
+                    Image(Interact, "bottom_right", -65, -86, 76, 76),
+                    HitArea(Interact, "bottom_right", -28, -80, 150, 88),
                 },
             },
         };
@@ -100,8 +92,23 @@ internal sealed class Pal5Hud : IDisposable
         URuntimeJsonWidget? widget = URuntimeJsonWidgetLibrary.CreateJsonWidget(
             document.ToJsonString(), 101);
         if (widget == null) return null;
-        widget.SetElementVisible(Interact, false);
-        return new Pal5Hud(widget);
+        return new Pal5Hud(widget, data);
+
+        JsonObject Image(string id, string anchor, int x, int y, int w, int h) => new()
+        {
+            ["type"] = "image", ["id"] = id + "_art", ["anchor"] = anchor,
+            ["position"] = new JsonArray(x * s, y * s), ["size"] = new JsonArray(w * s, h * s)
+        };
+
+        JsonObject HitArea(string id, string anchor, int x, int y, int w, int h) => new()
+        {
+            ["type"] = "button", ["id"] = id, ["anchor"] = anchor,
+            ["position"] = new JsonArray(x * s, y * s), ["size"] = new JsonArray(w * s, h * s),
+            ["text"] = "", ["fontSize"] = 27 * s,
+            ["normalColor"] = new JsonArray(0, 0, 0, 0),
+            ["hoverColor"] = new JsonArray(0, 0, 0, 0),
+            ["pressedColor"] = new JsonArray(1, 1, 1, 0.08f)
+        };
     }
 
     public void ShowQuest(string? hint)
@@ -114,28 +121,39 @@ internal sealed class Pal5Hud : IDisposable
 
     public void ShowMap(string name, float alpha)
     {
-        Widget.SetElementText("hud_map", name);
-        Widget.SetElementRenderOpacity("hud_map", Math.Clamp(alpha, 0f, 1f));
+        if (name != _shownMap)
+        {
+            Widget.SetElementText("hud_map", name);
+            _shownMap = name;
+            MapWrites++;
+        }
+        alpha = Math.Clamp(alpha, 0f, 1f);
+        if (alpha == _shownMapAlpha) return;
+        Widget.SetElementRenderOpacity("hud_map", alpha);
+        _shownMapAlpha = alpha;
+        MapWrites++;
     }
 
-    public void ShowInteract(bool visible)
+    public void ShowInteract(bool visible, float deltaTime)
     {
         if (_interactVisible != visible)
         {
             _interactVisible = visible;
-            Widget.SetElementVisible(Interact, visible && _hudVisible);
+            _art.Show(Interact, visible && _hudVisible);
             if (!visible) _interactClicked = false;
         }
+        else if (visible && _hudVisible) _art.TickCursor(Interact, deltaTime);
     }
 
     /// <summary>The retail title screen has no HUD; hide it until gameplay.</summary>
     public void SetVisible(bool visible)
     {
+        if (_hudVisible == visible) return;
         _hudVisible = visible;
         Widget.SetElementVisible("hud_map", visible);
-        Widget.SetElementVisible(Menu, visible);
+        _art.Show(Menu, visible);
         Widget.SetElementVisible("task_hint", visible);
-        Widget.SetElementVisible(Interact, visible && _interactVisible);
+        _art.Show(Interact, visible && _interactVisible);
     }
 
     public bool ConsumeMenuClick()
@@ -158,5 +176,9 @@ internal sealed class Pal5Hud : IDisposable
         return true;
     }
 
-    public void Dispose() => URuntimeJsonWidgetLibrary.RemoveJsonWidget(Widget);
+    public void Dispose()
+    {
+        URuntimeJsonWidgetLibrary.RemoveJsonWidget(Widget);
+        _art.Dispose();
+    }
 }

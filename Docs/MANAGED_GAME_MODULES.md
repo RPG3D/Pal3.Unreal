@@ -2,33 +2,27 @@
 
 SharpDemo 为 UnrealSharp 移动端移植提供真实负载。游戏组合、命名和会话选择由项目承担；插件沿用普通程序集装载、原生类型注册和 C# 热重载流程。
 
-本页的移动端和共享源码热重载回归覆盖 PAL3 与 PAL3A。`pal4` 开发分支新增了 `Pal4.Frontend`，通过同一个 `IGameModule` 入口启动。PAL4 目前有 Win64 序章、Mac 编辑器/PIE 的标题页/CG 转换/loading/木屋房间剧情，以及音视频、镜头、交互和材质的实测记录；Android APK 打包已通过，设备性能仍待验收。[PAL4 开发入口](PAL4/README.md)
-
 ## 工程组成
 
-同一源码目录有两个普通 csproj：
+[Games.json](../Script/GameHost/Resources/Games.json) 定义游戏 ID、入口类型及启动依赖。GameHost 通过 `IGameModule` 创建会话。已加载程序集可提供多个游戏入口，版本选择按会话生效。
 
-| 源码目录 | PAL3 | PAL3A |
-|---|---|---|
-| Script/Pal3.Core | Pal3.Core | Pal3A.Core |
-| Script/UnityEngine | Pal3.UnityEngine | Pal3A.UnityEngine |
-| Script/Engine | Pal3.Engine | Pal3A.Engine |
-| Script/Pal3.Game | Pal3.Game | Pal3A.Game |
-| Script/Pal3.Frontend | Pal3.Frontend | Pal3A.Frontend |
+| 游戏 | 前端程序集 | 入口 | UE 驱动 |
+|---|---|---|---|
+| 仙三 | Pal3.Frontend | Pal3GameModule | APal3Driver |
+| 问情篇 | Pal3.Frontend | Pal3AGameModule | APal3Driver |
+| 仙四 | Pal4.Frontend | Pal4GameModule | APal4Driver |
+| 仙五 | Pal5.Frontend | Pal5GameModule | APal5Driver |
+| 前传 | Pal5.Frontend | Pal5QGameModule | APal5Driver |
 
-每个文件名与 AssemblyName 一致。项目分别声明 PAL3/PAL3A 编译符号和对应项目引用；Directory.Build.props 只隔离每个工程的 obj，防止并行 NuGet/编译冲突。源码与布局资源保持原位。
-
-UE 反射类型也必须区分：驱动分别为 APal3Driver/APal3ADriver，测试 Actor 也分别命名。普通 CLR 类型可以保留同样的命名空间，类型身份包含其程序集。
-
-`GameHost.Contracts` 定义会话接口。GameHost 在普通 `PluginLoader` 已加载的程序集中找到所选入口，再创建会话并读取该游戏的数据。PAL3/PAL3A 复用同目录源码，PAL4 使用独立的 `Pal4.Core` 与 `Pal4.Frontend`。各游戏都参与普通启动 LoadOrder。
+仙三和问情篇共用 `Pal3.Core`、`Pal3.Runtime` 和 `Pal3.Frontend`。游戏列表中的两个入口加载同一前端，启动清单包含 Core、Runtime 和共用菜单模块 `Pal.UI`。剧情点和迷宫路线已嵌入 Runtime，无需额外配置 UFS 路径。详见[仙三的分层与迁移状态](SHARED_RUNTIME.md#仙三与问情篇)。
 
 ## 运行和热重载
 
-`pal4` 分支在桌面和移动端默认都显示仙剑三、问情篇和仙剑四。GameHost 和发布校验按同一份 `Games.json` 筛选目标平台，校验要求可选游戏的入口和必需程序集列在启动清单中。在 1280×720 的 Win64 验收中，三个条目同屏直接可选。选择记录写入 `Saved/GameHost/SelectedGame.txt`。若已保存的游戏在当前平台不可用，默认选中列表首项。桌面数据路径依次取 `PAL3_DATA_PATH`/`PAL3A_DATA_PATH`/`PAL4_DATA_PATH`、`Saved/GameHost/GamePaths.ini` 中对应游戏的 `DataPath`、PAL3 旧的选择记录和平台默认目录；在编辑器里选择过的目录会写回该 ini。PAL4 的标题页可通过会话接口请求返回 GameHost。文件访问由项目的 `UProjectFileLibrary` 提供。[同屏验收记录](../Saved/Review/GameHostThreeGames-20261129-204244/Result.json)
+启动列表和发布校验读取同一份清单，按目标平台过滤。选择记录写入 `Saved/GameHost/SelectedGame.txt`。切换版本时先返回列表并结束当前会话，再由目标入口创建新会话。同一进程中的 UE 旧服务一次只绑定一个仙三会话。桌面可设 `PAL3_DATA_PATH`、`PAL3A_DATA_PATH` 或 `PAL4_DATA_PATH`，也可使用保存的游戏路径、Steam 检测和目录选择。
 
 编辑器使用插件上游的源文件监听、脏工程编译、程序集卸载/重载和 Blueprint 更新。不增加“活动集合”、全局禁止重载或精确宿主映像锁。上游原本在 PIE 期间推迟热重载的行为保留。
 
-修改同目录共享源码时两个工程都需要响应监听。Script/PluginRegression 的两个普通小工程提供不依赖游戏的回归：同一源文件返回 revision-1，修改后两种 UE 类型都应返回 revision-2。修复按工程登记监听，避免只监听同目录中的第一个项目。
+仙三和问情篇仅需重编同一个 Pal3.Frontend。针对其他确实共用源码目录的多个工程，仍须分别响应监听。Script/PluginRegression 的两个普通小工程提供不依赖游戏的回归：同一源文件返回 revision-1，修改后两种 UE 类型都应返回 revision-2。修复按工程登记监听，避免只监听同目录中的第一个项目。
 
 托管程序集的加载边界：`ModulePublisher`/`BuildUserSolution` 发布到 `Binaries/Managed/net10.0` 的 DLL 不会替换运行中编辑器已经加载的程序集。C# 改动在结束 PIE 后由 UnrealSharp 热重载应用；如果改的是 `Pal4.Core`、新增类型或热重载没有触发，重启编辑器。C++ 模块（例如 `RuntimeBinkVideo`）必须用 `Build.sh` 重建编辑器并重启，和托管发布是两条路径。
 
@@ -82,7 +76,7 @@ UE 5.9 的 UAT 在 Stage 时读取目标平台的 Game.ini，扫描当次发布�
 
 普通加载结构下的完整 APK/IPA 及双游戏真机回归，见 [移动端验证记录（2026-11-25）](PAL3A_ORDINARY_MOBILE_VALIDATION_2026-11-25.md)。
 
-下面的 `check-editor-game-host.py` 命令验证 PAL3 和 PAL3A 的启动、场景和读档，并要求桌面编辑器的默认列表包含三款游戏。Win64 三游戏同屏结果见[验收记录](../Saved/Review/GameHostThreeGames-20261129-204244/Result.json)。
+下面的编辑器脚本核对桌面游戏列表、当前版本的房间和队伍、100 个存档位及切图读档。热重载分别验证两个插件测试工程和仙三的单一共享前端。
 
 ```powershell
 dotnet run --project tools/ManagedModules/Tests/ManagedModules.Tests.csproj -c Release

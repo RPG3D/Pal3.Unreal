@@ -48,6 +48,24 @@ def build(name, masked=False, translucent=False, two_sided_translucency=False):
         raise RuntimeError("Cannot load the engine white texture.")
     diffuse = node(unreal.MaterialExpressionTextureSampleParameter2D, -600, -250,
                    parameter_name="Diffuse", texture=white)
+    if two_sided_translucency:
+        # Menu clouds and water share the same authored UVA transform.
+        # The identity default keeps flipbooks and unanimated sections intact.
+        uv = node(unreal.MaterialExpressionTextureCoordinate, -1490, -380, coordinate_index=0)
+        scale = node(unreal.MaterialExpressionVectorParameter, -1490, -250,
+                     parameter_name="UvScale", default_value=unreal.LinearColor(1, 1, 0, 0))
+        offset = node(unreal.MaterialExpressionVectorParameter, -1490, -70,
+                      parameter_name="UvOffset", default_value=unreal.LinearColor(0, 0, 0, 0))
+        scaled = node(unreal.MaterialExpressionMultiply, -1050, -380)
+        flow = node(unreal.MaterialExpressionAdd, -860, -380)
+        for source, target, y in ((scale, scaled, -240), (offset, flow, -70)):
+            mask = node(unreal.MaterialExpressionComponentMask, -1240, y, r=True, g=True)
+            if not mel.connect_material_expressions(source, "", mask, "") or not mel.connect_material_expressions(mask, "", target, "B"):
+                raise RuntimeError("Cannot connect PAL4 UVA parameter")
+        if not (mel.connect_material_expressions(uv, "", scaled, "A")
+                and mel.connect_material_expressions(scaled, "", flow, "A")
+                and mel.connect_material_expressions(flow, "", diffuse, "UVs")):
+            raise RuntimeError("Cannot connect PAL4 UVA transform")
     lightmap = node(unreal.MaterialExpressionTextureSampleParameter2D, -600, 0,
                     parameter_name="Lightmap", texture=white)
     uv1 = node(unreal.MaterialExpressionTextureCoordinate, -800, 0, coordinate_index=1)

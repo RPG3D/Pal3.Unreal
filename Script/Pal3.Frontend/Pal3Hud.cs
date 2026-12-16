@@ -1,6 +1,5 @@
 using Engine.Diagnostics;
 using Engine.Core.Abstraction;
-using Engine.Services;
 using Pal3.Core.Contract.Constants;
 using Pal3.Core.DataReader.Cpk;
 using Pal3.Game;
@@ -64,8 +63,8 @@ namespace ManagedSharpDemo
         private bool _taskHintLayoutFailed;
         private UTexture2D? _captionTexture;
         private ITexture2D? _loadingLogoTexture;
-        private readonly List<UnityTexture2D> _loadingArtwork = new();
-        private UnityTexture2D[] _loadingMarkerFrames = [];
+        private readonly List<Pal3Texture> _loadingArtwork = new();
+        private Pal3Texture[] _loadingMarkerFrames = [];
         private FBox2f _loadingMarkerUv;
         private int _displayedLoadingMarkerFrame = -1;
         private double _loadingMarkerTime;
@@ -100,9 +99,9 @@ namespace ManagedSharpDemo
 
         private void UpdateCameraCurtain()
         {
-            UnityEngine.Color color = Pal3Boot.IsGameReady && !Pal3Boot.WaitingForMenuStart
-                ? ServiceLocator.Instance.Get<CameraManager>().CurtainColor
-                : UnityEngine.Color.clear;
+            global::Pal3.Presentation.Color color = Pal3Boot.IsGameReady && !Pal3Boot.WaitingForMenuStart
+                ? Pal3Boot.Game.Camera.CurtainColor
+                : global::Pal3.Presentation.Color.clear;
             if (color.a <= 0f)
             {
                 if (_cameraCurtain != null) SetVisible(_cameraCurtain, false);
@@ -125,9 +124,8 @@ namespace ManagedSharpDemo
             float progress = -1f;
             if (Pal3Boot.IsGameReady)
             {
-                var services = ServiceLocator.Instance;
-                var scene = services.Get<SceneManager>();
-                var video = services.Get<Pal3.Game.Video.VideoManager>();
+                var scene = Pal3Boot.Game.Scenes;
+                var video = Pal3Boot.Game.Video;
                 if (scene.IsLoading)
                 {
                     phase = scene.LoadingPhase;
@@ -188,8 +186,8 @@ namespace ManagedSharpDemo
             try
             {
                 // Keep the loading logo alive while the scene texture cache is cleared.
-                sprite = ServiceLocator.Instance.Get<GameResourceProvider>().GetLogoSprite(useCache: false);
-                if (sprite is UnitySprite { Texture: UnityTexture2D { UeTexture: { } nativeTexture } texture } logo)
+                sprite = Pal3Boot.Game.Resources.GetLogoSprite(useCache: false);
+                if (sprite is UeSprite { Texture: Pal3Texture { UeTexture: { } nativeTexture } texture } logo)
                 {
                     var uv = logo.GetTextureUVs();
                     if (widget.SetElementImage("loading_logo", nativeTexture, uv.Left, uv.Top, uv.Right, uv.Bottom))
@@ -215,7 +213,7 @@ namespace ManagedSharpDemo
         {
             // The HUD owns the textures across scene cache clears.
             string folder = $"{FileConstants.UIFolderVirtualPath}Loading{CpkConstants.DirectorySeparatorChar}";
-            var provider = ServiceLocator.Instance.Get<GameResourceProvider>()
+            var provider = Pal3Boot.Game.Resources
                 .CreateTextureResourceProvider(folder, useCache: false);
 
             bool hasFrame = LoadImage("loading_bar_frame", LoadingBarFrameTextureName);
@@ -242,7 +240,7 @@ namespace ManagedSharpDemo
             }
 
             // Use the same crop for both frames to keep their original alignment.
-            var frames = new List<UnityTexture2D>(LoadingMarkerFrameNames.Length);
+            var frames = new List<Pal3Texture>(LoadingMarkerFrameNames.Length);
             var min = new FVector2f(1, 1);
             var max = new FVector2f(0, 0);
             foreach (string name in LoadingMarkerFrameNames)
@@ -267,13 +265,13 @@ namespace ManagedSharpDemo
             }
         }
 
-        private UnityTexture2D? LoadLoadingTexture(ITextureResourceProvider provider, string name)
+        private Pal3Texture? LoadLoadingTexture(ITextureResourceProvider provider, string name)
         {
             ITexture2D? texture = null;
             try
             {
                 texture = provider.GetTexture(name);
-                if (texture is UnityTexture2D { UeTexture: not null } uploaded)
+                if (texture is Pal3Texture { UeTexture: not null } uploaded)
                 {
                     _loadingArtwork.Add(uploaded);
                     return uploaded;
@@ -287,7 +285,7 @@ namespace ManagedSharpDemo
             return null;
         }
 
-        private static FBox2f AlphaBounds(UnityTexture2D texture)
+        private static FBox2f AlphaBounds(Pal3Texture texture)
         {
             texture.TryGetAlphaBounds(out float u0, out float v0, out float u1, out float v1);
             return new FBox2f(new FVector2f(u0, v0), new FVector2f(u1, v1), true);
@@ -362,7 +360,7 @@ namespace ManagedSharpDemo
             _lastDialogueWasChoice = choosing;
 
             string textId = portrait == null ? "plain" : portrait.RightAligned ? "withRight" : "withLeft";
-            _dialogue.SetElementVisible("keyboard_continue", !choosing && !Pal3TouchStick.IsSupported);
+            _dialogue.SetElementVisible("keyboard_continue", !choosing && !PalTouchStick.IsSupported);
             _dialogue.SetElementVisible("plainScroll", textId == "plain");
             _dialogue.SetElementVisible("withLeftScroll", textId == "withLeft");
             _dialogue.SetElementVisible("withRightScroll", textId == "withRight");
@@ -386,7 +384,7 @@ namespace ManagedSharpDemo
 
         private void UpdateCaption()
         {
-            var caption = Pal3Boot.IsGameReady ? ServiceLocator.Instance.Get<CaptionRenderer>() : null;
+            var caption = Pal3Boot.IsGameReady ? Pal3Boot.Game.Caption : null;
             var texture = caption?.DisplayTexture;
             if (texture == null)
             {
@@ -413,7 +411,7 @@ namespace ManagedSharpDemo
         private void UpdateNote()
         {
             var info = Pal3Boot.IsGameReady && !Pal3Boot.WaitingForMenuStart
-                ? ServiceLocator.Instance.Get<Pal3.Game.UI.InformationManager>() : null;
+                ? Pal3Boot.Game.Information : null;
             if (info == null || info.NoteOpacity <= 0f || string.IsNullOrWhiteSpace(info.NoteText))
             {
                 if (_note != null) SetVisible(_note, false);
@@ -450,12 +448,11 @@ namespace ManagedSharpDemo
 
         private void UpdateTaskHint()
         {
-#if PAL3A
             string text = "";
-            if (Pal3Boot.IsGameReady && !Pal3Boot.WaitingForMenuStart)
+            if (ActivePal3.IsPal3A && Pal3Boot.IsGameReady && !Pal3Boot.WaitingForMenuStart)
             {
-                var tasks = ServiceLocator.Instance.Get<Pal3.Game.GameSystems.Task.TaskManager>();
-                if (tasks.IsTaskInfoEnabled) text = tasks.CurrentMainTaskDescription;
+                var tasks = Pal3Boot.Game.Story.Tasks;
+                if (tasks is { IsTaskInfoEnabled: true }) text = tasks.CurrentMainTaskDescription;
             }
 
             if (string.IsNullOrWhiteSpace(text))
@@ -480,7 +477,6 @@ namespace ManagedSharpDemo
                 _lastTaskHint = text;
             }
             SetVisible(_taskHint, true);
-#endif
         }
 
         private static void SetVisible(URuntimeJsonWidget widget, bool visible)

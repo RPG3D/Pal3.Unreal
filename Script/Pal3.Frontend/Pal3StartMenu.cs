@@ -1,11 +1,11 @@
+using Pal.UI;
 using Engine.Core.Abstraction;
 using Engine.Diagnostics;
-using Engine.Services;
 using Pal3.Core.Contract.Constants;
 using GameHost.Contracts;
 using Pal3.Game;
 using Pal3.Game.Data;
-using Pal3.Game.Dev;
+using Pal3.Core.DataReader.Scn;
 using Pal3.Game.Scene;
 using Pal3.Game.Settings;
 using Pal3.Game.State;
@@ -18,48 +18,49 @@ using UnrealSharp.Core;
 
 namespace ManagedSharpDemo
 {
-    internal sealed class Pal3StartMenu(Pal3TouchStick touchStick, Action requestReturnToLauncher)
+    internal sealed class Pal3StartMenu(PalTouchStick touchStick, Action requestReturnToLauncher)
     {
         private enum Page { Home, Scenes, Story, Saves }
 
-        private const int StoriesPerPage = 8;
-        private static readonly Dictionary<string, string> SceneAreaNames = SceneConstants.SceneCpkNameInfos
+        private readonly StoryMenuController _stories = new();
+        private readonly SaveMenuController _slots = new(SaveManager.ManualSlotCount);
+        private Dictionary<string, string>? _sceneAreaNames;
+        private Dictionary<string, string> SceneAreaNames => _sceneAreaNames ??= ActivePal3.Profile.Scenes.SceneCpkNameInfos
             .Where(info => !string.IsNullOrWhiteSpace(info.sceneName))
             .ToDictionary(info => info.cpkName[..^4], info => info.sceneName, StringComparer.OrdinalIgnoreCase);
-        internal static readonly string[] Stories = DevCommands.StoryJumpPoints.Keys.ToArray();
-        // These shortcuts belong to the compiled game, independently of the
+        internal static string[] Stories => ActivePal3.Session.Stories.Labels;
+        // These shortcuts belong to the current edition, independently of the
         // full data-driven travel/world-map menus.
-        internal static readonly (string Label, string City, string Scene, int X, int Y)[] Scenes =
+        internal static (string Label, string City, string Scene, int X, int Y)[] Scenes =>
+            ActivePal3.IsPal3A ? SideScenes : OriginalScenes;
+        private static readonly (string Label, string City, string Scene, int X, int Y)[] SideScenes =
         [
-#if PAL3A
             ("唐家堡 · 登云麓", "Q01", "Q01", 190, 20),
             ("蜀山 · 回家", "q02", "qH", 91, 114),
             ("蜀山 · 绿萝嶂", "Q02", "HH", 342, 137),
-#else
+        ];
+        private static readonly (string Label, string City, string Scene, int X, int Y)[] OriginalScenes =
+        [
             ("渝州 · 唐家堡方向", "q01", "b", 195, 212),
             ("渝州西南 · 客栈", "q01", "xa", 215, 47),
             ("宾化", "q02", "q02", 70, 209),
             ("镇江", "q03", "q03", 325, 165),
-#endif
         ];
 
         private URuntimeJsonWidget? _widget;
         private Pal3PresentationMenu? _presentation;
         private Page _page;
-        private int _storyPage;
         private (string City, string Scene)[]? _sceneEntries;
         private Task<(string City, string Scene)[]>? _sceneQuery;
         private bool _openScenesWhenReady;
         private string? _sceneArea;
-        private int _selectedSaveSlot;
         private bool _canTransition;
         private FText? _status;
-        private int? _overwriteSlot;
 
         // Returns true when gameplay keyboard input should be suppressed this frame.
         public bool Tick(APlayerController pc, bool toggleRequested = false)
         {
-            if (Pal3Boot.IsGameReady && ServiceLocator.Instance.Get<SceneManager>().IsLoading)
+            if (Pal3Boot.IsGameReady && Pal3Boot.Game.Scenes.IsLoading)
             {
                 Close(pc);
                 return true;
@@ -67,7 +68,7 @@ namespace ManagedSharpDemo
             bool atTitle = Pal3Boot.WaitingForMenuStart;
             bool tab = toggleRequested || pc.WasInputKeyJustPressed(Keys.Tab);
             GameState? state = Pal3Boot.IsGameReady
-                ? ServiceLocator.Instance.Get<GameStateManager>().GetCurrentState() : null;
+                ? Pal3Boot.Game.Story.State.GetCurrentState() : null;
             if (state == GameState.VideoPlaying)
             {
                 Close(pc);
@@ -85,7 +86,7 @@ namespace ManagedSharpDemo
             if (_widget == null)
             {
                 _canTransition = canTransition;
-                if (atTitle && ServiceLocator.Instance.Get<SaveManager>().LastLoadError is { } error)
+                if (atTitle && Pal3Boot.Game.Saves.LastLoadError is { } error)
                 {
                     _status = FormatLoadError(error);
                     Show(pc, Page.Saves);
@@ -175,9 +176,7 @@ namespace ManagedSharpDemo
                     return;
                 case "variant":
                 {
-                    // PAL3 ↔ PAL3A: persists through the managed host catalog; the new
-                    // assembly set loads on the next editor/package launch (the
-                    // module manifest is chosen at load time).
+                    // Change the next launcher selection. The running session keeps its profile.
                     string current = GameHostServices.Catalog.SelectedGame.ToUpperInvariant();
                     string next = current.Equals("PAL3A", StringComparison.OrdinalIgnoreCase) ? "PAL3" : "PAL3A";
                     GameHostServices.Catalog.Select(next.ToLowerInvariant());
@@ -196,26 +195,20 @@ namespace ManagedSharpDemo
             {
                 case "new": Launch(pc, "new game", Pal3Boot.StartFromMenu); return;
                 case "scenes": OpenScenes(pc); return;
-                case "story": _storyPage = 0; Navigate(pc, Page.Story); return;
+                case "story": _stories.Reset(); Navigate(pc, Page.Story); return;
                 case "saves": Navigate(pc, Page.Saves); return;
-                case "load_selected" when _page == Page.Saves:
-                    int loadSlot = _selectedSaveSlot;
-                    if (ServiceLocator.Instance.Get<SaveManager>().SaveSlotExists(loadSlot))
-                        Launch(pc, $"load slot {loadSlot}", () => Pal3Boot.LoadFromSlot(loadSlot));
-                    return;
-                case "save_selected" when _page == Page.Saves && CanWriteSelectedSlot:
-                    SaveSlot(pc, _selectedSaveSlot);
-                    return;
                 case "maze_entrance" or "maze_exit":
-                    if (GetAvailableMazeSkipper() is { } skipper)
+                    if (GetActiveMaze() is { } scene)
                     {
                         bool entrance = id == "maze_entrance";
                         Launch(pc, entrance ? "maze entrance" : "maze exit or story point",
-                            entrance ? skipper.PortalToEntrance : skipper.PortalToExitOrNextStoryPoint);
+                            () =>
+                            {
+                                var story = ActivePal3.Session.Story!;
+                                story.RunSceneCommands(story.MazeRoute(scene, entrance));
+                            });
                     }
                     return;
-                case "prev": ChangeStoryPage(pc, -1); return;
-                case "next": ChangeStoryPage(pc, 1); return;
                 case "scene_back": BackFromScenes(pc); return;
                 case "story_back" or "saves_back": Navigate(pc, Page.Home); return;
             }
@@ -247,49 +240,57 @@ namespace ManagedSharpDemo
                     }
                 }
             }
-            else if (id.StartsWith("story_", StringComparison.Ordinal) &&
-                int.TryParse(id.AsSpan(6), out int storySlot) && (uint)storySlot < StoriesPerPage &&
-                _storyPage * StoriesPerPage + storySlot < Stories.Length)
+            else if (_page == Page.Story)
             {
-                string checkpoint = Stories[_storyPage * StoriesPerPage + storySlot];
-                Launch(pc, checkpoint, () => Pal3Boot.StartFromCheckpoint(checkpoint));
+                string action = id is "prev" or "next" ? "story_" + id : id;
+                switch (_stories.Dispatch(action, Stories.Length, out int index))
+                {
+                    case StoryAction.Page:
+                        Navigate(pc, Page.Story);
+                        break;
+                    case StoryAction.Select:
+                        string checkpoint = Stories[index];
+                        Launch(pc, checkpoint, () => Pal3Boot.StartFromCheckpoint(checkpoint));
+                        break;
+                }
             }
-            else if (_page == Page.Saves && id.StartsWith("slot_", StringComparison.Ordinal) &&
-                int.TryParse(id.AsSpan(5), out int slot) && slot is >= 0 and <= SaveManager.ManualSlotCount)
+            else if (_page == Page.Saves && _widget is { } widget)
             {
-                SelectSaveSlot(slot);
+                var saves = Pal3Boot.Game.Saves;
+                int previous = _slots.Selected;
+                var action = _slots.Dispatch(id, ActivePal3.Session.Story?.CanSave == true,
+                    id == "load_selected" && saves.SaveSlotExists(previous), saves.SaveSlotExists);
+                switch (action)
+                {
+                    case SaveAction.Selected:
+                        _status = null;
+                        RefreshSaveSlotRow(widget, saves, previous);
+                        RefreshSaveSlotRow(widget, saves, _slots.Selected);
+                        RefreshSaveSelection(widget, saves);
+                        RefreshStatus(widget);
+                        break;
+                    case SaveAction.Load:
+                        Launch(pc, $"load slot {previous}", () => Pal3Boot.LoadFromSlot(previous));
+                        break;
+                    case SaveAction.Confirm:
+                    case SaveAction.Save:
+                        SaveSlot(pc, previous);
+                        break;
+                }
             }
-        }
-
-        private bool CanWriteSelectedSlot => _selectedSaveSlot > SaveManager.AutoSaveSlotIndex && Pal3Boot.HasPlayerControl();
-
-        private void SelectSaveSlot(int slot)
-        {
-            if (_widget is not { } widget || slot == _selectedSaveSlot) return;
-            int previousSlot = _selectedSaveSlot;
-            _selectedSaveSlot = slot;
-            _overwriteSlot = null;
-            _status = null;
-            var saves = ServiceLocator.Instance.Get<SaveManager>();
-            RefreshSaveSlotRow(widget, saves, previousSlot);
-            RefreshSaveSlotRow(widget, saves, slot);
-            RefreshSaveSelection(widget, saves);
-            RefreshStatus(widget);
         }
 
         private void SaveSlot(APlayerController pc, int slot)
         {
             try
             {
-                if (_overwriteSlot != slot && ServiceLocator.Instance.Get<SaveManager>().SaveSlotExists(slot))
+                if (_slots.Confirming)
                 {
-                    _overwriteSlot = slot;
                     _status = Pal3UiText.Format("save.confirm_status", "再次点击存档 {Slot} 确认覆盖。",
                         Pal3UiText.Number("Slot", slot));
                 }
                 else
                 {
-                    _overwriteSlot = null;
                     Pal3Boot.SaveToSlot(slot);
                     _status = Pal3UiText.Format("save.written", "已写入存档 {Slot}。",
                         Pal3UiText.Number("Slot", slot));
@@ -303,19 +304,11 @@ namespace ManagedSharpDemo
             Show(pc, Page.Saves);
         }
 
-        private void ChangeStoryPage(APlayerController pc, int offset)
-        {
-            int page = _storyPage + offset;
-            if (page < 0 || page * StoriesPerPage >= Stories.Length) return;
-            _storyPage = page;
-            Navigate(pc, Page.Story);
-        }
-
         private void Navigate(APlayerController pc, Page page)
         {
             _openScenesWhenReady = false;
             _status = null;
-            _overwriteSlot = null;
+            _slots.Select(_slots.Selected);
             Show(pc, page);
         }
 
@@ -346,7 +339,7 @@ namespace ManagedSharpDemo
                 new { Tab = "menu_tab", Escape = "menu_escape" });
         }
 
-        private static string SceneAreaLabel(string city) => SceneAreaNames.TryGetValue(city, out string? name)
+        private string SceneAreaLabel(string city) => SceneAreaNames.TryGetValue(city, out string? name)
             ? $"{name} {city.ToUpperInvariant()}" : city.ToUpperInvariant();
 
         private void OpenScenes(APlayerController pc)
@@ -361,7 +354,7 @@ namespace ManagedSharpDemo
             if (_sceneQuery == null)
             {
                 // Resolve services on the game thread. The provider caches the background query for this session.
-                var resources = ServiceLocator.Instance.Get<GameResourceProvider>();
+                var resources = Pal3Boot.Game.Resources;
                 _sceneQuery = resources.ListSceneEntriesAsync();
             }
             _openScenesWhenReady = true;
@@ -458,7 +451,7 @@ namespace ManagedSharpDemo
                     _widget = nextWidget;
                     if (!standalone) AddSceneQuerySpinner(nextWidget);
                     if (standalone) Pal3UiLayout.ConfigureMenuScroll(nextWidget);
-                    if (page == Page.Saves) _selectedSaveSlot = SaveManager.AutoSaveSlotIndex;
+                    if (page == Page.Saves) _slots.Select(SaveManager.AutoSaveSlotIndex);
                 }
 
                 var widget = _widget;
@@ -526,7 +519,7 @@ namespace ManagedSharpDemo
         private void OpenPresentation(APlayerController pc)
         {
             if (_presentation != null) return;
-            GameSettings settings = ServiceLocator.Instance.Get<GameSettings>();
+            GameSettings settings = Pal3Boot.Game.Settings;
             _presentation = Pal3PresentationMenu.TryCreate(settings, touchStick);
             if (_presentation == null)
             {
@@ -549,7 +542,7 @@ namespace ManagedSharpDemo
             if (_widget == null) return;
             RemoveWidget();
             _status = null;
-            _overwriteSlot = null;
+            _slots.Select(_slots.Selected);
             _page = Page.Home;
             _sceneArea = null;
             pc.ShowMouseCursor = false;
@@ -567,10 +560,10 @@ namespace ManagedSharpDemo
                 isPal3A ? "game.title.a" : "game.title",
                 Pal3.Game.Constants.GameConstants.AppNameCNFull);
             ShowLogo(widget);
-            string hintKey = Pal3TouchStick.IsSupported
+            string hintKey = PalTouchStick.IsSupported
                 ? (atTitle ? "menu.hint_touch_title" : "menu.hint_touch_game")
                 : (atTitle ? "menu.hint_keyboard_title" : "menu.hint_keyboard_game");
-            string hint = Pal3TouchStick.IsSupported
+            string hint = PalTouchStick.IsSupported
                 ? (atTitle ? "开始游戏后点 Menu 打开菜单" : "点返回游戏关闭菜单")
                 : (atTitle ? "开始游戏后按 Tab 打开菜单" : "Tab 返回游戏");
             Pal3UiText.Set(widget, "home_hint", hintKey, hint);
@@ -597,7 +590,7 @@ namespace ManagedSharpDemo
             widget.SetElementVisible("saves", _canTransition);
             widget.SetElementVisible("scenes", _canTransition);
             widget.SetElementVisible("story", _canTransition);
-            bool canSkipMaze = GetAvailableMazeSkipper() != null;
+            bool canSkipMaze = GetActiveMaze() != null;
             widget.SetElementVisible("maze_entrance", canSkipMaze);
             widget.SetElementVisible("maze_exit", canSkipMaze);
         }
@@ -627,10 +620,10 @@ namespace ManagedSharpDemo
                 string variant = isPal3A ? "PAL3A" : "PAL3";
                 if (_logoTexture == null || !string.Equals(variant, _logoVariant, StringComparison.Ordinal))
                 {
-                    ISprite? sprite = ServiceLocator.Instance.Get<GameResourceProvider>()
+                    ISprite? sprite = Pal3Boot.Game.Resources
                         .GetLogoSprite(useCache: false);
-                    if (sprite is UnitySprite { Texture: UnityTexture2D { UeTexture: { } } } unitySprite
-                    && unitySprite.Texture is UnityTexture2D texture)
+                    if (sprite is UeSprite { Texture: Pal3Texture { UeTexture: { } } } unitySprite
+                    && unitySprite.Texture is Pal3Texture texture)
                     {
                         var uv = unitySprite.GetTextureUVs();
                         if (widget.SetElementImage("menu_logo", texture.UeTexture, uv.Left, uv.Top, uv.Right, uv.Bottom))
@@ -650,7 +643,7 @@ namespace ManagedSharpDemo
                 }
 
                 // Texture already owned; re-apply the cached crop to this widget instance.
-                if (_logoTexture is UnityTexture2D { UeTexture: { } native })
+                if (_logoTexture is Pal3Texture { UeTexture: { } native })
                 {
                     widget.SetElementImage("menu_logo", native,
                         _logoUv.Left, _logoUv.Top, _logoUv.Right, _logoUv.Bottom);
@@ -665,39 +658,29 @@ namespace ManagedSharpDemo
             }
         }
 
-        private static MazeSkipper? GetAvailableMazeSkipper()
-        {
-            if (!Pal3Boot.HasPlayerControl()) return null;
-            var services = ServiceLocator.Instance;
-            if (services.Get<SceneManager>().GetCurrentScene() is not { } scene) return null;
-            var skipper = services.Get<MazeSkipper>();
-            return skipper.IsMazeSceneAndHasSkipperCommands(scene.GetSceneInfo()) ? skipper : null;
-        }
+        private static ScnSceneInfo? GetActiveMaze() =>
+            Pal3Boot.HasPlayerControl() && ActivePal3.Session.Story?.CurrentScene is { } scene &&
+            ActivePal3.Session.Stories.HasMazeRoutes(scene) ? scene : null;
 
         private void RefreshStory(URuntimeJsonWidget widget)
         {
-            int first = _storyPage * StoriesPerPage;
-            for (int i = 0; i < StoriesPerPage; i++)
+            for (int i = 0; i < StoryMenuController.Rows; i++)
             {
                 string id = $"story_{i}";
-                bool hasStory = first + i < Stories.Length;
-                widget.SetElementVisible(id, hasStory);
-                if (hasStory)
-                {
-                    string label = Stories[first + i].Replace("\n\n", " · ").Replace('\n', ' ');
-                    widget.SetElementText(id, label);
-                }
+                int index = _stories.Index(i, Stories.Length);
+                widget.SetElementVisible(id, index >= 0);
+                if (index >= 0)
+                    widget.SetElementText(id, Stories[index].Replace("\n\n", " · ").Replace('\n', ' '));
             }
-
-            int pages = Math.Max(1, (Stories.Length + StoriesPerPage - 1) / StoriesPerPage);
-            widget.SetElementVisible("prev", _storyPage > 0);
-            widget.SetElementVisible("next", _storyPage + 1 < pages);
-            widget.SetElementText("story_page_number", $"{_storyPage + 1} / {pages}");
+            var page = _stories.Current(Stories.Length);
+            widget.SetElementVisible("prev", page.HasPrevious);
+            widget.SetElementVisible("next", page.HasNext);
+            widget.SetElementText("story_page_number", $"{page.Index + 1} / {page.Count}");
         }
 
         private void RefreshSaves(URuntimeJsonWidget widget)
         {
-            var saves = ServiceLocator.Instance.Get<SaveManager>();
+            var saves = Pal3Boot.Game.Saves;
             for (int slot = SaveManager.AutoSaveSlotIndex; slot <= SaveManager.ManualSlotCount; slot++)
                 RefreshSaveSlotRow(widget, saves, slot);
             RefreshSaveSelection(widget, saves);
@@ -705,7 +688,7 @@ namespace ManagedSharpDemo
 
         private void RefreshSaveSlotRow(URuntimeJsonWidget widget, SaveManager saves, int slot)
         {
-            string selection = slot == _selectedSaveSlot ? "> " : "";
+            string selection = slot == _slots.Selected ? "> " : "";
             using var summary = saves.SaveSlotExists(slot)
                 ? new FText($"{saves.GetSaveSlotLastWriteTime(slot):MM-dd HH:mm}")
                 : Pal3UiText.Get("save.empty", "空");
@@ -717,9 +700,9 @@ namespace ManagedSharpDemo
 
         private void RefreshSaveSelection(URuntimeJsonWidget widget, SaveManager saves)
         {
-            int slot = _selectedSaveSlot;
+            int slot = _slots.Selected;
             bool exists = saves.SaveSlotExists(slot);
-            bool canSave = CanWriteSelectedSlot;
+            bool canSave = _slots.CanWrite(slot, ActivePal3.Session.Story?.CanSave == true);
             using var name = GetSaveSlotName(slot);
             widget.SetElementTextValue("selected_slot_title", name);
             if (exists)
@@ -728,7 +711,7 @@ namespace ManagedSharpDemo
             else Pal3UiText.Set(widget, "selected_slot_status", "save.empty_slot", "空存档");
             widget.SetElementVisible("load_selected", exists);
             widget.SetElementVisible("save_selected", canSave);
-            if (_overwriteSlot == slot) Pal3UiText.Set(widget, "save_selected", "save.confirm", "确认覆盖存档");
+            if (_slots.Confirming) Pal3UiText.Set(widget, "save_selected", "save.confirm", "确认覆盖存档");
             else Pal3UiText.Set(widget, "save_selected", "save.write", "写入存档");
             widget.SetElementVisible("save_hint", !canSave);
             if (slot == SaveManager.AutoSaveSlotIndex)

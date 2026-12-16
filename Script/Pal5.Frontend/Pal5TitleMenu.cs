@@ -87,7 +87,10 @@ internal sealed class Pal5TitleMenu : IDisposable
         return data.Profile.ScriptedTitle ? (-480.15f, -362.05f, 1024f, 512f) : (-520.05f, -382f, 1024f, 512f);
     }
 
-    public static Pal5TitleMenu? Create(Pal5GameData data)
+    internal static string LogoAtlas(Pal5GameData data) =>
+        data.Profile.ScriptedTitle ? "EXW_BTJM_nvwoLOGO3@" : "EXJ_BTJM_nvwoLOGO3@";
+
+    public static Pal5TitleMenu? Create(Pal5GameData data, UTexture2D? hudLogo)
     {
         FVector2D viewport = UWidgetLayoutLibrary.ViewportSize;
         double dpi = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
@@ -150,7 +153,8 @@ internal sealed class Pal5TitleMenu : IDisposable
                 UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] title lights unavailable: {ex.Message}");
             }
         }
-        var logo = LoadAtlasRegion(data, prequel ? "EXW_BTJM_nvwoLOGO3@" : "EXJ_BTJM_nvwoLOGO3@", 0, 0, 1024, 512, owned);
+        // Borrow the HUD's session-owned logo. Only the fallback belongs to this menu.
+        var logo = hudLogo ?? LoadAtlasRegion(data, LogoAtlas(data), 0, 0, 1024, 512, owned);
         if (logo != null)
             AddImage("title_logo", logo, w / 2 + bounds.X * scale, h / 2 + bounds.Y * scale,
                 bounds.W * scale, bounds.H * scale);
@@ -303,6 +307,8 @@ internal sealed class Pal5TitleMenu : IDisposable
         ["fontSize"] = fontSize,
         ["wrap"] = true,
         ["color"] = color,
+        ["outlineSize"] = 2,
+        ["outlineColor"] = new JsonArray(0.02, 0.06, 0.08, 0.95),
         ["shadowOffset"] = new JsonArray(2, 2),
         ["shadowColor"] = new JsonArray(0, 0, 0, 0.8f),
     };

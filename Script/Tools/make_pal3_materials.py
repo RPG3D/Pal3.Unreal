@@ -1,9 +1,4 @@
-# Creates the PAL3 material family:
-#   M_Pal3Tex        - unlit opaque (emissive = tex*tint*shadow)
-#   M_Pal3Tex_Add    - unlit additive (light halos / additive effects)
-#   M_Pal3Tex_Alpha  - unlit translucent (alpha blended overlays / water)
-# All share the same parameter names (Pal3Tex, ShadowTex, TintColor, HasShadowTex,
-# ShadowExposure) so the managed material stub can rebind without caring which one.
+# Regenerates the PAL3 opaque, masked, additive and translucent materials.
 import unreal
 
 MAT_DIR = "/Game/PAL3"
@@ -26,57 +21,188 @@ def add_sprite_alpha_override(mat, tex, opacity):
         raise RuntimeError("Cannot connect the sprite alpha override")
 
 
-def add_local_light(mat, surface, tex):
-    def node(name, x, y):
-        return mel.create_material_expression(mat, getattr(unreal, "MaterialExpression" + name), x, y)
-
-    def link(source, target, slot, output=""):
-        if not mel.connect_material_expressions(source, output, target, slot):
-            raise RuntimeError(f"Cannot connect {source.get_name()} to {target.get_name()}.{slot}")
-
-    lamp = node("VectorParameter", -890, -1120)
-    lamp.set_editor_property("parameter_name", "LocalLight")
-    lamp.set_editor_property("default_value", unreal.LinearColor(0, 0, 0, 0))
-    world = node("WorldPosition", -890, -1290)
-    distance = node("Distance", -645, -1290)
-    link(world, distance, "A")
-    link(lamp, distance, "B", "RGB")
-    range_safe = node("Max", -645, -1120)
-    range_safe.set_editor_property("const_b", 1.0)
-    link(lamp, range_safe, "A", "A")
-    distance_safe = node("Max", -465, -1290)
-    distance_safe.set_editor_property("const_b", 1.0)
-    link(distance, distance_safe, "A")
-    fraction = node("Divide", -290, -1250)
-    link(distance_safe, fraction, "A")
-    link(range_safe, fraction, "B")
-    inverse = node("OneMinus", -105, -1250)
-    link(fraction, inverse, "")
-    falloff = node("Saturate", 60, -1250)
-    link(inverse, falloff, "")
-    squared = node("Multiply", 220, -1250)
-    link(falloff, squared, "A")
-    link(falloff, squared, "B")
-    warm = node("Constant3Vector", 200, -1080)
-    warm.set_editor_property("constant", unreal.LinearColor(0.22, 0.091, 0.025, 1))
-    light = node("Multiply", 420, -1250)
-    link(squared, light, "A")
-    link(warm, light, "B")
-    colored = node("Multiply", 610, -1120)
-    link(tex, colored, "A", "RGB")
-    link(light, colored, "B")
-    total = node("Add", 840, -800)
-    link(surface, total, "A")
-    link(colored, total, "B")
-    mel.connect_material_property(total, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+# The material collection is per world. Upload the .lgt once on scene load.
+MAX_LIGHTS = 16
+COLLECTION_NAME = "MPC_Pal3Lighting"
 
 
-def build(name, blend):
+def lighting_collection():
+    path = MAT_DIR + "/" + COLLECTION_NAME
+    params = unreal.EditorAssetLibrary.load_asset(path) if unreal.EditorAssetLibrary.does_asset_exist(path) else None
+    if params is None:
+        params = tools.create_asset(COLLECTION_NAME, MAT_DIR, unreal.MaterialParameterCollection,
+                                    unreal.MaterialParameterCollectionFactoryNew())
+    names = ["Scene"] + [f"{prefix}{i}" for i in range(MAX_LIGHTS) for prefix in ("Pos", "Light")]
+    names += [f"{prefix}{i}" for i in range(MAX_LIGHTS) for prefix in ("PropPos", "PropFlags")]
+    vectors = list(params.get_editor_property("vector_parameters"))
+    if [str(v.get_editor_property("parameter_name")) for v in vectors] != names[:len(vectors)]:
+        raise RuntimeError("Unexpected PAL3 lighting collection layout")
+    if len(vectors) < len(names):
+        for name in names[len(vectors):]:
+            v = unreal.CollectionVectorParameter()
+            v.set_editor_property("parameter_name", name)
+            v.set_editor_property("default_value", unreal.LinearColor(0, 0, 0, 0))
+            vectors.append(v)
+        params.set_editor_property("vector_parameters", vectors)
+        if not unreal.EditorAssetLibrary.save_loaded_asset(params):
+            raise RuntimeError("Cannot save PAL3 light collection")
+    return params, names
+
+
+def connect(source, output, target, pin):
+    if not mel.connect_material_expressions(source, output, target, pin):
+        raise RuntimeError(f"Cannot connect {source.get_name()} to {target.get_name()}.{pin}")
+
+
+def custom(mat, x, y, description, sources, code):
+    node = mel.create_material_expression(mat, unreal.MaterialExpressionCustom, x, y)
+    node.set_editor_property("description", description)
+    node.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    inputs = []
+    for name in sources:
+        pin = unreal.CustomInput()
+        pin.set_editor_property("input_name", name)
+        inputs.append(pin)
+    node.set_editor_property("inputs", inputs)
+    node.set_editor_property("code", code)
+    for name, (source, output) in sources.items():
+        connect(source, output, node, name)
+    return node
+
+
+def vertex_lighting(mat, mode, collection, names):
+    def node(cls, x, y):
+        return mel.create_material_expression(mat, cls, x, y)
+
+    args = {"Mode": (mode, ""),
+            "WorldPos": (node(unreal.MaterialExpressionWorldPosition, -1550, -970), ""),
+            "WorldN": (node(unreal.MaterialExpressionVertexNormalWS, -1550, -820), "")}
+    args["CenterWS"] = (node(unreal.MaterialExpressionObjectPositionWS, -1550, -670), "")
+    for i, key in enumerate(("Diffuse", "Ambient", "Emission")):
+        param = node(unreal.MaterialExpressionVectorParameter, -1650, -510 + i * 185)
+        param.set_editor_property("parameter_name", "Prop" + key)
+        args["Prop" + key] = (param, "RGB")
+    for i, name in enumerate(names):
+        param = node(unreal.MaterialExpressionCollectionParameter, -1600, 880 + i * 115)
+        param.set_editor_property("collection", collection)
+        param.set_editor_property("parameter_name", name)
+        args[name] = (param, "")
+    # Distances in UE cm. Pos.w = outer radius (0 = infinite), Light.w = inner.
+    # Use the nearest two sources at each vertex, then interpolate the clamped sum.
+    def inputs(prefix):
+        return ", ".join(f"{prefix}{i}" for i in range(MAX_LIGHTS))
+
+    code = """
+if (Mode < 1.5) return 1.0;
+float4 positions[COUNT] = {POSITIONS};
+float4 colors[COUNT] = {COLORS};
+float3 N = WorldN * rsqrt(max(dot(WorldN, WorldN), 1e-8));
+// CVD animated objects select by attenuated intensity at the object centre.
+// Each light supplies both ambient and diffuse, regardless of the POL light radius.
+if (Mode > 3.5) {
+    float4 propPositions[COUNT] = {PROP_POS};
+    float4 flags[COUNT] = {PROP_FLAGS};
+    float2 scores = 0;
+    int2 chosen = -1;
+    [loop] for (int p=0; p<(int)Scene.x; ++p) {
+        float d = distance(CenterWS, propPositions[p].xyz);
+        float4 info = flags[p];
+        float f = propPositions[p].w + d * (info.z + d * info.w);
+        float score = dot(colors[p].rgb, float3(1,1,1)) * info.x / max(f, 1.0);
+        if (score > scores.x) {
+            scores = float2(score, scores.x);
+            chosen = int2(p, chosen.x);
+        } else if (score > scores.y) {
+            scores.y = score;
+            chosen.y = p;
+        }
+    }
+    float3 base = 0.1 * PropAmbient + Scene.y * PropEmission;
+    float3 result = 0;
+    [unroll] for (int j=0; j<2; ++j) {
+        int p = chosen[j];
+        if (p < 0) continue;
+        float3 delta = propPositions[p].xyz - WorldPos;
+        float d = max(length(delta), 0.0001);
+        float4 info = flags[p];
+        float f = propPositions[p].w + d * (info.z + d * info.w);
+        float diffuse = saturate(dot(N, delta / d)) * info.x / max(f, 0.01);
+        result += base + colors[p].rgb * (info.y * PropAmbient + diffuse * PropDiffuse);
+    }
+    return saturate(chosen.x < 0 ? base : result);
+}
+float2 best = 1e30;
+int2 ids = -1;
+[loop] for (int i=0; i<(int)Scene.x; ++i) {
+    float3 d = positions[i].xyz - WorldPos;
+    float d2 = dot(d, d);
+    if (d2 < best.x) {
+        best = float2(d2, best.x);
+        ids = int2(i, ids.x);
+    } else if (d2 < best.y) {
+        best.y = d2;
+        ids.y = i;
+    }
+}
+float3 lightSum = Mode < 2.5 ? 0.55 : 0.10;
+[unroll] for (int k=0; k<2; ++k) {
+    int index = ids[k];
+    if (index < 0) continue;
+    float4 source = positions[index];
+    float4 radiance = colors[index];
+    float dist = sqrt(max(best[k], 1e-8));
+    float3 L = (source.xyz - WorldPos) / dist;
+    float edge = max(radiance.w, source.w * 0.85);
+    float att = source.w > 0 ? 1 - smoothstep(edge, max(edge + 0.001, source.w), dist) : 1;
+    lightSum += radiance.rgb * saturate(dot(N, L)) * att;
+}
+return saturate(lightSum);
+"""
+    code = code.replace("COUNT", str(MAX_LIGHTS)).replace("POSITIONS", inputs("Pos")).replace("COLORS", inputs("Light"))
+    code = code.replace("PROP_POS", inputs("PropPos")).replace("PROP_FLAGS", inputs("PropFlags"))
+    vertex = custom(mat, -1100, 1000, "GameBox vertex lights", args, code)
+    interp = node(unreal.MaterialExpressionVertexInterpolator, -620, 1000)
+    connect(vertex, "", interp, "")
+    return interp
+
+
+def surface_lighting(mat, tex, tint, collection, names):
+    def node(cls, x, y):
+        return mel.create_material_expression(mat, cls, x, y)
+
+    mode = node(unreal.MaterialExpressionScalarParameter, -1440, 580)
+    mode.set_editor_property("parameter_name", "LightingMode")
+    light = vertex_lighting(mat, mode, collection, names)
+    uv = node(unreal.MaterialExpressionTextureCoordinate, -1250, 80)
+    uv.set_editor_property("coordinate_index", 1)
+    shadow = node(unreal.MaterialExpressionTextureSampleParameter2D, -950, 80)
+    shadow.set_editor_property("parameter_name", "ShadowTex")
+    connect(uv, "", shadow, "UVs")
+    # OpenPAL3 multiplies UNORM samples. UE automatically decodes sRGB textures
+    # and expects linear emissive. Keep the modulation in the original space.
+    final = custom(mat, -340, -220, "GameBox diffuse and baked lighting", {
+        "Albedo": (tex, "RGB"), "Baked": (shadow, "RGB"), "TintRGB": (tint, "RGB"),
+        "Mode": (mode, ""), "Lighting": (light, "")
+    }, """
+if (Mode >= 0 && Mode < 0.5) return Albedo * TintRGB;
+float3 encoded = lerp(12.92 * Albedo, 1.055 * pow(max(Albedo, 0.0), 1.0/2.4) - 0.055, step(0.0031308, Albedo));
+// Fire sprites are added in display space in GameBox. Retain their low-intensity fringe.
+if (Mode < 0) return encoded * TintRGB;
+float3 lm = lerp(12.92 * Baked, 1.055 * pow(max(Baked, 0.0), 1.0/2.4) - 0.055, step(0.0031308, Baked));
+float3 rgb = saturate(encoded * (Mode < 1.5 ? lm * (1.5 * 1.333) : Lighting));
+return TintRGB * lerp(rgb / 12.92, pow((rgb + 0.055) / 1.055, 2.4), step(0.04045, rgb));
+""")
+    if not mel.connect_material_property(final, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR):
+        raise RuntimeError("Cannot connect PAL3 emissive")
+
+
+def build(name, blend, collection, names):
     path = MAT_DIR + "/" + name
     if unreal.EditorAssetLibrary.does_asset_exist(path):
-        unreal.EditorAssetLibrary.delete_asset(path)
-
-    mat = tools.create_asset(name, MAT_DIR, unreal.Material, None)
+        mat = unreal.EditorAssetLibrary.load_asset(path)
+        mel.delete_all_material_expressions(mat)
+    else:
+        mat = tools.create_asset(name, MAT_DIR, unreal.Material, None, unreal.MaterialFactoryNew())
     if mat is None:
         raise RuntimeError("create_asset failed: " + name)
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
@@ -94,47 +220,7 @@ def build(name, blend):
     tint.set_editor_property("parameter_name", "TintColor")
     tint.set_editor_property("default_value", unreal.LinearColor(1.0, 1.0, 1.0, 1.0))
 
-    shadow = expr(unreal.MaterialExpressionTextureSampleParameter2D, -950, 50)
-    shadow.set_editor_property("parameter_name", "ShadowTex")
-
-    uv1 = expr(unreal.MaterialExpressionTextureCoordinate, -1150, 50)
-    uv1.set_editor_property("coordinate_index", 1)
-    mel.connect_material_expressions(uv1, "", shadow, "UVs")
-
-    has_shadow = expr(unreal.MaterialExpressionScalarParameter, -950, 350)
-    has_shadow.set_editor_property("parameter_name", "HasShadowTex")
-    has_shadow.set_editor_property("default_value", 0.0)
-
-    exposure = expr(unreal.MaterialExpressionScalarParameter, -1150, 500)
-    exposure.set_editor_property("parameter_name", "ShadowExposure")
-    exposure.set_editor_property("default_value", 0.4)
-
-    one = expr(unreal.MaterialExpressionConstant, -1150, 650)
-    one.set_editor_property("r", 1.0)
-
-    one_minus = expr(unreal.MaterialExpressionSubtract, -950, 600)
-    mel.connect_material_expressions(one, "", one_minus, "A")
-    mel.connect_material_expressions(exposure, "", one_minus, "B")
-
-    shadow_scaled = expr(unreal.MaterialExpressionDivide, -720, 300)
-    mel.connect_material_expressions(shadow, "RGB", shadow_scaled, "A")
-    mel.connect_material_expressions(one_minus, "", shadow_scaled, "B")
-
-    shadow_factor = expr(unreal.MaterialExpressionLinearInterpolate, -500, 300)
-    mel.connect_material_expressions(one, "", shadow_factor, "A")
-    mel.connect_material_expressions(shadow_scaled, "", shadow_factor, "B")
-    mel.connect_material_expressions(has_shadow, "", shadow_factor, "Alpha")
-
-    base_tint = expr(unreal.MaterialExpressionMultiply, -700, -350)
-    mel.connect_material_expressions(tex, "RGB", base_tint, "A")
-    mel.connect_material_expressions(tint, "RGB", base_tint, "B")
-
-    final = expr(unreal.MaterialExpressionMultiply, -250, -50)
-    mel.connect_material_expressions(base_tint, "", final, "A")
-    mel.connect_material_expressions(shadow_factor, "", final, "B")
-    mel.connect_material_property(final, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
-    if blend != unreal.BlendMode.BLEND_ADDITIVE:
-        add_local_light(mat, final, tex)
+    surface_lighting(mat, tex, tint, collection, names)
 
     if blend == unreal.BlendMode.BLEND_MASKED:
         mat.set_editor_property("opacity_mask_clip_value", 0.3)
@@ -149,6 +235,21 @@ def build(name, blend):
         mel.connect_material_expressions(tint, "A", opacity, "B")
         if blend == unreal.BlendMode.BLEND_ADDITIVE:
             add_sprite_alpha_override(mat, tex, opacity)
+        elif blend == unreal.BlendMode.BLEND_TRANSLUCENT:
+            # shadow.tga is a display-space destination multiplier in R (24-bit)
+            # or A (32-bit). UE has decoded RGB into linear space, but not alpha.
+            # Black at opacity 1 - mask performs the multiply on a translucent quad.
+            use_mask = expr(unreal.MaterialExpressionScalarParameter, -740, 650)
+            use_mask.set_editor_property("parameter_name", "RoleShadow")
+            opacity = custom(mat, -310, 590, "Role shadow mask", {
+                "MaskMode": (use_mask, ""), "Grey": (tex, "R"), "AlphaMask": (tex, "A"),
+                "BaseOpacity": (opacity, "")
+            }, """
+if (MaskMode < 0.5) return BaseOpacity;
+float m = AlphaMask <= 0.04045 ? AlphaMask / 12.92 : pow((AlphaMask + 0.055) / 1.055, 2.4);
+return 1 - (MaskMode > 1.5 ? m : Grey);
+""")
+            opacity.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT1)
         mel.connect_material_property(opacity, "", unreal.MaterialProperty.MP_OPACITY)
 
     mel.recompile_material(mat)
@@ -158,7 +259,7 @@ def build(name, blend):
 
 
 if __name__ == "__main__":
-    build("M_Pal3Tex", unreal.BlendMode.BLEND_OPAQUE)
-    build("M_Pal3Tex_Add", unreal.BlendMode.BLEND_ADDITIVE)
-    build("M_Pal3Tex_Alpha", unreal.BlendMode.BLEND_TRANSLUCENT)
-    build("M_Pal3Tex_Masked", unreal.BlendMode.BLEND_MASKED)
+    collection, names = lighting_collection()
+    for suffix, blend in [("", unreal.BlendMode.BLEND_OPAQUE), ("_Masked", unreal.BlendMode.BLEND_MASKED),
+                          ("_Alpha", unreal.BlendMode.BLEND_TRANSLUCENT), ("_Add", unreal.BlendMode.BLEND_ADDITIVE)]:
+        build("M_Pal3Tex" + suffix, blend, collection, names)

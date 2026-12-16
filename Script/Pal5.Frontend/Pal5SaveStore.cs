@@ -1,52 +1,36 @@
 namespace ManagedSharpDemo;
 
-using Pal4.Core.Game;
+using Pal.UI;
 using Pal5.Core.Game;
+using Pal5.Runtime;
 using System.Text.Json;
 using UnrealSharp.SharpDemo;
 
-internal sealed class Pal5SaveStore(Pal5GameData data)
+internal sealed class Pal5SaveStore(Pal5GameData data) : IPal5SaveFiles
 {
-    public const int ManualSlots = 20;
     private readonly string _directory = Path.Combine(UProjectFileLibrary.SavedDirectory,
         data.Profile.GameId.ToUpperInvariant() + "Saves");
 
-    private string Slot(int slot)
-    {
-        if (slot is < 0 or > ManualSlots) throw new ArgumentOutOfRangeException(nameof(slot));
-        return Path.Combine(_directory, $"slot_{slot}.json");
-    }
+    public bool Exists(string name) => UProjectFileLibrary.FileExists(Path.Combine(_directory, name));
 
-    public bool Exists(int slot) => UProjectFileLibrary.FileExists(Slot(slot));
+    public string Read(string name) =>
+        UProjectFileLibrary.ReadText(Path.Combine(_directory, name), out string json)
+            ? json : throw new IOException("存档不存在或无法读取。");
 
-    public Pal5Save Read(int slot)
+    public void WriteAtomic(string name, string text)
     {
-        if (!UProjectFileLibrary.ReadText(Slot(slot), out var json))
-            throw new IOException("存档不存在或无法读取。");
-        return Pal5Save.Parse(data, json);
-    }
-
-    public void Write(int slot, Pal5Save snapshot)
-    {
-        if (!UProjectFileLibrary.WriteTextAtomic(Slot(slot), snapshot.Serialize()))
+        if (!UProjectFileLibrary.WriteTextAtomic(Path.Combine(_directory, name), text))
             throw new IOException("写入存档失败，请检查可用空间。");
-    }
-
-    public string Describe(Pal5Save save)
-    {
-        string map = data.Config.MapName(save.Map) ?? data.Maps.Find(save.Map)?.DisplayName ?? $"地图 {save.Map}";
-        string quest = data.Config.QuestName(save.MainQuest) ?? $"剧情 {save.Progress}";
-        return $"{quest} · {map} · {save.SavedUtc.ToLocalTime():yyyy.MM.dd HH:mm}";
     }
 
     private string SettingsFile => Path.Combine(_directory, "audio.json");
 
-    public Pal4AudioSettings ReadAudio()
+    public AudioLevels ReadAudio()
     {
         try
         {
             if (UProjectFileLibrary.ReadText(SettingsFile, out var json) &&
-                JsonSerializer.Deserialize<Pal4AudioSettings>(json) is { } settings)
+                JsonSerializer.Deserialize<AudioLevels>(json) is { } settings)
             {
                 settings.Clamp();
                 return settings;
@@ -56,6 +40,6 @@ internal sealed class Pal5SaveStore(Pal5GameData data)
         return new();
     }
 
-    public bool WriteAudio(Pal4AudioSettings settings) =>
+    public bool WriteAudio(AudioLevels settings) =>
         UProjectFileLibrary.WriteTextAtomic(SettingsFile, JsonSerializer.Serialize(settings));
 }

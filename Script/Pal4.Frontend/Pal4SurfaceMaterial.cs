@@ -7,6 +7,15 @@ namespace ManagedSharpDemo;
 
 internal static class Pal4SurfaceMaterial
 {
+    private static readonly FName UvScale = new("UvScale");
+    private static readonly FName UvOffset = new("UvOffset");
+
+    internal static void SetUv(UMaterialInstanceDynamic material, Pal4UvKey key)
+    {
+        material.SetVectorParameterValue(UvScale, new FLinearColor(key.ScaleX, key.ScaleY, 0, 0));
+        material.SetVectorParameterValue(UvOffset, new FLinearColor(key.OffsetX, key.OffsetY, 0, 0));
+    }
+
     private static readonly FName Diffuse = new("Diffuse");
     private static readonly FName Lightmap = new("Lightmap");
     private static readonly FName LightmapEnabled = new("LightmapEnabled");

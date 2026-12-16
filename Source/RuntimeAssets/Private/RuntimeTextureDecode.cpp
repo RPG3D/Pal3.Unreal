@@ -56,13 +56,14 @@ namespace
 			return Pitch > 0 && int64(Pitch)*H <= Length;
 		}
 
-		bool CanUpload(const FCapabilities& Caps, int32 Length, TArray<int32>& Offsets) const
+		bool CanUpload(const FCapabilities& Caps, int32 Length, bool bTopOnly, TArray<int32>& Offsets) const
 		{
-			if (!Block || W % 4 || H % 4 || Mips < 2 ||
-				Mips > 1 + int32(FMath::FloorLog2(uint32(FMath::Max(W,H))))) return false;
+			if (!Block || W % 4 || H % 4) return false;
+			if (!bTopOnly && (Mips < 2 ||
+				Mips > 1 + int32(FMath::FloorLog2(uint32(FMath::Max(W,H)))))) return false;
 			if (!(Format == PF_DXT1 ? Caps.BC1 : Format == PF_DXT3 ? Caps.BC2 : Caps.BC3)) return false;
 			int32 Offset = 128;
-			for (int32 I = 0; I < Mips; ++I)
+			for (int32 I = 0; I < (bTopOnly ? 1 : Mips); ++I)
 			{
 				int32 MW = FMath::Max(1, W >> I), MH = FMath::Max(1, H >> I);
 				int32 Size = ((MW+3)/4) * ((MH+3)/4) * Block;
@@ -298,7 +299,7 @@ bool Decode(TArray<uint8>&& File, bool bTga, const FRuntimeTextureOptions& Opt,
 			int64(Rect.Width()) * Rect.Height() > 16777216) return false;
 		Info.Width = Rect.Width(); Info.Height = Rect.Height();
 		if (Opt.bAllowCompressed && !Opt.bEncodeLinear && !Opt.bBlackMask &&
-			Rect.Size() == FIntPoint(S.W,S.H) && S.CanUpload(Caps,File.Num(),Out.Offsets))
+			Rect.Size() == FIntPoint(S.W,S.H) && S.CanUpload(Caps,File.Num(),Opt.bTopMipOnly,Out.Offsets))
 		{
 			ReadBlocks(S,Rect,nullptr,Info);
 			// UE maps PF_DXT1 to BC1_RGB on Vulkan, which loses punch-through alpha.
@@ -306,7 +307,7 @@ bool Decode(TArray<uint8>&& File, bool bTga, const FRuntimeTextureOptions& Opt,
 			{
 				Out.Format = S.Format;
 				Out.Blocks = MoveTemp(File);
-				Info.MipCount = S.Mips;
+				Info.MipCount = Out.Offsets.Num() - 1;
 				Info.bBlockCompressed = true;
 				return true;
 			}
@@ -338,17 +339,17 @@ bool Decode(TArray<uint8>&& File, bool bTga, const FRuntimeTextureOptions& Opt,
 	}
 	Alpha.Finish(Info);
 	Info.bTransparentCorner = Pixels.Last().A == 0;
-	BuildMips(MoveTemp(Image), Out);
+	BuildMips(MoveTemp(Image), Out, Opt.bTopMipOnly);
 	return true;
 }
 
-void BuildMips(FImage&& Image, FPrepared& Out)
+void BuildMips(FImage&& Image, FPrepared& Out, bool bTopOnly)
 {
 	Out.Info.Width = Image.SizeX;
 	Out.Info.Height = Image.SizeY;
 	Out.Format = PF_B8G8R8A8;
 	Out.Images.Add(MoveTemp(Image));
-	while (Out.Images.Last().SizeX > 1 || Out.Images.Last().SizeY > 1)
+	while (!bTopOnly && (Out.Images.Last().SizeX > 1 || Out.Images.Last().SizeY > 1))
 	{
 		const FImage& Prev = Out.Images.Last();
 		FImage Next;

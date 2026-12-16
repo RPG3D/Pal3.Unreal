@@ -65,6 +65,25 @@ bool FRuntimeTextureDecodeTest::RunTest(const FString&)
 	Opt.bAllowCompressed = true;
 	TestTrue(TEXT("incomplete chain regenerates"), Decode(MoveTemp(Short), false, Opt, Supported, Result) &&
 		Result.Info.MipCount == 3 && !Result.Info.bBlockCompressed);
+	FRuntimeTextureOptions TopOnly;
+	TopOnly.bTopMipOnly = true;
+	TopOnly.bAllowCompressed = true;
+	auto Single = Block(5);
+	Single[28] = 1;
+	Single.SetNum(144);
+	TestTrue(TEXT("single level BC direct from memory"), Decode(TArray<uint8>(Single), false, TopOnly, Supported, Result) &&
+		Result.Info.bBlockCompressed && Result.Info.MipCount == 1 && Result.Offsets.Num() == 2);
+	TestTrue(TEXT("ignore lower levels on request"), Decode(Block(3), false, TopOnly, Supported, Result) &&
+		Result.Info.bBlockCompressed && Result.Info.MipCount == 1 && Result.Offsets.Last() == 144);
+	TestTrue(TEXT("single level RGBA fallback"), Decode(Block(1), false, TopOnly, {}, Result) &&
+		!Result.Info.bBlockCompressed && Result.Info.MipCount == 1 && Result.Images.Num() == 1);
+	FRuntimeTextureInfo MemoryInfo;
+	UTexture2D* MemoryTexture = URuntimeTextureLibrary::LoadDDSFromBytes(MoveTemp(Single), TopOnly, MemoryInfo);
+	TestTrue(TEXT("memory upload"), MemoryTexture && MemoryInfo.Width == 4 && MemoryInfo.MipCount == 1);
+	URuntimeTextureLibrary::ReleaseTexture(MemoryTexture);
+	TestTrue(TEXT("invalid memory clears metadata"), !URuntimeTextureLibrary::LoadDDSFromBytes({}, TopOnly, MemoryInfo)
+		&& MemoryInfo.Width == 0 && MemoryInfo.MipCount == 0);
+
 	TArray<uint8> Tga;
 	Tga.SetNumZeroed(22);
 	Tga[2] = 10; Tga[12] = 2; Tga[14] = 2; Tga[16] = 24;

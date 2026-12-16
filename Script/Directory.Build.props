@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <!-- Paired game projects share sources, with independent NuGet/compiler intermediates. -->
+    <!-- Keep project intermediates separate, including the two shared-source plugin regression projects. -->
     <BaseIntermediateOutputPath>obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
     <DefaultItemExcludes>$(DefaultItemExcludes);$(MSBuildProjectDirectory)/obj/**;$(MSBuildProjectDirectory)/bin/**</DefaultItemExcludes>
   </PropertyGroup>

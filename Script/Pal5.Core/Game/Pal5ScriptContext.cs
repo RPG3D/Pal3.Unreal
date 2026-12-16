@@ -76,6 +76,7 @@ namespace Pal5.Core.Game
         public int Side { get; init; }
         public int Expression { get; init; }
         public float FontSize { get; init; } = 18f;
+        // Retained for existing host adapters. ui.Message now raises MessageRequested.
         public bool IsMessage { get; init; }
         public float Duration { get; init; }
     }
@@ -230,6 +231,7 @@ namespace Pal5.Core.Game
         public event Action<double>? MusicFadeOutRequested;
         public event Action<int, float>? SoundRequested;
         public event Action<int, float>? SoundLoopRequested;
+        public event Action<IReadOnlyList<Pal5TextRun>>? MessageRequested;
         public event Action<int>? VoiceRequested;
         public event Action? VoiceStopRequested;
         public event Action<int>? MovieRequested;
@@ -1583,21 +1585,25 @@ namespace Pal5.Core.Game
         public void UiMessageById(double stringId)
         {
             int id = (int)stringId;
-            UiMessage(Data.Config.String(id) ?? id.ToString());
+            PublishMessage(Data.Config.String(id) ?? id.ToString());
         }
 
         public void UiMessage(string text)
         {
-            LastMessage = CleanDialogMarkup(text);
-            Dialog = new Pal5DialogState
-            {
-                Text = text,
-                VisibleText = LastMessage,
-                FontSize = DialogFontSize,
-                IsMessage = true,
-            };
-            DialogsShown++;
-            _dialogTimer = 0f;
+            // Some scripts quote str.xml IDs. Preserve literal text (including
+            // unknown numbers) and never interpret the resolved string twice.
+            if (int.TryParse(text, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out int id))
+                text = Data.Config.String(id) ?? text;
+            PublishMessage(text);
+        }
+
+        private void PublishMessage(string text)
+        {
+            // ui.Message is a transient notification, independent of the Lua dialog wait.
+            var runs = Pal5TextRun.Parse(text);
+            LastMessage = string.Concat(runs.Select(run => run.Text));
+            if (LastMessage.Length > 0) MessageRequested?.Invoke(runs);
         }
 
         public string? LastMessage { get; private set; }
@@ -1887,39 +1893,8 @@ namespace Pal5.Core.Game
             return facing.LengthSquared() > 1e-6f ? Vector2.Normalize(facing) : new Vector2(0f, -1f);
         }
 
-        public static string CleanDialogMarkup(string text)
-        {
-            var result = new System.Text.StringBuilder(text.Length);
-            for (int i = 0; i < text.Length; i++)
-            {
-                // PAL5 stores colour overrides as either 0x01 0x02 ... | or
-                // the literal four characters  \1\2 ... | . Strip both.
-                int command = -1;
-                if (text[i] == '\u0001' && i + 1 < text.Length && text[i + 1] == '\u0002') command = i + 2;
-                else if (text[i] == '\\' && i + 3 < text.Length && text[i + 1] == '1' &&
-                         text[i + 2] == '\\' && text[i + 3] == '2') command = i + 4;
-                if (command >= 0)
-                {
-                    int end = text.IndexOf('|', command);
-                    if (end >= 0)
-                    {
-                        i = end;
-                        continue;
-                    }
-                }
-
-                // str.xml represents a line break with two literal characters.
-                // Preserve existing newlines and unrelated backslash sequences.
-                if (text[i] == '\\' && i + 1 < text.Length && text[i + 1] == 'n')
-                {
-                    result.Append('\n');
-                    i++;
-                    continue;
-                }
-                result.Append(text[i]);
-            }
-
-            return result.ToString();
-        }
+        public static string CleanDialogMarkup(string text) =>
+            text.AsSpan().IndexOfAny('\\', '\u0001') < 0
+                ? text : string.Concat(Pal5TextRun.Parse(text).Select(run => run.Text));
     }
 }

@@ -119,6 +119,18 @@ UTexture2D* URuntimeTextureLibrary::LoadDDS(const FString& Path, FRuntimeTexture
 	return RuntimeTexture::Upload(RuntimeTexture::Read(Path, false, Options, RuntimeTexture::Capabilities()), Info);
 }
 
+UTexture2D* URuntimeTextureLibrary::LoadDDSFromBytes(TArray<uint8> Bytes, FRuntimeTextureOptions Options, FRuntimeTextureInfo& Info)
+{
+	check(IsInGameThread());
+	TRACE_CPUPROFILER_EVENT_SCOPE(RuntimeTexture_LoadDDSFromBytes);
+	Info = {};
+	RuntimeTexture::FPrepared Prepared;
+	if (Bytes.Num() > 128 * 1024 * 1024 ||
+		!RuntimeTexture::Decode(MoveTemp(Bytes), false, Options, RuntimeTexture::Capabilities(), Prepared))
+		return nullptr;
+	return RuntimeTexture::Upload(Prepared, Info);
+}
+
 UTexture2D* URuntimeTextureLibrary::LoadDDSAtlas(const FString& Path, const TArray<FVector4>& Regions,
 	uint8 MinAlpha, int32 Padding, TArray<FVector4>& Bounds, FRuntimeTextureInfo& Info)
 {

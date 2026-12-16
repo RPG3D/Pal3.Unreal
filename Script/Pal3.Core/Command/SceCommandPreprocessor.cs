@@ -12,16 +12,30 @@ namespace Pal3.Core.Command
     using System.Runtime.Serialization;
     using Contract.Constants;
 
+    /// <summary>
+    /// Interface for a command preprocessor that can modify a command before it is executed.
+    /// </summary>
+    public interface ISceCommandPreprocessor
+    {
+        /// <summary>
+        /// Processes the given command before it is executed.
+        /// </summary>
+        /// <param name="command">The command to process.</param>
+        /// <param name="currentPlayerActorId">The ID of the current player actor.</param>
+        public void Process(ICommand command, int currentPlayerActorId);
+    }
+
     public sealed class SceCommandPreprocessor : ISceCommandPreprocessor
     {
         private bool _isInitialized = false;
         private readonly Dictionary<Type, PropertyInfo[]> _sceCommandToActorIdPropertiesCache = new();
 
-        public void Init()
+        public void Init(params Assembly[] assemblies)
         {
             if (_isInitialized) return;
 
-            IEnumerable<Type> commandTypes = AppDomain.CurrentDomain.GetAssemblies()
+            if (assemblies.Length == 0) assemblies = new[] { typeof(ICommand).Assembly };
+            IEnumerable<Type> commandTypes = assemblies
                 .SelectMany(assembly => assembly.GetTypes())
                 .Where(t => t.IsClass && t.GetInterfaces().Contains(typeof(ICommand)));
 

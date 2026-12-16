@@ -6,15 +6,33 @@
 namespace Pal3.Core.Command
 {
     using System;
+    using System.Reflection;
     using System.Collections.Generic;
     using System.Linq;
-    using System.Reflection;
     using System.Runtime.Serialization;
 
-    public sealed class SceCommandTypeResolver : ISceCommandTypeResolver
+    public sealed record SceCommandLayout(Type Type, PropertyInfo[] Arguments);
+
+    /// <summary>
+    /// Interface for resolving the type of a SceCommand based on its ID and user variable mask.
+    /// </summary>
+    public interface ISceCommandTypeResolver
     {
-        private static bool _isInitialized;
-        private static readonly Dictionary<uint, Type> SceCommandTypeCache = new ();
+        /// <summary>
+        /// Get SceCommand Type for the given command id.
+        /// </summary>
+        /// <param name="commandId">SceCommand Id</param>
+        /// <param name="userVariableMask">User variable mask</param>
+        /// <returns>Type of the command, null if not found</returns>
+        SceCommandLayout? Resolve(ushort commandId, ushort userVariableMask);
+    }
+
+    public sealed class SceCommandTypeResolver(Pal3Profile profile) : ISceCommandTypeResolver
+    {
+        private bool _isInitialized;
+        // The same opcode can have a different layout (e.g. 145 has two or four i32s).
+        // Compute the variable mask only after filtering the ordered properties.
+        private readonly Dictionary<uint, SceCommandLayout> _commands = new();
 
         public void Init()
         {
@@ -27,20 +45,20 @@ namespace Pal3.Core.Command
 
             foreach (Type commandType in commandTypes)
             {
-                if (commandType.GetCustomAttribute(typeof(SceCommandAttribute)) is SceCommandAttribute attribute)
+                if (profile.Supports(commandType) && commandType.GetCustomAttribute<SceCommandAttribute>() is { } attribute)
                 {
-                    ushort userVariableMask = CalculateUserVariableMask(commandType);
+                    var properties = commandType.GetProperties().Where(profile.Supports).ToArray();
+                    ushort userVariableMask = CalculateUserVariableMask(commandType, properties);
                     uint hashCode = GetHashCode(attribute.CommandId, userVariableMask);
-                    SceCommandTypeCache[hashCode] = commandType;
+                    _commands.Add(hashCode, new(commandType, properties));
                 }
             }
 
             _isInitialized = true;
         }
 
-        private static ushort CalculateUserVariableMask(Type commandType)
+        private static ushort CalculateUserVariableMask(Type commandType, PropertyInfo[] propertyInfos)
         {
-            PropertyInfo[] propertyInfos = commandType.GetProperties();
 
             ushort userVariableMask = 0;
             for (int i = 0; i < propertyInfos.Length; i++)
@@ -78,7 +96,7 @@ namespace Pal3.Core.Command
         /// <param name="commandId">SceCommand Id</param>
         /// <param name="userVariableMask">User variable mask</param>
         /// <returns>Type of the command, null if not found</returns>
-        public Type GetType(ushort commandId, ushort userVariableMask)
+        public SceCommandLayout? Resolve(ushort commandId, ushort userVariableMask)
         {
             if (!_isInitialized)
             {
@@ -88,7 +106,7 @@ namespace Pal3.Core.Command
             }
 
             uint hashCode = GetHashCode(commandId, userVariableMask);
-            return SceCommandTypeCache.GetValueOrDefault(hashCode);
+            return _commands.GetValueOrDefault(hashCode);
         }
     }
 }

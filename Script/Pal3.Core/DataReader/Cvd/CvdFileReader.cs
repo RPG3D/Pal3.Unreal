@@ -14,7 +14,7 @@ namespace Pal3.Core.DataReader.Cvd
 
     public sealed class CvdFileReader : IFileReader<CvdFile>
     {
-        public CvdFile Read(IBinaryReader reader, int codepage)
+        public CvdFile Read(GameBoxReader reader, int codepage)
         {
             char[] header = reader.ReadChars(4);
             string headerStr = new (header);
@@ -37,7 +37,7 @@ namespace Pal3.Core.DataReader.Cvd
             return new CvdFile(animationDuration, rootNodes.ToArray());
         }
 
-        private static void ReadGeometryNodes(IBinaryReader reader,
+        private static void ReadGeometryNodes(GameBoxReader reader,
             float version,
             List<CvdGeometryNode> rootNodes,
             ref float animationDuration,
@@ -64,7 +64,7 @@ namespace Pal3.Core.DataReader.Cvd
             rootNodes.Add(parentNode);
         }
 
-        private static CvdGeometryNode ReadGeometryNode(IBinaryReader reader,
+        private static CvdGeometryNode ReadGeometryNode(GameBoxReader reader,
             float version,
             ref float animationDuration,
             int codepage)
@@ -115,7 +115,7 @@ namespace Pal3.Core.DataReader.Cvd
             };
         }
 
-        private static (CvdAnimationKeyType, byte[])[] ReadAnimationKeyInfo(IBinaryReader reader, int size)
+        private static (CvdAnimationKeyType, byte[])[] ReadAnimationKeyInfo(GameBoxReader reader, int size)
         {
             int numberOfKeys = reader.ReadInt32();
             (CvdAnimationKeyType, byte[])[] keyInfos = new (CvdAnimationKeyType, byte[])[numberOfKeys];
@@ -130,7 +130,7 @@ namespace Pal3.Core.DataReader.Cvd
             return keyInfos;
         }
 
-        private static CvdAnimationPositionKeyFrame[] ReadPositionAnimationKeyInfo(IBinaryReader reader, int size)
+        private static CvdAnimationPositionKeyFrame[] ReadPositionAnimationKeyInfo(GameBoxReader reader, int size)
         {
             (CvdAnimationKeyType, byte[])[] frameInfos = ReadAnimationKeyInfo(reader, size);
             CvdAnimationPositionKeyFrame[] positionKeyFrames = new CvdAnimationPositionKeyFrame[frameInfos.Length];
@@ -180,7 +180,7 @@ namespace Pal3.Core.DataReader.Cvd
             return positionKeyFrames;
         }
 
-        private static CvdAnimationRotationKeyFrame[] ReadRotationAnimationKeyInfo(IBinaryReader reader, int size)
+        private static CvdAnimationRotationKeyFrame[] ReadRotationAnimationKeyInfo(GameBoxReader reader, int size)
         {
             (CvdAnimationKeyType, byte[])[] frameInfos = ReadAnimationKeyInfo(reader, size);
             CvdAnimationRotationKeyFrame[] rotationKeyFrames = new CvdAnimationRotationKeyFrame[frameInfos.Length];
@@ -237,7 +237,7 @@ namespace Pal3.Core.DataReader.Cvd
             return rotationKeyFrames;
         }
 
-        private static CvdAnimationScaleKeyFrame[] ReadScaleAnimationKeyInfo(IBinaryReader reader, int size)
+        private static CvdAnimationScaleKeyFrame[] ReadScaleAnimationKeyInfo(GameBoxReader reader, int size)
         {
             (CvdAnimationKeyType, byte[])[] frameInfos = ReadAnimationKeyInfo(reader, size);
             CvdAnimationScaleKeyFrame[] scaleKeyFrames = new CvdAnimationScaleKeyFrame[frameInfos.Length];
@@ -290,7 +290,7 @@ namespace Pal3.Core.DataReader.Cvd
             return scaleKeyFrames;
         }
 
-        private static CvdMesh ReadMesh(IBinaryReader reader, float version, int codepage)
+        private static CvdMesh ReadMesh(GameBoxReader reader, float version, int codepage)
         {
             int numberOfFrames = reader.ReadInt32();
             int numberOfVertices = reader.ReadInt32();
@@ -341,7 +341,14 @@ namespace Pal3.Core.DataReader.Cvd
             };
         }
 
-        private static CvdMeshSection ReadMeshSection(IBinaryReader reader,
+        private static Color ReadMaterialColor(GameBoxReader reader)
+        {
+            // Packed D3DCOLOR (ARGB) is stored as B, G, R, A in the CVD byte stream.
+            var c = reader.ReadColor32();
+            return new Color32(c.B, c.G, c.R, c.A);
+        }
+
+        private static CvdMeshSection ReadMeshSection(GameBoxReader reader,
             float version,
             CvdVertex[][] allFrameVertices,
             int codepage)
@@ -350,10 +357,10 @@ namespace Pal3.Core.DataReader.Cvd
 
             GameBoxMaterial material = new ()
             {
-                Diffuse = (Color)reader.ReadColor32(),
-                Ambient = (Color)reader.ReadColor32(),
-                Specular = (Color)reader.ReadColor32(),
-                Emissive = (Color)reader.ReadColor32(),
+                Diffuse = ReadMaterialColor(reader),
+                Ambient = ReadMaterialColor(reader),
+                Specular = ReadMaterialColor(reader),
+                Emissive = ReadMaterialColor(reader),
                 SpecularPower = reader.ReadSingle(),
                 TextureFileNames = new [] { reader.ReadString(64, codepage) }
             };

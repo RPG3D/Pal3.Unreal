@@ -86,11 +86,8 @@ namespace Pal3.Core.Contract.Enums
     {
         AutoTrigger                   =  0,   // 自动触发点
         Shakeable                     =  1,   // 碰到后摇晃的物品
-        #if PAL3
         Collidable                    =  2,   // 碰到后翻倒的物品(仙三独有)
-        #elif PAL3A
         ElementSwitch                 =  2,   // 五灵开关 (可触发其他机关,外传独有)
-        #endif
         Arrow                         =  3,   // 飞箭类 (霹雳堂总舵飞剑)
         FallableWeapon                =  4,   // 落下的伤害物体 (冰棱)
         MovableCarrier                =  5,   // 移动浮板 (固定速度和路线往复移动,可载人)
@@ -119,11 +116,8 @@ namespace Pal3.Core.Contract.Enums
         Collectable                   = 24,   // 可以拣起的道具 (通用参数[0]:得到物品的数据库ID)
         General                       = 25,   // 普通物品
         RareChest                     = 26,   // 迷宫大宝箱
-        #if PAL3
         WishPool                      = 27,   // 许愿池(仙三独有)
-        #elif PAL3A
         ToggleSwitch                  = 27,   // 普通开关的变种(可触发其他机关,外传独有)
-        #endif
         ColdWeapon                    = 28,   // (M24)剑或锤
         GravitySwitch                 = 29,   // 重力机关（乌龟,仙三独有）
         ElevatorDoor                  = 30,   // 升降机关门(仙三独有)
@@ -154,5 +148,53 @@ namespace Pal3.Core.Contract.Enums
         ThreePhaseSwitch              = 55,   // 三相开关
         MushroomBridge                = 56,   // 蘑菇桥
         SectorBridge                  = 59,   // 扇型桥
+    }
+
+    // OG game rendering state constants
+    public enum RenderingState
+    {
+        Gameplay         = 0,     // 游戏
+        WorldMap         = 13,    // 大地图
+        MonsterCatalogue = 17,    // 降妖谱
+    }
+
+    [System.Serializable]
+    public enum ActorEmojiType
+    {
+        None = 0,
+        Sleepy,     // 睡
+        Shock,      // 惊
+        Doubt,      // 疑
+        Anger,      // 怒
+        Happy,      // 喜
+        Heart,      // 心
+        Sweat,      // 汗
+        Bother,     // 乱
+        Anxious,    // 急
+        Cry,        // 泣
+        Dizzy,      // 晕
+        Speechless  // 无语
+    }
+
+    [System.Serializable]
+    public enum GraphicsEffectType
+    {
+        None        = -1,
+        PoisonFog   =  0,  // 雪见.瘴气
+        Portal      =  1,  // 传送点
+        SavePoint   =  2,  // 存盘点
+        Fire        =  3,  // 火焰类特效
+        Combat      =  4,  // 战斗特效
+    }
+
+    [System.Serializable]
+    public enum FireEffectType
+    {
+        Type1 = 0,
+        Type2,
+        Type3,
+        Type4,
+        Type5,
+        Type6,
     }
 }

@@ -167,7 +167,7 @@ ManagedPackage.Verify(package, true, windowsGames);
 Check(true, "Win64 editor verifies two game entries sharing one frontend assembly");
 WriteManifest(package, false, names);
 Reject(() => ManagedPackage.Verify(package, true, windowsGames), "editor package cannot silently disable upstream unload/reload");
-foreach (string omitted in new[] { "Pal3A.Frontend", "Pal4.Frontend", "Pal4.Core" })
+foreach (string omitted in new[] { "Pal3.Frontend", "Pal3.Runtime", "Pal4.Frontend", "Pal4.Core" })
 {
     WriteManifest(package, true, names.Where(name => name != omitted));
     Reject(() => ManagedPackage.Verify(package, true, windowsGames), omitted + " on disk still requires a startup manifest entry");

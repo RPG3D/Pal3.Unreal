@@ -152,7 +152,7 @@ for file in images:
 
 | 游戏 | 已有证据或排查入口 | 下一步验证 |
 |---|---|---|
-| 仙三、问情篇 | [上游材质逻辑](../Script/Pal3.Game/Rendering/Material/UnlitMaterialManager.cs) → [UE 包装层](../Script/Pal3.Game/Stubs/UnityCompatStubs.cs) → [材质图生成](../Script/Tools/make_pal3_materials.py) | 阴影缺失时沿 `_ShadowTex → ShadowTex`、`_HasShadowTex → HasShadowTex`、`_Exposure → ShadowExposure` 查值和 UV1。选一块有阴影、一块无阴影的地表，往返切图查材质池是否残留。Unity 版可作中间对照，原版最终行为仍要实测 |
+| 仙三、问情篇 | [POL 图层](../Script/Pal3.Frontend/Game/Rendering/Renderer/PolyModelRenderer.cs) → [UE 材质实例](../Script/Pal3.Frontend/Game/Rendering/Material/Pal3Surface.cs) → [材质图生成](../Script/Tools/make_pal3_materials.py) | 双层 POL 检查 Pal3Tex/UV0、ShadowTex/UV1、LightingMode 和显示空间乘法。角色与 CVD 另查 .lgt 光源、法线和材质参数。角色脚下阴影查 shadow.tga 的 RGB 或 Alpha。选阳光与树荫两处测量，往返切图检查光源和材质实例。 |
 | 仙四 | [清风涧 Q08 截帧](PAL4/PAL4_ORIGINAL_TRACE_ANALYSIS_2026-12-08.md) 与 [UE 材质生成](../Script/Tools/make_pal4_materials.py) | 水面样本同时启用 alpha 测试、混合和深度写入，且走固定管线。先核对底层绘制、纹理阶段、UV 动画及查表雾。换地图先确认是否仍走该变体 |
 | 仙五、前传 | [场景材质参数](../Script/Pal5.Frontend/Pal5SurfaceMaterial.cs) 与 [相机和后处理](../Script/Pal5.Frontend/APal5Driver.cs) | 比较地图配置与 ENV 的可选段。用 `dotnet run --no-launch-profile --project Script/Pal5.Cli -- map 14` 查雾范围，前传加 `--data` 指定其根目录并改地图编号。文件能解析和原版实际启用该效果分开记录 |
 

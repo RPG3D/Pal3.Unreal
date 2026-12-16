@@ -7,6 +7,11 @@
   </PropertyGroup>
   <Import Project="../../Plugins/UnrealSharp/UnrealSharp.Shared.props" />
   <ItemGroup>
+    <Compile Include="../Shared/UI/*.cs" Link="UI/%(Filename)%(Extension)" />
+    <Compile Include="../Shared/MeshBatch.cs" Link="Rendering/MeshBatch.cs" />
+    <Reference Include="RuntimeAssets">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeAssets.dll</HintPath>
+    </Reference>
     <ProjectReference Include="../Pal4.Core/Pal4.Core.csproj" />
     <ProjectReference Include="../GameHost.Contracts/GameHost.Contracts.csproj" />
     <Reference Include="SharpDemo">

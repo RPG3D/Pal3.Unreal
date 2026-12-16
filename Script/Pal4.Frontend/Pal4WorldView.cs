@@ -3,7 +3,8 @@ using Pal4.Core.Game;
 using System.Numerics;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
-using UnrealSharp.ProceduralMeshComponent;
+using UnrealSharp;
+using UnrealSharp.RuntimeAssets;
 using UnrealSharp.SharpDemo;
 
 namespace ManagedSharpDemo;
@@ -11,14 +12,16 @@ namespace ManagedSharpDemo;
 /// <summary>Uploads a BSP's material sections and owns their transient UE resources.</summary>
 internal sealed class Pal4WorldView(AActor owner) : IDisposable
 {
-    private readonly Dictionary<(string Name, bool IsLightmap, bool GenerateMips, bool LegacyLakeBlend),
+    private readonly Dictionary<(string Name, bool GenerateMips, bool LegacyLakeBlend),
         TextureBinding?> _textures = new();
-    private UProceduralMeshComponent? _mesh;
-    private UProceduralMeshComponent? _waterMesh;
-    private readonly List<AnimatedWater> _water = new();
+    private readonly List<UStaticMeshComponent> _meshes = new();
+    private readonly List<TStrongObjectPtr<UMaterialInterface>> _pendingMaterials = new();
+    private MeshBatch? _batch;
+    private int _uploadErrors;
+    private readonly List<(UMaterialInstanceDynamic Material, Pal4UvAnimation Animation)> _water = new();
     private readonly List<FlipbookWater> _flipbookWater = new();
-    private readonly Dictionary<string, UMaterialInstanceDynamic> _waterMaterials =
-        new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(string Texture, bool Lake, Pal4UvAnimation? Clip), UMaterialInstanceDynamic>
+        _waterMaterials = new();
     private readonly Dictionary<bool, IReadOnlyList<UTexture2D>> _waterFlipbooks = new();
     private readonly List<Action> _uploadSteps = new();
     private readonly List<string> _uploadLabels = new();
@@ -58,29 +61,24 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
     /// </summary>
     public void BeginUpload(Pal4WorldAssets assets, bool withWater = true)
     {
-        _uploadSteps.Clear();
-        _uploadLabels.Clear();
-        _uploadCursor = 0;
-        CurrentTask = string.Empty;
-        _mesh ??= owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
-        _mesh.CastShadow = false; // Original lightmaps are composed by an unlit material.
+        Clear();
         Fog = withWater ? assets.ReadFog() : Pal4FogSettings.None;
         HasSky = false;
 
         IReadOnlyList<BspDrawSection> sections = assets.BuildSections();
         for (int i = 0; i < sections.Count; i++)
         {
-            int index = i;
             BspDrawSection section = sections[i];
             // BSP material names are unreliable (SHUI* is tree bark, CHUAN is
             // a wooden pier), so only the explicit <block>_water.dff below is
             // treated as water. Animating BSP names turned tree trunks and
             // wooden structures translucent.
-            _uploadSteps.Add(() => UploadMaterialSection(assets, section, index));
+            _uploadSteps.Add(() => UploadMaterialSection(assets, section));
             _uploadLabels.Add($"场景网格 {i + 1}/{sections.Count}");
         }
 
-        int backgroundIndex = sections.Count;
+        EndLayer();
+        int bspSteps = _uploadSteps.Count;
         bool skyDisabled = System.Environment.GetEnvironmentVariable("PAL4_DISABLE_SKY") == "1";
         string? clipMode = System.Environment.GetEnvironmentVariable("PAL4_RENDER_CLIP");
         foreach (Pal4Background background in assets.ReadBackgrounds(clipMode))
@@ -96,24 +94,24 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
             }
             foreach (BspDrawSection section in background.Sections)
             {
-                int index = backgroundIndex++;
                 // The sky dome spans the whole horizon and is fetched from
                 // inside; M_Pal4Surface_Sky is unlit and two-sided so it stays
                 // visible without a lightmap and is not tinted by scene fog.
                 bool sky = background.IsSky;
-                _uploadSteps.Add(() => UploadMaterialSection(assets, section, index,
-                    sky: sky));
+                _uploadSteps.Add(() => UploadMaterialSection(assets, section, sky));
                 _uploadLabels.Add(background.IsSky ? "天空穹顶" : "场景背景");
             }
+            EndLayer();
         }
 
         if (withWater)
         {
             PrepareWaterSteps(assets);
+            EndLayer();
         }
         UnrealSharp.Log.UnrealLogger.Log("Pal4",
             $"[pal4] BSP '{assets.Path}' staged {sections.Count} sections, " +
-            $"{_uploadSteps.Count - sections.Count} background/water steps");
+            $"{_uploadSteps.Count - bspSteps} background/water steps");
     }
 
     /// <summary>Applies at most <paramref name="maxSteps"/> queued upload items.</summary>
@@ -131,6 +129,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
             }
             catch (Exception error)
             {
+                _uploadErrors++;
                 UnrealSharp.Log.UnrealLogger.LogError("Pal4",
                     $"[pal4] world upload step {_uploadCursor} failed: {error}");
             }
@@ -200,37 +199,32 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
                 $"[pal4] {assets.Path}: water UVA: {error.Message}");
         }
 
-        _waterMesh ??= owner.AddComponentByClass<UProceduralMeshComponent>(false, new FTransform());
-        _waterMesh.CastShadow = false;
         for (int i = 0; i < sources.Count; i++)
         {
-            int index = i;
             (BspDrawSection section, bool lakeSurface) = sources[i];
             Pal4UvAnimation? animation = null;
             if (!lakeSurface) animations.TryGetValue(section.Material.Name, out animation);
             _uploadSteps.Add(() =>
             {
-                UploadSection(_waterMesh!, section, index, 0, 0, null, out SectionGeometry geometry);
                 // Keep the authored alpha on both layers. Use the lake blend
                 // for the `_shui` texture and each of its flipbook frames.
                 TextureBinding? diffuse = ReadTexture(assets, section.Material.Diffuse,
-                    isLightmap: false, generateMips: true, legacyLakeBlend: lakeSurface);
+                    generateMips: true, legacyLakeBlend: lakeSurface);
                 if (diffuse != null)
                 {
                     // Sections that differ only by mesh share one material, so
                     // the 20 Hz flipbook parameter update runs once per block
                     // instead of once per section.
                     bool flipbook = animation == null && IsFlipbookWater(section.Material.Diffuse);
-                    string materialKey = flipbook
-                        ? section.Material.Diffuse + "#flip"
-                        : section.Material.Diffuse;
-                    if (lakeSurface) materialKey += "#lake";
+                    // A shared atlas can drive multiple independent UVA clips.
+                    var materialKey = (section.Material.Diffuse, lakeSurface, animation);
                     if (!_waterMaterials.TryGetValue(materialKey, out UMaterialInstanceDynamic? material))
                     {
                         material = Pal4SurfaceMaterial.Create(
                             masked: false, diffuse: diffuse.Texture, lightmap: null,
                             lighting: assets.Lighting, translucent: true, twoSidedTranslucency: true);
                         _waterMaterials.Add(materialKey, material);
+                        if (animation != null) _water.Add((material, animation));
                         // PAL3 drives w0001 water as a 30-frame flipbook at
                         // 20 fps (PolyModelRenderer.AnimateWaterTextureAsync).
                         // PAL4 ships the same w0001..w0030 sequence; use it
@@ -247,12 +241,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
                         }
                     }
 
-                    _waterMesh.SetMaterial(index, material);
-                }
-
-                if (animation != null)
-                {
-                    _water.Add(new AnimatedWater(_waterMesh, index, geometry, section, animation));
+                    QueueSection(section, material);
                 }
             });
             _uploadLabels.Add($"水面 {i + 1}/{sources.Count}");
@@ -278,7 +267,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         }
     }
 
-    /// <summary>Advances water UV animation. Buffers update at 15 Hz, not per frame.</summary>
+    /// <summary>Advance UVA material parameters at the original 15 Hz.</summary>
     public void Tick(float deltaTime)
     {
         if (_water.Count == 0 && _flipbookWater.Count == 0) return;
@@ -287,7 +276,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         _waterTick -= deltaTime;
         if (_waterTick > 0f) return;
         _waterTick = 1f / 15f;
-        foreach (AnimatedWater water in _water) water.Apply(_waterElapsed);
+        foreach (var (material, animation) in _water) Pal4SurfaceMaterial.SetUv(material, animation.Sample(_waterElapsed));
     }
 
     /// <summary>
@@ -326,7 +315,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         for (int frame = 1; frame <= 30; frame++)
         {
             string texture = $"W{frame:0000}";
-            if (ReadTexture(assets, texture, isLightmap: false,
+            if (ReadTexture(assets, texture,
                 generateMips: true, legacyLakeBlend: legacyLakeBlend) is { } binding)
             {
                 frames.Add(binding.Texture);
@@ -337,26 +326,19 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         return frames;
     }
 
-    private void UploadMaterialSection(Pal4WorldAssets assets, BspDrawSection section, int index,
-        bool sky = false)
+    private void UploadMaterialSection(Pal4WorldAssets assets, BspDrawSection section, bool sky = false)
     {
-        TextureBinding? diffuse = ReadTexture(assets, section.Material.Diffuse, isLightmap: false);
-        TextureBinding? lightmap = ReadTexture(assets, section.Material.Lightmap, isLightmap: true);
+        TextureBinding? diffuse = ReadTexture(assets, section.Material.Diffuse);
+        TextureBinding? lightmap = sky ? null : ReadTexture(assets, section.Material.Lightmap);
         float insetU = lightmap != null ? 0.5f / lightmap.Width : 0;
         float insetV = lightmap != null ? 0.5f / lightmap.Height : 0;
-        UploadSection(_mesh!, section, index, insetU, insetV);
-        if (diffuse == null && lightmap == null)
-        {
-            return;
-        }
-
         UMaterialInterface material = Pal4SurfaceMaterial.Create(diffuse?.UsesAlphaCutout == true,
-            diffuse?.Texture, sky ? null : lightmap?.Texture,
+            diffuse?.Texture, lightmap?.Texture,
             sky ? default : assets.Lighting, translucent: !sky && diffuse?.UsesAlphaBlend == true, sky: sky);
-        _mesh!.SetMaterial(index, material);
+        QueueSection(section, material, insetU, insetV);
     }
 
-    private TextureBinding? ReadTexture(Pal4WorldAssets assets, string name, bool isLightmap,
+    private TextureBinding? ReadTexture(Pal4WorldAssets assets, string name,
         bool generateMips = false, bool legacyLakeBlend = false)
     {
         if (name.Length == 0)
@@ -364,7 +346,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
             return null;
         }
 
-        var key = (name, isLightmap, generateMips, legacyLakeBlend);
+        var key = (name.Replace('\\', '/').ToUpperInvariant(), generateMips, legacyLakeBlend);
         if (_textures.TryGetValue(key, out TextureBinding? cached))
         {
             return cached;
@@ -394,14 +376,62 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         return result;
     }
 
-    internal static void UploadSection(UProceduralMeshComponent mesh, BspDrawSection section, int index,
-        float insetU = 0, float insetV = 0, Matrix4x4? localTransform = null)
+    // Keep the section-by-section texture budget. Once sealed, a batch is
+    // submitted only once and never rebuilt when the next material arrives.
+    private void QueueSection(BspDrawSection section, UMaterialInterface material, float insetU = 0, float insetV = 0)
     {
-        UploadSection(mesh, section, index, insetU, insetV, localTransform, out _);
+        if (_batch != null && (_batch.Sections >= 128 || _batch.Vertices + section.Vertices.Count > 64000))
+            Flush();
+        _batch ??= new MeshBatch();
+        _pendingMaterials.Add(new(material));
+        AddSection(_batch, section, material, insetU, insetV);
     }
 
-    internal static void UploadSection(UProceduralMeshComponent mesh, BspDrawSection section, int index,
-        float insetU, float insetV, Matrix4x4? localTransform, out SectionGeometry geometry)
+    private void EndLayer()
+    {
+        if (_uploadSteps.Count == 0 || _uploadSteps[^1] == Flush) return;
+        _uploadSteps.Add(Flush);
+        _uploadLabels.Add("场景网格");
+    }
+
+    private void Flush()
+    {
+        try
+        {
+            if (_batch is { Sections: > 0 }) _meshes.Add(Attach(owner, _batch.Build()));
+        }
+        finally { DiscardBatch(); }
+    }
+
+    private void DiscardBatch()
+    {
+        _batch = null;
+        foreach (var material in _pendingMaterials) material.Dispose();
+        _pendingMaterials.Clear();
+    }
+
+    public string CheckMeshes()
+    {
+        int invalid = _meshes.Count(m => !ValidMesh(m));
+        int slots = _meshes.Where(m => m.IsValid()).Sum(m => m.NumMaterials);
+        return $"static={_meshes.Count} slots={slots} uva={_water.Count} flipbooks={_flipbookWater.Count} " +
+               $"invalid={invalid} errors={_uploadErrors} valid={_meshes.Count > 0 && UploadComplete && _batch == null && invalid == 0 && _uploadErrors == 0}";
+    }
+
+    internal static bool ValidMesh(UStaticMeshComponent mesh)
+    {
+        if (!mesh.IsValid() || mesh.StaticMesh is not { } asset || !asset.IsValid() || mesh.NumMaterials == 0) return false;
+        for (int i = 0; i < mesh.NumMaterials; i++)
+            if (mesh.GetMaterial(i) is not { } material || !material.IsValid()) return false;
+        return true;
+    }
+
+    internal static UStaticMeshComponent Attach(AActor owner, UStaticMesh mesh) =>
+        URuntimeStaticMeshLibrary.AttachStaticMesh(owner, mesh, new[] { new FTransform() }, false)
+        ?? throw new InvalidOperationException("Could not attach PAL4 static mesh");
+
+    internal static void AddSection(MeshBatch batch, BspDrawSection section, UMaterialInterface material,
+        float insetU = 0, float insetV = 0, Matrix4x4? localTransform = null)
     {
         var vertices = new List<FVector>(section.Vertices.Count);
         var normals = new List<FVector>(vertices.Capacity);
@@ -421,14 +451,26 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
                 }
             }
 
+            if (!float.IsFinite(position.LengthSquared()))
+                throw new InvalidDataException($"Invalid vertex in {section.Material.Diffuse}");
+            if (!float.IsFinite(normal.LengthSquared())) normal = Vector3.UnitY;
             vertices.Add(ToUnreal(position.X, position.Y, position.Z));
             normals.Add(ToUnreal(normal.X, normal.Y, normal.Z));
-            uv0.Add(new FVector2D(vertex.Uv0.X, vertex.Uv0.Y));
+            // Retail Q03S and Q08 contain isolated NaNs in UV0. Preserve
+            // the other coordinate and avoid rejecting an entire mesh batch.
+            uv0.Add(new FVector2D(FiniteUv(vertex.Uv0.X), FiniteUv(vertex.Uv0.Y)));
             // Keep UV1 on the atlas edge texels with the shared texture sampler.
-            uv1.Add(new FVector2D(Math.Clamp(vertex.Uv1.X, insetU, 1 - insetU),
-                Math.Clamp(vertex.Uv1.Y, insetV, 1 - insetV)));
+            uv1.Add(new FVector2D(Math.Clamp(FiniteUv(vertex.Uv1.X), insetU, 1 - insetU),
+                Math.Clamp(FiniteUv(vertex.Uv1.Y), insetV, 1 - insetV)));
         }
 
+        batch.Add(material, vertices, Triangles(section, localTransform), uv0, normals, uv1: uv1);
+    }
+
+    internal static float FiniteUv(float value) => float.IsFinite(value) ? value : 0f;
+
+    internal static IList<int> Triangles(BspDrawSection section, Matrix4x4? localTransform)
+    {
         // The PAL4-to-UE reflection converts the source winding. A local
         // reflection cancels that flip and needs a triangle-order correction.
         IList<int> indices = section.Indices;
@@ -442,8 +484,7 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
             indices = flipped;
         }
 
-        geometry = new SectionGeometry(vertices, normals, uv0, uv1, indices);
-        UPal3DebugOverlay.CreateProceduralSection(mesh, index, vertices, indices, normals, uv0, uv1, false);
+        return indices;
     }
 
     // PAL4 is Y-up and faces +Z at zero yaw. Reflect the horizontal axis
@@ -456,8 +497,9 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
     {
         HasSky = false;
         Fog = Pal4FogSettings.None;
-        _uploadSteps.Clear();
-        _uploadCursor = 0;
+        FinishUpload();
+        DiscardBatch();
+        _uploadErrors = 0;
         _water.Clear();
         _flipbookWater.Clear();
         _waterMaterials.Clear();
@@ -465,17 +507,9 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         _waterElapsed = 0f;
         _waterTick = 0f;
         _flipbookStep = -1;
-        if (_mesh is { } mesh && mesh.IsValid())
-        {
-            mesh.ClearAllMeshSections();
-            mesh.OverrideMaterials = new List<UMaterialInterface>();
-        }
-
-        if (_waterMesh is { } waterMesh && waterMesh.IsValid())
-        {
-            waterMesh.ClearAllMeshSections();
-            waterMesh.OverrideMaterials = new List<UMaterialInterface>();
-        }
+        foreach (var mesh in _meshes)
+            if (mesh.IsValid()) mesh.DestroyComponent(owner);
+        _meshes.Clear();
 
         foreach (TextureBinding? binding in _textures.Values)
         {
@@ -493,66 +527,9 @@ internal sealed class Pal4WorldView(AActor owner) : IDisposable
         _textures.Clear();
     }
 
-    public void Dispose()
-    {
-        Clear();
-        if (_mesh is { } mesh && mesh.IsValid())
-        {
-            mesh.DestroyComponent(owner);
-        }
-
-        if (_waterMesh is { } waterMesh && waterMesh.IsValid())
-        {
-            waterMesh.DestroyComponent(owner);
-        }
-
-        _mesh = null;
-        _waterMesh = null;
-    }
-
-    internal sealed record SectionGeometry(
-        List<FVector> Vertices, List<FVector> Normals, List<FVector2D> Uv0,
-        List<FVector2D> Uv1, IList<int> Indices);
+    public void Dispose() => Clear();
 
     private sealed record FlipbookWater(UMaterialInstanceDynamic Material, IReadOnlyList<UTexture2D> Frames);
-
-    /// <summary>One water section whose UV0 is re-uploaded as the flow advances.</summary>
-    private sealed class AnimatedWater
-    {
-        private readonly UProceduralMeshComponent _mesh;
-        private readonly int _index;
-        private readonly SectionGeometry _geometry;
-        private readonly List<Vector2> _baseUv = new();
-        private readonly Pal4UvAnimation _animation;
-
-        public AnimatedWater(UProceduralMeshComponent mesh, int index, SectionGeometry geometry,
-            BspDrawSection section, Pal4UvAnimation animation)
-        {
-            _mesh = mesh;
-            _index = index;
-            _geometry = geometry;
-            _animation = animation;
-            foreach (BspDrawVertex vertex in section.Vertices)
-            {
-                _baseUv.Add(new Vector2(vertex.Uv0.X, vertex.Uv0.Y));
-            }
-        }
-
-        public void Apply(float elapsed)
-        {
-            var uv0 = new List<FVector2D>(_baseUv.Count);
-            Pal4UvKey key = _animation.Sample(elapsed);
-            foreach (Vector2 uv in _baseUv)
-            {
-                uv0.Add(new FVector2D(uv.X * key.ScaleX + key.OffsetX,
-                    uv.Y * key.ScaleY + key.OffsetY));
-            }
-
-            _mesh.UpdateMeshSection(_index, _geometry.Vertices, _geometry.Normals, uv0, _geometry.Uv1,
-                Array.Empty<FVector2D>(), Array.Empty<FVector2D>(),
-                Array.Empty<FLinearColor>(), Array.Empty<FProcMeshTangent>());
-        }
-    }
 
     private sealed record TextureBinding(UTexture2D Texture, int Width, int Height, bool UsesAlphaCutout, bool UsesAlphaBlend);
 }

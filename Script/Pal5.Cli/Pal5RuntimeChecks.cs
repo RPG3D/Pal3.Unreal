@@ -1,0 +1,129 @@
+using System.Numerics;
+using Pal5.Core.Game;
+using Pal5.Runtime;
+
+namespace Pal5.Cli;
+
+// Exercise the same controller as UE without touching the player's save directory.
+internal static class Pal5RuntimeChecks
+{
+    private sealed class MemoryFiles : IPal5SaveFiles
+    {
+        public readonly Dictionary<string, string> Files = new();
+        public int Writes;
+        public bool Exists(string name) => Files.ContainsKey(name);
+        public string Read(string name) => Files[name];
+        public void WriteAtomic(string name, string text)
+        {
+            Files[name] = text;
+            Writes++;
+        }
+    }
+
+    public static void Run(Pal5GameData data)
+    {
+        static void Check(bool ok, string name)
+        {
+            if (!ok) throw new InvalidDataException("PAL5 controller regression: " + name);
+        }
+
+        var files = new MemoryFiles();
+        using var story = new Pal5StoryController(data, files);
+        var first = data.StorySnapshots[0].Snapshot!;
+        story.Restore(first);
+        var context = story.Context;
+        bool rejected = false;
+        try { story.Restore(first with { Game = "other" }); }
+        catch (InvalidDataException) { rejected = true; }
+        Check(rejected && story.Context == context, "bad restore keeps live session");
+        Check(story.CanControl && story.CanSave && !context.AutoChoose, "manual handoff");
+        story.AutoSave();
+        Check(files.Writes == 0, "restore preserves autosave");
+        context.FlagSet(data.Profile.StoryFlag, first.Progress + 1);
+        story.AutoSave();
+        story.AutoSave();
+        Check(files.Writes == 1 && story.Saves.Read(0).Progress == first.Progress + 1, "one autosave per handoff");
+        context.FlagSet(data.Profile.StoryFlag, first.Progress);
+
+        files.Files["slot_3.json"] = "{";
+        var menu = new Pal5MenuController(story, false);
+        menu.OpenSaves();
+        Pal5MenuResult Save(string id) => menu.Dispatch("saves", id);
+        Check(Save("save_selected").Status == "read-only", "slot zero");
+        Save("slot_3");
+        Check(Save("load_selected").Status == "empty", "corrupt slot");
+        Save("Slot_2");
+        Check(Save("save_selected").Action == Pal5MenuAction.Saved, "manual slot");
+        Check(Save("save_selected").Status == "confirm", "confirm overwrite");
+        Save("Slot_1");
+        Save("slot_2");
+        Check(Save("save_selected").Status == "confirm" && files.Writes == 2, "selection resets confirm");
+        Check(Save("save_selected").Action == Pal5MenuAction.Saved && files.Writes == 3, "confirmed overwrite");
+        Check(Save("LOAD_SELECTED").Save?.Map == first.Map, "case insensitive load");
+
+        var title = new Pal5MenuController(story, true);
+        title.OpenSaves();
+        title.Dispatch("saves", "slot_2");
+        Check(title.Dispatch("saves", "save_selected").Status == "read-only", "title is read only");
+        title.Dispatch("story", "story_next");
+        Check(title.Dispatch("story", "story_0").Point == data.StorySnapshots[8], "story page");
+        Check(title.Dispatch("story", "back").Action == Pal5MenuAction.Saves, "title back");
+        Check(menu.Dispatch("story", "back").Action == Pal5MenuAction.Main, "pause back");
+
+        story.AutoDialogue = true;
+        context.UiDialog(1, 0, 0, 0, 0, 0);
+        story.UpdateDialogue(2, false, true);
+        story.UpdateDialogue(0.3f, false, false);
+        Check(context.IsDialogOpen, "voice tail");
+        story.UpdateDialogue(0.11f, false, false);
+        Check(!context.IsDialogOpen, "voice finished");
+        context.UiDialog(1, 0, 0, 0, 0, 0);
+        story.UpdateDialogue(1.79f, false, false);
+        Check(context.IsDialogOpen, "unvoiced reading time");
+        story.UpdateDialogue(0.02f, false, false);
+        Check(!context.IsDialogOpen, "unvoiced advance");
+        IReadOnlyList<Pal5TextRun>? message = null;
+        void OnMessage(IReadOnlyList<Pal5TextRun> runs) => message = runs;
+        context.MessageRequested += OnMessage;
+        context.UiMessage(@"提示\n\1\2cff9900|任务\1\2r|！");
+        Check(!context.IsDialogOpen && context.LastMessage == "提示\n任务！" &&
+              message is [{ Rgb: null }, { Rgb: 0xff9900, Text: "任务" }, { Rgb: null }],
+            "rich notification without opening a dialogue");
+        context.UiDialog(1, 0, 0, 0, 0, 0);
+        var spokenLine = context.Dialog;
+        context.UiMessage("\u0001\u0002Cff9900|任务");
+        Check(ReferenceEquals(context.Dialog, spokenLine) && message is [{ Rgb: 0xff9900 }],
+            "message preserves a playing line");
+        string id = data.Profile == Pal5Profile.Prequel ? "89646" : "51714";
+        context.UiMessage(id);
+        Check(context.LastMessage == Pal5ScriptContext.CleanDialogMarkup(data.Config.String(int.Parse(id))!) &&
+              ReferenceEquals(context.Dialog, spokenLine), "quoted retail message ID");
+        context.UiMessage("0000000002147483647");
+        Check(context.LastMessage == "0000000002147483647", "unmapped numeric message remains literal");
+        context.MessageRequested -= OnMessage;
+        context.AdvanceDialog();
+
+        story.SetAutoStory(true);
+        Check(story.AdvanceStory(1) == null, "debug delay");
+        story.SetAutoStory(false);
+        Check(story.AdvanceStory(2) == null && context.StoryProgress == first.Progress, "cancel debug playback");
+
+        // Use a shipped interactive NPC and a deterministic pixel projection.
+        var p = context.Players[context.MainPlayerId].Position;
+        int npc = data.Profile == Pal5Profile.Original ? 4351 : 3201;
+        const int handle = 99001;
+        context.NpcCreateFloat(npc, handle, p.X, p.Y, p.Z);
+        var target = context.Npcs[handle];
+        Check(story.CanInteract(target), "interaction fixture");
+        Vector2? Project(Vector3 point) => point == Pal5StoryController.PickPoint(target) ? new(320, 240) : null;
+        Check(story.PickNpc(new(320, 240), 720, Project) == handle, "pointer projection");
+        context.NpcDisable(handle);
+        Check(story.PickNpc(new(320, 240), 720, Project) != handle && story.Interact(handle) == null, "disabled NPC");
+        context.NpcEnable(handle);
+        Check(story.Interact(handle) == data.Config.NpcScript(npc) && context.CurrentNpcHandle == handle,
+            "interaction script");
+        story.Restore(first);
+        Check(story.Context != context && !story.AutoStory && story.AutoDialogue, "session replacement");
+        Console.WriteLine($"PAL5 controller checks passed ({data.Profile.GameId})");
+    }
+}

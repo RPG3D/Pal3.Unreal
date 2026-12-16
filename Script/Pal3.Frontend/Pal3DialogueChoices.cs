@@ -1,5 +1,5 @@
+using Pal3.Game;
 using System.Text.Json;
-using Engine.Services;
 using Pal3.Game.Dev;
 using Pal3.Game.GameSystems.Dialogue;
 using UnrealSharp.Engine;
@@ -54,7 +54,7 @@ namespace ManagedSharpDemo
             }
             else if (int.TryParse(id, out int index))
             {
-                ServiceLocator.Instance.Get<DialogueManager>().TryChoose(index);
+                Pal3Boot.Game.Story.Dialogue.TryChoose(index);
             }
         }
 

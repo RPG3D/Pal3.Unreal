@@ -22,20 +22,20 @@ internal sealed class Pal3PresentationMenu : IDisposable
 
     private readonly URuntimeJsonWidget _widget;
     private readonly GameSettings _settings;
-    private readonly Pal3TouchStick _stick;
+    private readonly PalTouchStick _stick;
     private readonly bool _mobile = UGameplayStatics.PlatformName is "Android" or "IOS";
     private float _mobileScale;
     private (int Width, int Height, float Scale)? _shownResolution;
     private bool _disposed;
 
-    private Pal3PresentationMenu(URuntimeJsonWidget widget, GameSettings settings, Pal3TouchStick stick)
+    private Pal3PresentationMenu(URuntimeJsonWidget widget, GameSettings settings, PalTouchStick stick)
     {
         _widget = widget;
         _settings = settings;
         _stick = stick;
     }
 
-    public static Pal3PresentationMenu? TryCreate(GameSettings settings, Pal3TouchStick stick)
+    public static Pal3PresentationMenu? TryCreate(GameSettings settings, PalTouchStick stick)
     {
         URuntimeJsonWidget? widget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(LayoutPath, 110, true);
         if (widget == null) return null;
@@ -156,7 +156,7 @@ internal sealed class Pal3PresentationMenu : IDisposable
 
     private void RefreshStick()
     {
-        bool supported = Pal3TouchStick.IsSupported;
+        bool supported = PalTouchStick.IsSupported;
         _widget.SetElementVisible("pal3_presentation_stick_label", supported);
         _widget.SetElementVisible("pal3_presentation_stick_toggle", supported);
         if (!supported) return;

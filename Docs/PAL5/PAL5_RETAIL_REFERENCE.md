@@ -297,7 +297,7 @@ Win64 离屏验证时，水车画面的两次查询均为 `time=18.120458`，两
 
 ### 实现及验证边界
 
-- [共享 DFF 读取器](../../Script/Pal4.Core/Formats/DffFile.cs) 保留 RenderWare 的三个表面系数。[仙五材质解析](../../Script/Pal5.Core/Formats/Pal5DffSurface.cs) 单独解释 0x11F 的 `prt` 和 0x120 的 MatFX bump 子纹理。按部件读取，禁止用同一底图上的另一块材质推断法线。解析失败或缺少纹理时仍能绘制底图。
+- [共享 DFF 读取器](../../Script/Pal.Rw/DffFile.cs) 保留 RenderWare 的三个表面系数。[仙五材质解析](../../Script/Pal5.Core/Formats/Pal5DffSurface.cs) 单独解释 0x11F 的 `prt` 和 0x120 的 MatFX bump 子纹理。按部件读取，禁止用同一底图上的另一块材质推断法线。解析失败或缺少纹理时仍能绘制底图。
 - [角色材质](../../Script/Tools/make_pal5_materials.py) 在原始蒙皮法线上用光向重建扰动基底。使用贴图颜色、部件环境项、高光和距离雾求受光与阴影端点，保留 UE 方向光投影。高光和阴影在 UE 光照阶段混合，基底按片元计算，和原版逐顶点插值存在差异。凹凸系数留作原始数据，未额外乘入法线强度。
 - 苍木山原版 137717681 和 137717687 绑定的纹理匹配 `zs_baoxiangnew.dds` 与 `zs_baoxiangnew_NRM.dds`。137717695 绘制 84 顶点，着色器与姜云凡衣服相同。137717691 的高光参数为 0.5 和 70，137717673 的暗部颜色匹配 ENV 环境 RGB。宝箱的 DFF 颜色为白色。由此区分带 `+` 的部件颜色与普通蒙皮 MatFX 的环境色。符号语义属于样本推断。CLI 验证模型 3858 的 84 顶点部件和光泽参数。本次苍木山剧情点没有生成对应宝箱实体，未验证 UE 中宝箱的实际画面。
 - `*` 暂用于识别有透明边缘的部件，`a` 在有法线贴图时用于选择底图 alpha 调制高光。UE 的主体和边缘用互斥的 alpha 区间，避免交界处重复增亮。透明层用非写深度的近似光照。GPU 共享顶点，只增加索引段。CPU 回退会多提交相应部件。复杂衣料、发丝排序和未捕获角色仍需实机对照。
@@ -427,7 +427,7 @@ XML 的 Top 均为 393。原版顶点加回 D3D9 半像素后，完整单元 Y =
 - `npc.TurnTo*` 按最短弧转向时借用 201 走步，转完回到待机。后续脚本动作接管时取消恢复。动作和角速度仍是近似值。刚性附件按当前帧的完整父子变换更新。
 - 抓鸟后 `map.Change(1,14)` 运行地图脚本 1112。原版 `script/kuangfengshanlu/kuangfengshanlu.lua` 使用 `map.AddEvent(2619,1993,110,7002,0)` 注册救美事件。控制权由 `player.Control(1)` 和剧情进度 2 共同决定。PC 使用 WASD，触屏使用左下摇杆。W 沿山路前进，S 后退，A/D 横移。自动对白和[自动剧情调试模式](README.md#本传手动剧情)分别控制。
 - 任务指引从原版 `Config/Data/journal.xml`（GBK）的“编号”和“说明”读取。主线使用 500–699 号段，与最近接取的支线分开跟踪。抓鸟结束 `ui.AddQuest(501)` 后，菜单下方显示“到山路找马成换岗。”。对话、过场和失去控制权时隐藏，`ui.FinishQuest` 清除对应任务。缺表或缺行时留空。
-- 复用 `Pal4TouchStick.cs` 和 `Pal4TouchStick.json`。手机按住左下区域才显示摇杆，当前山路使用自动跟随镜头。无需显示顶部操作说明。PC 可设置 `PAL4_TOUCH_STICK=1` 预览触屏布局。回归截图见本地 `Saved/Review/Pal5TaskHud/Final/guide.png` 和 `rescue.png`。
+- 复用 [PalTouchStick.cs](../../Script/Shared/UI/PalTouchStick.cs) 和 `Pal4TouchStick.json`。手机按住左下区域才显示摇杆，当前山路使用自动跟随镜头。无需显示顶部操作说明。PC 可设置 `PAL4_TOUCH_STICK=1` 预览触屏布局。回归截图见本地 `Saved/Review/Pal5TaskHud/Final/guide.png` 和 `rescue.png`。
 - 苍木山首段使用 `PathFile.pth` 的 `path1` 控制点生成平滑曲线，按地形采高，左右各限 55 单位。视角跟随路线，未解析完整碰撞和镜头避障，近处树叶可能遮挡角色。战斗和怪物行为仍未接入。
 - RC 回归在默认标题运行 `title-skip`，等地图 24 加载完成后 `skip 900`。等 `status` 出现 `control=1`，原地等待超过 2 秒，再发 `move 0 1 20`（右轴、前轴、秒）。走到事件半径后控制权归还脚本，`flag5001=3`，马成说出对白 51443。全程未用瞬移。证据见 `Saved/Review/Pal5Control/Final.out` 和 `Final/`（PC ES3.1，触屏提示预览，移动由 RC 驱动）。
 - `check-actors` 增加转身被打断、原地等待、横移、停步、弯道高度和触发救美检查。独立 CLI 快进 189 段、5351 次对白，仍跳过缺失的 7097。与上一轮相比，脚本、地图、主线标记、累计对白、任务 ID 一致。地图 14 改为清理旧 NPC 并创建本地图 NPC，163 段的 NPC 数量不同，尚未验证后续各地图上的实际出场名单。

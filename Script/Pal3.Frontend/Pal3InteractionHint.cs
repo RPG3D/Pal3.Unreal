@@ -1,5 +1,4 @@
 using Engine.Core.Implementation;
-using Engine.Services;
 using Pal3.Game;
 using Pal3.Game.GamePlay;
 using UnrealSharp.Engine;
@@ -12,7 +11,7 @@ internal sealed class Pal3InteractionHint : IDisposable
 {
     private URuntimeJsonWidget? _widget;
     private PlayerGamePlayManager.InteractionTarget? _target;
-    private UnityEngine.Vector3? _crossing;
+    private Vector3? _crossing;
     private float _untilRefresh;
     private bool _layoutFailed;
 
@@ -31,14 +30,14 @@ internal sealed class Pal3InteractionHint : IDisposable
         if (_untilRefresh <= 0)
         {
             _untilRefresh = .1f;
-            var gameplay = ServiceLocator.Instance.Get<PlayerGamePlayManager>();
+            var gameplay = Pal3Boot.Game.PlayerControl;
             _crossing = gameplay.GetRiverCrossingHint();
             _target = _crossing.HasValue ? null : gameplay.GetInteractionTarget();
         }
 
         if (_layoutFailed || (_crossing ?? _target?.HintPosition) is not { } hintPosition ||
             !UWidgetLayoutLibrary.ProjectWorldLocationToWidgetPosition(pc,
-                UnityUeConvert.ToUePosition(hintPosition), out var position, false))
+                SceneCoordinates.ToUePosition(hintPosition), out var position, false))
         {
             SetVisible(false);
             return;
@@ -53,7 +52,7 @@ internal sealed class Pal3InteractionHint : IDisposable
                 return;
             }
         }
-        bool touch = Pal3TouchStick.IsSupported;
+        bool touch = PalTouchStick.IsSupported;
         string prompt = _crossing.HasValue ? (touch ? "过河" : "E  过河") : (touch ? "交互" : "E  交互");
         if (_prompt != prompt)
         {

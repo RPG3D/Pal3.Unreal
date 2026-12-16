@@ -3,6 +3,7 @@ using GameHost.Contracts;
 using Pal4.Core.Formats;
 using Pal5.Core.Formats;
 using Pal5.Core.Game;
+using Pal5.Runtime;
 using System.Numerics;
 using UnrealSharp;
 using UnrealSharp.Attributes;
@@ -22,8 +23,9 @@ public partial class APal5Driver : AActor
     private const string LayoutFolder = "Script/Pal5.Frontend/Layouts/";
 
     private Pal5GameData? _data;
-    private Pal5ScriptContext? _context;
-    private Pal5LuaDirector? _director;
+    private Pal5StoryController? _story;
+    private Pal5ScriptContext? _context => _story?.Context;
+    private Pal5LuaDirector? _director => _story?.Director;
     private Pal5TextureCache? _textures;
     private Pal5AudioPlayback? _audio;
     private Pal5MoviePlayback? _movies;
@@ -41,6 +43,9 @@ public partial class APal5Driver : AActor
     private AActor? _camera;
     private UCameraComponent? _cameraLens;
     private URuntimeJsonWidget? _dialogWidget;
+    private int _shownDialogRevision = -1;
+    private int _dialogRefreshes, _fadeWrites;
+    private float _blackOpacity, _whiteOpacity;
     private URuntimeJsonWidget? _fadeWidget;
     private URuntimeJsonWidget? _filterWidget;
     private Pal5TitleMenu? _titleMenu;
@@ -51,13 +56,12 @@ public partial class APal5Driver : AActor
     private int _shownCameraSeRevision;
     private Vector3 _titleCenter;
     private bool _titleOrbit;
-    private readonly Pal4TouchStick _stick = new();
+    private readonly PalTouchStick _stick = new();
     private Vector2 _remoteMove;
     private float _remoteSeconds;
     private bool _manualRoad;
     // PAL5 interaction is click/tap on an NPC (or E / the HUD 交互 button when
-    // one is in range). Track raw touch taps like Pal4TouchStick tracks drags.
-    private const float InteractRange = 120f;
+    // one is in range). Track raw touch taps like PalTouchStick tracks drags.
     private readonly bool[] _touchWasDown = new bool[10];
     private readonly float[] _touchStartX = new float[10];
     private readonly float[] _touchStartY = new float[10];
@@ -74,6 +78,7 @@ public partial class APal5Driver : AActor
     private bool _titleCameraData;
     private string? _titleCameraFixed;
     private Pal5Hud? _hud;
+    private readonly HudTips _tips = new();
     private Pal5ChoiceMenu? _choiceMenu;
     private Pal5PauseMenu? _pauseMenu;
     private string _hudMapName = string.Empty;
@@ -112,25 +117,10 @@ public partial class APal5Driver : AActor
     private int _shownSceneVersion = -1;
     /// <summary>Automation: advance dialogues immediately (pause menu does not use this).</summary>
     private bool _autoDialog;
-    /// <summary>Player-facing auto dialogue: wait for the voice, then a short pause.</summary>
-    private bool _autoDialogue;
-    private Pal5.Core.Game.Pal5DialogState? _timedDialog;
-    private bool _voiceGateActive;
-    private float _postVoiceSeconds;
-    private float _dialogShownTime;
-    private float _autoDialogSeconds;
-    // A voiced line advances this long after its voice ends; an unvoiced line
-    // waits this long from the moment it appears.
-    private const float AutoDialoguePostVoiceSeconds = 0.4f;
-    private const float AutoDialogueHoldSeconds = 1.8f;
     private bool _started;
     private bool _returnToLauncher;
     private bool _capturePaused;
     private float _elapsed;
-    private readonly HashSet<uint> _startedStoryScripts = new();
-    private uint? _nextStoryScript;
-    private float _nextStoryDelay;
-    private bool _autoStory;
     private bool _diag;
     private float _diagSeconds;
 
@@ -159,6 +149,9 @@ public partial class APal5Driver : AActor
             if (_capturePaused || UGameplayStatics.IsGamePaused()) return;
             float dt = Math.Min(deltaTime, 0.1f);
             _elapsed += dt;
+            _tips.Tick(dt, _titleBuild != null || _titleMenu != null || _pauseMenu != null ||
+                _sceneLoading || _actorLoading || _loading != null || _context.MoviePlaying ||
+                _context.IsChoiceOpen || _context.FadeAlpha >= 1f);
             if (_diag)
             {
                 _diagSeconds += deltaTime;
@@ -229,7 +222,8 @@ public partial class APal5Driver : AActor
             if (!_dismissSceneCover && _context.SceneVersion == _shownSceneVersion && !_actorLoading)
             {
                 AutoSave();
-                if (!TickPlayerControl(dt)) AdvanceStory(dt);
+                if (!TickPlayerControl(dt) && _story!.AdvanceStory(dt) is uint script)
+                    UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] auto script {script} started");
             }
             _audio?.Tick(dt);
             if (_context.MoviePlaying && _movies != null && !_movies.Tick()) _context.EndMovie();
@@ -312,26 +306,23 @@ public partial class APal5Driver : AActor
         _data = data;
         _audio = new Pal5AudioPlayback(_data);
         _movies = new Pal5MoviePlayback(_data);
-        _context = new Pal5ScriptContext(_data);
-        _context.AutoAdvanceDialogs = false;
-        _director = new Pal5LuaDirector(_context);
         _saves = new Pal5SaveStore(data);
+        _story = new Pal5StoryController(data, _saves);
         _volumes = _saves.ReadAudio();
         ApplyVolumes(false);
-        BindStoryAudio();
+        BindStoryEvents();
         float.TryParse(Environment.GetEnvironmentVariable("PAL5_AUTO_DIALOG_SECONDS"),
             System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture,
-            out _autoDialogSeconds);
+            out float seconds);
+        _story.DialogSeconds = seconds;
         _autoDialog = Environment.GetEnvironmentVariable("PAL5_AUTO_DIALOG") == "1";
-        _autoDialogue = Environment.GetEnvironmentVariable("PAL5_AUTO_DIALOGUE") == "1";
+        _story.AutoDialogue = Environment.GetEnvironmentVariable("PAL5_AUTO_DIALOGUE") == "1";
         string? storyMode = Environment.GetEnvironmentVariable("PAL5_AUTO_STORY");
-        _autoStory = storyMode == "1";
+        _story.SetAutoStory(storyMode == "1");
         ResetExposure();
-        _startedStoryScripts.Add(1);
-        _startedStoryScripts.Add(7001);
         SpawnCamera();
         CreateOverlays();
-        _hud = Pal5Hud.Create();
+        _hud = Pal5Hud.Create(data);
         _weather = new Pal5WeatherView(this);
         _started = true;
         // Automation (PAL5_AUTO_STORY=0) drives scripts directly and must not
@@ -343,9 +334,16 @@ public partial class APal5Driver : AActor
         UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] story started from {_data.Vfs.Root}");
     }
 
-    private void BindStoryAudio()
+    private void BindStoryEvents()
     {
-        _context!.MovieRequested += id =>
+        _context!.MessageRequested += runs =>
+        {
+            if (_director!.FastForward) return;
+            var markup = new System.Text.StringBuilder();
+            foreach (var run in runs) Pal.UI.RichTextMarkup.Append(markup, run.Text, run.Rgb);
+            _tips.Enqueue(markup.ToString());
+        };
+        _context.MovieRequested += id =>
         {
             // The opening CG is 136 MiB of Bink 1; conversion is opt-in until
             // the cached MP4 path has been validated on a clean machine.
@@ -419,6 +417,9 @@ public partial class APal5Driver : AActor
 
     private void CreateOverlays()
     {
+        _shownDialogRevision = -1;
+        _dialogRefreshes = _fadeWrites = 0;
+        _blackOpacity = _whiteOpacity = 0f;
         try
         {
             // Above the HUD (101): the dialog root's transparent click area
@@ -891,7 +892,7 @@ public partial class APal5Driver : AActor
             _titleBuild = null;
             _loading?.Dispose();
             _loading = null;
-            _titleMenu = Pal5TitleMenu.Create(_data);
+            _titleMenu = Pal5TitleMenu.Create(_data, _hud?.Logo);
         }
     }
 
@@ -1038,7 +1039,7 @@ public partial class APal5Driver : AActor
         _loading?.Dispose();
         _loading = null;
         _sceneView?.Profile.Log(_sceneView.SceneName);
-        _titleMenu = Pal5TitleMenu.Create(_data);
+        _titleMenu = Pal5TitleMenu.Create(_data, _hud?.Logo);
         UnrealSharp.Log.UnrealLogger.Log("Pal5", "[pal5] title scene ready");
     }
 
@@ -1129,31 +1130,26 @@ public partial class APal5Driver : AActor
     private void SyncOverlays(float deltaTime)
     {
         if (_context == null) return;
-        Pal5DialogState? dialog = _context.Dialog;
-        if (_dialogWidget != null)
+        var dialog = _story!.GetDialogInfo();
+        if (_dialogWidget != null && dialog.Revision != _shownDialogRevision)
         {
-            _dialogWidget.SetElementVisible("dialog_root", dialog != null);
-            if (dialog != null)
+            _dialogWidget.SetElementVisible("dialog_root", dialog.Text != null);
+            if (dialog.Text != null)
             {
-                string speaker = string.Empty;
-                if (dialog.Speaker is int handle && _context.Npcs.TryGetValue(handle, out Pal5NpcState? npc))
-                {
-                    speaker = _data?.Config.NpcName(npc.NpcId) ?? string.Empty;
-                }
-
                 bool portrait = SyncPortrait(dialog);
                 _dialogWidget.SetElementRenderTranslation("speaker", new FVector2D(portrait ? 0 : -352, 0));
-                _dialogWidget.SetElementText("speaker", speaker);
+                _dialogWidget.SetElementText("speaker", dialog.Speaker);
                 _dialogWidget.SetElementVisible("text", portrait);
                 _dialogWidget.SetElementVisible("line_without_portrait", !portrait);
-                _dialogWidget.SetElementText(portrait ? "text" : "line_without_portrait", dialog.VisibleText);
+                _dialogWidget.SetElementText(portrait ? "text" : "line_without_portrait", dialog.Text);
             }
-        }
-
-        if (dialog == null)
-        {
-            _dialogWidget?.SetElementVisible("portrait_left", false);
-            _dialogWidget?.SetElementVisible("portrait_right", false);
+            else
+            {
+                _dialogWidget.SetElementVisible("portrait_left", false);
+                _dialogWidget.SetElementVisible("portrait_right", false);
+            }
+            _shownDialogRevision = dialog.Revision;
+            _dialogRefreshes++;
         }
 
         if (_cameraSeEffect != null && _context.CameraSeId == 0)
@@ -1182,86 +1178,32 @@ public partial class APal5Driver : AActor
         }
         _hudMapTimer = MathF.Max(0f, _hudMapTimer - deltaTime);
         _hud?.ShowMap(_hudMapName, MathF.Min(1f, _hudMapTimer));
-        _hud?.ShowQuest(_context.PlayerControlled && !_context.WideScreen && !_context.MoviePlaying &&
-            dialog == null && !_context.IsChoiceOpen ? _context.MainQuestHint : null);
-        _nearInteractHandle = _context.CanExplore && _pauseMenu == null &&
-            dialog == null && !_context.IsChoiceOpen && !_context.MoviePlaying && !_context.WideScreen
-            ? NearestInteractable(_context, out _) : -1;
-        _hud?.ShowInteract(_nearInteractHandle >= 0);
+        var hud = _story.GetHudInfo();
+        _hud?.ShowQuest(_tips.Visible ? null : hud.QuestHint);
+        _nearInteractHandle = _pauseMenu == null ? hud.InteractHandle : -1;
+        _hud?.ShowInteract(_nearInteractHandle >= 0, deltaTime);
         SyncFilter();
-        _fadeWidget?.SetElementRenderOpacity("fade", _context.FadeWhite ? 0f : _context.FadeAlpha);
-        _fadeWidget?.SetElementRenderOpacity("fade_white", _context.FadeWhite ? _context.FadeAlpha : 0f);
+        UpdateFade("fade", _context.FadeWhite ? 0f : _context.FadeAlpha, ref _blackOpacity);
+        UpdateFade("fade_white", _context.FadeWhite ? _context.FadeAlpha : 0f, ref _whiteOpacity);
 
-        bool clickedAdvance = false;
-        if (dialog != null && _dialogWidget != null &&
-            _dialogWidget.ConsumeClickedButton(out var dialogId))
-        {
-            string clicked = dialogId.ToString();
-            clickedAdvance |= string.Equals(clicked, "dialog_advance", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(clicked, "dialog_advance_area", StringComparison.OrdinalIgnoreCase);
-        }
-
-        APlayerController? controller = UGameplayStatics.GetPlayerController(0);
-        bool advance = clickedAdvance || (controller != null &&
-                       (controller.WasInputKeyJustPressed(Keys.SpaceBar) ||
-                        controller.WasInputKeyJustPressed(Keys.Enter) ||
-                        controller.WasInputKeyJustPressed(Keys.LeftMouseButton) ||
-                        controller.WasInputKeyJustPressed(Keys.Gamepad_FaceButton_Bottom)));
+        // Input and voice timing must continue even when nothing was repainted.
+        bool advance = DialogInput.Consume(_dialogWidget, dialog.Text != null, _context.MoviePlaying);
         if (_context.MoviePlaying && advance)
         {
             _movies?.Skip();
             _context.EndMovie();
         }
 
-        if (dialog != null && _context.Choice == null)
-        {
-            if (!ReferenceEquals(dialog, _timedDialog))
-            {
-                _timedDialog = dialog;
-                _dialogShownTime = 0f;
-                _voiceGateActive = false;
-                _postVoiceSeconds = 0f;
-            }
+        bool voicePlaying = _story!.WantsVoiceState && _audio?.HoldForVoice(deltaTime) == true;
+        _story.UpdateDialogue(deltaTime, advance || _autoDialog, voicePlaying);
+    }
 
-            _dialogShownTime += deltaTime;
-            float hold = dialog.IsMessage ? MathF.Max(_autoDialogSeconds, 2.5f) : _autoDialogSeconds;
-            // HoldForVoice also advances its own short tail; keep calling it
-            // while the player's auto dialogue or a timed hold is active.
-            bool waitingForVoice = !dialog.IsMessage && (_autoDialogue || hold > 0f) &&
-                                   _audio?.HoldForVoice(deltaTime) == true;
-            if (waitingForVoice)
-            {
-                _voiceGateActive = true;
-                _postVoiceSeconds = 0f;
-            }
-            else if (_voiceGateActive)
-            {
-                _postVoiceSeconds += deltaTime;
-            }
-
-            bool expired = hold > 0f && !waitingForVoice && _dialogShownTime >= hold;
-            // Auto dialogue: a voiced line waits for the voice plus a short
-            // pause; an unvoiced line waits the fixed reading time.
-            bool autoTimed = _autoDialogue && !dialog.IsMessage && !waitingForVoice &&
-                (_voiceGateActive
-                    ? _postVoiceSeconds >= AutoDialoguePostVoiceSeconds
-                    : _dialogShownTime >= AutoDialogueHoldSeconds);
-            if (advance || _autoDialog || expired || autoTimed)
-            {
-                _context.AdvanceDialog();
-                _dialogShownTime = 0f;
-                _timedDialog = null;
-                _voiceGateActive = false;
-                _postVoiceSeconds = 0f;
-            }
-        }
-        else
-        {
-            _dialogShownTime = 0f;
-            _timedDialog = null;
-            _voiceGateActive = false;
-            _postVoiceSeconds = 0f;
-        }
+    private void UpdateFade(string id, float opacity, ref float shown)
+    {
+        if (_fadeWidget == null || shown == opacity) return;
+        _fadeWidget.SetElementRenderOpacity(id, opacity);
+        shown = opacity;
+        _fadeWrites++;
     }
 
     private void SyncFilter()
@@ -1292,26 +1234,10 @@ public partial class APal5Driver : AActor
         UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] filter {id} {image.Width}x{image.Height}");
     }
 
-    private bool SyncPortrait(Pal5DialogState dialog)
+    private bool SyncPortrait(Pal5DialogInfo dialog)
     {
-        if (_dialogWidget == null || _data == null) return false;
-        string? sheet = null;
-        // The prequel uses different speaker IDs and expression sheets.
-        if (_data.Profile == Pal5Profile.Original && dialog.Speaker is int handle &&
-            _context!.Npcs.TryGetValue(handle, out Pal5NpcState? npc))
-        {
-            sheet = npc.ModelId switch
-            {
-                1 => "bq-l@",
-                2 => "bq-t@",
-                4 => "bq-m@",   // 小蛮 (npcdata 3 -> model 4)
-                8 => "bq-l1@",  // 龙幽 (npcdata 4 -> model 8)
-                104 => "bq-2NPC2@",
-                106 => "bq-2NPC8@",
-                _ => null,
-            };
-        }
-
+        if (_dialogWidget == null) return false;
+        string? sheet = dialog.PortraitSheet;
         if (sheet == null || !TryLoadPortrait(sheet, out UTexture2D? texture))
         {
             _dialogWidget.SetElementVisible("portrait_left", false);
@@ -1320,11 +1246,11 @@ public partial class APal5Driver : AActor
         }
 
         const int columns = 5;
-        int index = Math.Clamp(dialog.Expression, 0, 19);
+        int index = dialog.PortraitIndex;
         float u0 = (index % columns) / (float)columns;
         float v0 = (index / columns) / 4f;
-        string id = dialog.Side == 0 ? "portrait_left" : "portrait_right";
-        _dialogWidget.SetElementVisible(dialog.Side == 0 ? "portrait_right" : "portrait_left", false);
+        string id = dialog.Right ? "portrait_right" : "portrait_left";
+        _dialogWidget.SetElementVisible(dialog.Right ? "portrait_left" : "portrait_right", false);
         _dialogWidget.SetElementVisible(id, true);
         _dialogWidget.SetElementImage(id, texture!, u0, v0, u0 + 1f / columns, v0 + 0.25f);
         return true;
@@ -1607,63 +1533,16 @@ public partial class APal5Driver : AActor
                       controller.WasInputKeyJustPressed(Keys.SpaceBar));
         bool escape = controller != null && controller.WasInputKeyJustPressed(Keys.Escape);
         if (menu.TickIntro(enter || escape || requested != null)) return;
-        string action = requested ?? "";
-        if (requested != null || menu.ConsumeClicked(out action))
-        {
-            switch (action)
-            {
-                case Pal5TitleMenu.NewGame:
-                    StartFromTitle();
-                    return;
-                case Pal5TitleMenu.Dlc:
-                    menu.SetStatus("扩展内容尚未开放。");
-                    return;
-                case Pal5TitleMenu.Music:
-                    if (_titleDirector?.Context is { } title && title.Data.TitleMusicId is int theme)
-                    {
-                        int id = title.MusicId == theme ? -1 : theme;
-                        title.PlayMusic(id, 90);
-                        if (id < 0) title.StopLastSound();
-                        _context?.PlayMusic(id, 90);
-                        menu.SetStatus(id < 0 ? "标题音乐已关闭" : "");
-                    }
-                    return;
-                case Pal5TitleMenu.History:
-                    menu.SetStatus("仙剑起源尚未开放。");
-                    return;
-                case Pal5TitleMenu.LoadGame:
-                    OpenPause();
-                    return;
-                case Pal5TitleMenu.Gallery:
-                    menu.SetStatus("前尘忆梦回廊尚未实现。");
-                    return;
-                case Pal5TitleMenu.About:
-                    menu.SetStatus((_data!.Profile.ScriptedTitle ? "仙剑奇侠传五前传" : "仙剑奇侠传五") + " · UnrealSharp");
-                    return;
-                case Pal5TitleMenu.Quit:
-                    _returnToLauncher = true;
-                    _titleMenu = null;
-                    menu.Dispose();
-                    return;
-            }
-        }
-
-        if (enter)
-        {
-            StartFromTitle();
-        }
-        else if (escape)
-        {
-            _returnToLauncher = true;
-            _titleMenu = null;
-            menu.Dispose();
-        }
+        if (requested != null) HandleTitleAction(requested);
+        else if (menu.ConsumeClicked(out string action)) HandleTitleAction(action);
+        else if (enter) HandleTitleAction(Pal5TitleMenu.NewGame);
+        else if (escape) HandleTitleAction(Pal5TitleMenu.Quit);
     }
 
     private bool TickPlayerControl(float dt)
     {
         var pc = UGameplayStatics.GetPlayerController(0);
-        bool enabled = !_autoStory && _context is { CanExplore: true } && _director?.Error == null;
+        bool enabled = _story?.CanControl == true;
         bool freeCamera = enabled && _context!.Trail == null;
         var stick = pc == null || (!enabled && !_manualRoad) ? default : _stick.Tick(pc, enabled, freeCamera);
         _manualRoad = enabled;
@@ -1694,9 +1573,8 @@ public partial class APal5Driver : AActor
             dt = Math.Min(dt, _remoteSeconds);
             _remoteSeconds -= dt;
         }
-        if (_director!.MovePlayer(axis, dt) is uint script)
+        if (_story!.Move(axis, dt) is uint script)
         {
-            _nextStoryScript = null;
             _remoteSeconds = 0;
             _manualRoad = false;
             if (pc != null) _stick.Tick(pc, false, false);
@@ -1705,84 +1583,32 @@ public partial class APal5Driver : AActor
         return true;
     }
 
-    private bool CanInteract(Pal5NpcState npc) =>
-        _data != null && npc.Visible && !npc.Disabled && npc.Appear != 2 &&
-        _data.Config.NpcScript(npc.NpcId) is uint script && script > 0;
-
-    private int NearestInteractable(Pal5ScriptContext context, out float distance)
-    {
-        distance = float.PositiveInfinity;
-        if (!context.Players.TryGetValue(context.MainPlayerId, out Pal5PlayerState? leader)) return -1;
-        int best = -1;
-        foreach (Pal5NpcState npc in context.Npcs.Values)
-        {
-            if (!CanInteract(npc)) continue;
-            float dx = npc.Position.X - leader.Position.X;
-            float dz = npc.Position.Z - leader.Position.Z;
-            float d2 = dx * dx + dz * dz;
-            if (!float.IsFinite(d2) || d2 > InteractRange * InteractRange || d2 >= distance * distance) continue;
-            distance = MathF.Sqrt(d2);
-            best = npc.Handle;
-        }
-        return best;
-    }
-
     private bool TryInteractNearest()
     {
-        if (_context == null || _director == null || !_context.CanExplore) return false;
-        int handle = NearestInteractable(_context, out _);
+        int handle = _story?.NearestInteractable() ?? -1;
         return handle >= 0 && TryInteractNpc(handle);
     }
 
     private bool TryInteractNpc(int handle)
     {
-        if (_context == null || _director == null || _data == null) return false;
-        if (!_context.CanExplore || _director.Error != null) return false;
-        if (!_context.Npcs.TryGetValue(handle, out Pal5NpcState? npc) || !CanInteract(npc)) return false;
-        if (_data.Config.NpcScript(npc.NpcId) is not uint script) return false;
-        if (_context.Players.TryGetValue(_context.MainPlayerId, out Pal5PlayerState? leader))
-        {
-            float dx = npc.Position.X - leader.Position.X;
-            float dz = npc.Position.Z - leader.Position.Z;
-            if (dx * dx + dz * dz > 0.001f)
-                _context.PlayerSetAt(_context.MainPlayerId, dx, dz);
-        }
-        _context.SetCurrentNpc(handle);
-        if (!_director.StartScript(script, new double[] { handle })) return false;
+        if (_story?.Interact(handle) is not uint script) return false;
         _remoteSeconds = 0;
         _manualRoad = false;
         _audio?.StopLoop();
-        UnrealSharp.Log.UnrealLogger.Log("Pal5",
-            $"[pal5] interact npc handle={handle} config={npc.NpcId} script={script}");
+        UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] interact npc handle={handle} script={script}");
         return true;
     }
 
+    // Mouse and touch positions are viewport pixels, before UMG DPI scaling.
+    private static Vector2? ProjectNpc(APlayerController pc, Vector3 p) =>
+        pc.ConvertWorldLocationToScreenLocation(Pal5SceneView.Pal5ToUnreal(p.X, p.Y, p.Z),
+            out FVector2D screen, false) ? new Vector2((float)screen.X, (float)screen.Y) : null;
+
     private bool TryInteractScreen(APlayerController pc, float x, float y)
     {
-        if (_context == null || _data == null || !_context.CanExplore) return false;
-        float threshold = MathF.Max(72f, (float)UWidgetLayoutLibrary.ViewportSize.Y * 0.13f);
-        float bestPixels = threshold * threshold;
-        int bestHandle = -1;
-        foreach (Pal5NpcState npc in _context.Npcs.Values)
-        {
-            if (!CanInteract(npc)) continue;
-            float worldDistance = _context.Players.TryGetValue(_context.MainPlayerId, out Pal5PlayerState? leader)
-                ? Vector2.Distance(new Vector2(npc.Position.X, npc.Position.Z),
-                    new Vector2(leader.Position.X, leader.Position.Z))
-                : float.PositiveInfinity;
-            if (worldDistance > 320f) continue;
-            FVector world = Pal5SceneView.Pal5ToUnreal(npc.Position.X, npc.Position.Y + 22f, npc.Position.Z);
-            // Mouse and touch positions are viewport pixels, before UMG DPI scaling.
-            if (!pc.ConvertWorldLocationToScreenLocation(world, out FVector2D screen, false))
-                continue;
-            float dx = (float)screen.X - x;
-            float dy = (float)screen.Y - y;
-            float pixels = dx * dx + dy * dy;
-            if (pixels >= bestPixels) continue;
-            bestPixels = pixels;
-            bestHandle = npc.Handle;
-        }
-        return bestHandle >= 0 && TryInteractNpc(bestHandle);
+        int handle = _story?.PickNpc(new Vector2(x, y), (float)UWidgetLayoutLibrary.ViewportSize.Y,
+            p => ProjectNpc(pc, p)) ?? -1;
+        return handle >= 0 && TryInteractNpc(handle);
     }
 
     private bool TickInteractionInput(APlayerController pc)
@@ -1830,17 +1656,15 @@ public partial class APal5Driver : AActor
     {
         if (_context == null) return "not started";
         APlayerController? pc = UGameplayStatics.GetPlayerController(0);
-        float threshold = MathF.Max(72f, (float)UWidgetLayoutLibrary.ViewportSize.Y * 0.13f);
+        float threshold = Pal5StoryController.PickRadius((float)UWidgetLayoutLibrary.ViewportSize.Y);
         var lines = new List<string>
         {
             $"viewport={UWidgetLayoutLibrary.ViewportSize.X:0}x{UWidgetLayoutLibrary.ViewportSize.Y:0} scale={UWidgetLayoutLibrary.ViewportScale:0.00} threshold={threshold:0} near={_nearInteractHandle}",
         };
         foreach (Pal5NpcState npc in _context.Npcs.Values)
         {
-            if (!CanInteract(npc)) continue;
-            FVector world = Pal5SceneView.Pal5ToUnreal(npc.Position.X, npc.Position.Y + 22f, npc.Position.Z);
-            string screen = pc != null &&
-                pc.ConvertWorldLocationToScreenLocation(world, out FVector2D pos, false)
+            if (!_story!.CanInteract(npc)) continue;
+            string screen = pc != null && ProjectNpc(pc, Pal5StoryController.PickPoint(npc)) is { } pos
                 ? $"screen={pos.X:0},{pos.Y:0}" : "screen=-";
             lines.Add($"npc {npc.Handle} config={npc.NpcId} script={_data!.Config.NpcScript(npc.NpcId)} " +
                       $"pos={npc.Position.X:0},{npc.Position.Z:0} {screen}");
@@ -1861,57 +1685,6 @@ public partial class APal5Driver : AActor
         _remoteMove = Vector2.Clamp(new Vector2(values[0], values[1]), -Vector2.One, Vector2.One);
         _remoteSeconds = Math.Clamp(values[2], 0, 30);
         return "ok";
-    }
-
-    private void SetAutoStory(bool enabled)
-    {
-        _autoStory = enabled;
-        _nextStoryScript = null;
-        if (enabled && _manualRoad) _context?.PlayerStop();
-    }
-
-    private void AdvanceStory(float deltaTime)
-    {
-        if (!_autoStory || _director == null || _director.Error != null || _context == null || _data == null) return;
-        if (!_director.Finished)
-        {
-            _nextStoryScript = null;
-            return;
-        }
-
-        // Debug only. Do not consume an event or alter flags during the
-        // delay: the player can turn off automatic progression at any time.
-        if (_nextStoryScript == null)
-        {
-            if (Pal5StoryFlow.Next(_data, _director, _context.StoryProgress) is uint scriptId &&
-                !_startedStoryScripts.Contains(scriptId))
-            {
-                _nextStoryScript = scriptId;
-                _nextStoryDelay = 2f;
-            }
-        }
-
-        if (_nextStoryScript is not uint next) return;
-        _nextStoryDelay -= deltaTime;
-        if (_nextStoryDelay > 0f) return;
-        _nextStoryScript = null;
-        // Follow a registered map exit before falling back to guessing the
-        // destination from cutscene camera heights. Try each exit only once.
-        if (_context.CanExplore && _context.StoryTrigger == null && _context.ExitTrigger is uint exit &&
-            _startedStoryScripts.Add(exit) && _director.StartScript(exit)) return;
-        if (_context.StoryTrigger != next) Pal5StoryFlow.SatisfyGate(_data, _context, next);
-        if (_context.StoryTrigger != next &&
-            Pal5MapResolver.Resolve(_data, next, _context.Scene?.MapId ?? 0) is int storyMap && _context.Scene?.MapId != storyMap)
-        {
-            _context.MapChange(0, storyMap);
-            UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] map {storyMap} selected for story {next}");
-        }
-
-        if (_director.StartScript(next))
-        {
-            _startedStoryScripts.Add(next);
-            UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] story script {next} started");
-        }
     }
 
     private void ApplyFog(Pal5Scene scene)
@@ -2049,8 +1822,8 @@ public partial class APal5Driver : AActor
                     _context?.AdvanceDialog();
                     return "ok";
                 case "auto-story":
-                    if (argument is "on" or "off" or "1" or "0") SetAutoStory(argument is "on" or "1");
-                    return $"auto-story={_autoStory}";
+                    if (argument is "on" or "off" or "1" or "0") _story?.SetAutoStory(argument is "on" or "1");
+                    return $"auto-story={_story?.AutoStory == true}";
                 case "item-count":
                     return _context != null && int.TryParse(argument, out int item)
                         ? $"count={_context.PlayerGetItemCount(item)}" : "usage: item-count id";
@@ -2059,8 +1832,8 @@ public partial class APal5Driver : AActor
                     return $"auto={_autoDialog}";
                 case "auto-dialogue":
                     if (argument is "1" or "on" or "true" or "0" or "off" or "false")
-                        _autoDialogue = argument is "1" or "on" or "true";
-                    return $"auto-dialogue={_autoDialogue}";
+                        _story!.AutoDialogue = argument is "1" or "on" or "true";
+                    return $"auto-dialogue={_story?.AutoDialogue == true}";
                 case "skip":
                     return Skip(int.TryParse(argument, out int frames) ? frames : 60);
                 case "step":
@@ -2126,6 +1899,8 @@ public partial class APal5Driver : AActor
                     if (_titleMenu == null) return "no title menu";
                     StartFromTitle();
                     return "ok";
+                case "title-action":
+                    return HandleTitleAction(argument);
                 case "title-click":
                     if (_titleMenu == null) return "no title menu";
                     if (!_titleMenu.Widget.TryGetElementViewportRect(argument, out _, out _)) return "unknown title button";
@@ -2134,11 +1909,8 @@ public partial class APal5Driver : AActor
                 case "story":
                     if (_director != null && _context != null && uint.TryParse(argument, out uint storyId))
                     {
-                        if (Pal5MapResolver.Resolve(_data!, storyId, _context.Scene?.MapId ?? 0) is int storyMap && _context.Scene?.MapId != storyMap)
-                            _context.MapChange(0, storyMap);
-                        if (!_director.StartScript(storyId)) return $"cannot start story {storyId}";
+                        if (!_story!.StartScript(storyId)) return $"cannot start story {storyId}";
                         _audio?.StopLoop();
-                        _startedStoryScripts.Add(storyId);
                         return $"story {storyId}";
                     }
                     return "bad story";
@@ -2204,6 +1976,12 @@ public partial class APal5Driver : AActor
                 case "exec":
                     UPal3DebugOverlay.ExecConsoleCommand(argument);
                     return "ok";
+                case "tip-preview":
+                    if (_context == null) return "not started";
+                    if (!int.TryParse(argument, out int messageId) || _context.Data.Config.String(messageId) == null)
+                        return "unknown message";
+                    _context.UiMessageById(messageId);
+                    return "ok";
                 case "ui-status":
                     return UiStatus();
                 case "npcs":
@@ -2246,8 +2024,10 @@ public partial class APal5Driver : AActor
         if (_context?.Dialog is { Speaker: int handle } && _context.Npcs.TryGetValue(handle, out var npc))
             speaker = $"{handle}:{_data?.Config.NpcName(npc.NpcId)}";
         return $"widget={_dialogWidget != null} visible={visible} origin={origin.X:0},{origin.Y:0} " +
-               $"size={size.X:0},{size.Y:0} dialog={_context?.Dialog != null} " +
-               $"speaker='{speaker}' text='{_context?.Dialog?.VisibleText}' fade={_context?.FadeAlpha:0.00}";
+               $"size={size.X:0},{size.Y:0} dialog={_context?.Dialog != null} tip={_tips.Visible} " +
+               $"speaker='{speaker}' text='{_context?.Dialog?.VisibleText}' fade={_context?.FadeAlpha:0.00} " +
+               $"dialogRefreshes={_dialogRefreshes} fadeWrites={_fadeWrites} mapWrites={_hud?.MapWrites ?? 0} " +
+               $"slotWrites={_pauseMenu?.RowWrites ?? 0} pageRefreshes={_pauseMenu?.PageRefreshes ?? 0}";
     }
 
     private string Status()
@@ -2363,8 +2143,8 @@ public partial class APal5Driver : AActor
         if (_director != null)
         {
             _director.Context.MarkFinished();
-            _director.Dispose();
-            _director = null;
+            _story!.Dispose();
+            _story = null;
         }
 
         _weather?.Dispose();
@@ -2392,6 +2172,7 @@ public partial class APal5Driver : AActor
         _cameraSeEffect = null;
         _shownNameRevision = 0;
         _shownCameraSeRevision = 0;
+        _tips.Dispose();
         _hud?.Dispose();
         _hud = null;
         RemoveOverlay(ref _dialogWidget);
@@ -2402,10 +2183,7 @@ public partial class APal5Driver : AActor
         _manualRoad = false;
         _remoteSeconds = 0;
         _stick.Dispose();
-        _startedStoryScripts.Clear();
-        _nextStoryScript = null;
         _returnToLauncher = false;
-        _dialogShownTime = 0f;
         _elapsed = 0f;
         _clips.Clear();
         _skins.Clear();
@@ -2461,8 +2239,6 @@ public partial class APal5Driver : AActor
         _levelLightingSuppressed = false;
         _started = false;
         _saves = null;
-        _autoSaved = null;
-        _context = null;
         _data = null;
     }
 

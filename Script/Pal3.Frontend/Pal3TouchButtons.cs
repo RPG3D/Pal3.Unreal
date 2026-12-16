@@ -1,4 +1,3 @@
-using Engine.Services;
 using Pal3.Game;
 using Pal3.Game.Scene;
 using Pal3.Game.State;
@@ -32,12 +31,11 @@ internal sealed class Pal3TouchButtons : IDisposable
 
     public void Tick(bool inputBlocked)
     {
-        if (!Pal3TouchStick.IsSupported) return;
+        if (!PalTouchStick.IsSupported) return;
 
-        var services = ServiceLocator.Instance;
         GameState? state = !inputBlocked && Pal3Boot.IsGameReady &&
-            !services.Get<SceneManager>().IsLoading
-            ? services.Get<GameStateManager>().GetCurrentState() : null;
+            !Pal3Boot.Game.Scenes.IsLoading
+            ? Pal3Boot.Game.Story.State.GetCurrentState() : null;
         if (Pal3Boot.WaitingForMenuStart && state != GameState.VideoPlaying) state = null;
         var visible = (Menu: state is GameState.Gameplay or GameState.Cutscene or GameState.Combat,
             Interact: state == GameState.Gameplay && Pal3Boot.HasPlayerControl(),

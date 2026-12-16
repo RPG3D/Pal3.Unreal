@@ -38,45 +38,12 @@ namespace Pal4.Core.UI
                 return string.Empty;
             }
 
-            string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
-            List<Pal4DialogRun> runs = Parse(normalized);
-
-            var output = new StringBuilder(normalized.Length + 32);
-            foreach (Pal4DialogRun run in runs)
+            var output = new StringBuilder(text.Length + 32);
+            foreach (var run in Parse(text))
             {
-                string[] lines = run.Text.Split('\n');
-                for (int line = 0; line < lines.Length; line++)
-                {
-                    if (line > 0)
-                    {
-                        output.Append('\n');
-                    }
-
-                    if (lines[line].Length == 0)
-                    {
-                        continue;
-                    }
-
-                    if (run.IsDefaultColor)
-                    {
-                        AppendEscaped(output, lines[line]);
-                        continue;
-                    }
-
-                    output.Append("<colour red=\"")
-                        .Append(run.R)
-                        .Append("\" green=\"")
-                        .Append(run.G)
-                        .Append("\" blue=\"")
-                        .Append(run.B)
-                        .Append("\" alpha=\"")
-                        .Append(run.A)
-                        .Append("\">");
-                    AppendEscaped(output, lines[line]);
-                    output.Append("</>");
-                }
+                int? rgb = run.IsDefaultColor ? null : (run.R << 16) | (run.G << 8) | run.B;
+                Pal.UI.RichTextMarkup.Append(output, run.Text, rgb, run.A);
             }
-
             return output.ToString();
         }
 
@@ -303,28 +270,6 @@ namespace Pal4.Core.UI
             }
 
             runs.Add(new Pal4DialogRun(text, color.R, color.G, color.B, color.A, color.IsDefault));
-        }
-
-        private static void AppendEscaped(StringBuilder output, string text)
-        {
-            foreach (char character in text)
-            {
-                switch (character)
-                {
-                    case '&':
-                        output.Append("&amp;");
-                        break;
-                    case '<':
-                        output.Append("&lt;");
-                        break;
-                    case '>':
-                        output.Append("&gt;");
-                        break;
-                    default:
-                        output.Append(character);
-                        break;
-                }
-            }
         }
     }
 }
