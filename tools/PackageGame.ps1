@@ -58,6 +58,8 @@ if (Test-Path -LiteralPath $installed) { Remove-Item -LiteralPath $installed }
 CheckExit 'Editor glue'
 & $uat BuildUserSolution @projectArgs -TargetConfiguration=Development "-OutputPath=$flat"
 CheckExit 'Editor managed solution'
+& dotnet run --project (Join-Path $projectRoot 'tools/ManagedModules/Tests/ManagedModules.Tests.csproj') -c Release -- --verify Editor $Platform
+CheckExit 'Managed delivery checks'
 if (!$ArchiveDirectory) { $ArchiveDirectory = Join-Path $projectRoot ("ArchivedBuilds/" + $Platform + '-' + $Configuration) }
 $package = @('BuildCookRun',"-project=$project",'-Build',"-Target=$target","-TargetPlatform=$Platform","-ClientConfig=$Configuration",'-Pak','-Stage','-Archive','-package','-nocompileuat',"-archivedirectory=$ArchiveDirectory")
 if ($SkipCook) { $package += '-skipcook' } else { $package += '-Cook' }

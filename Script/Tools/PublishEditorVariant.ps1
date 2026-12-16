@@ -12,4 +12,6 @@ $common = @("-ScriptsForProject=$project", "-Project=$project", "-ScriptDir=$rep
 if ($LASTEXITCODE -ne 0) { throw 'Editor glue build failed.' }
 & $uat BuildUserSolution @common "-OutputPath=$output"
 if ($LASTEXITCODE -ne 0) { throw 'Managed solution build failed.' }
+& dotnet run --project (Join-Path $repoRoot 'tools/ManagedModules/Tests/ManagedModules.Tests.csproj') -c Release -- --verify Editor
+if ($LASTEXITCODE -ne 0) { throw 'Editor delivery checks failed.' }
 Write-Host "Editor assemblies built. Select $Variant from the game menu."

@@ -20,14 +20,21 @@ while (!File.Exists(Path.Combine(root, "SharpDemo.uproject"))) root = Directory.
 string catalog = File.ReadAllText(Path.Combine(root, GameCatalogReader.DefaultPath));
 if (args.Length != 0)
 {
-    if (args is not ["--verify", "Editor" or "Win64" or "Mac" or "Android" or "IOS"])
-        throw new ArgumentException("Usage: --verify Editor|Win64|Mac|Android|IOS");
-    bool editor = args[1] == "Editor";
-    string platform = editor ? (OperatingSystem.IsWindows() ? "Win64" : "Mac") : args[1];
-    string directory = editor ? root : Path.Combine(root, "Content/Managed", platform);
-    if (platform is "Win64" or "Mac") directory = Path.Combine(directory, "Binaries/Managed/net10.0");
-    ManagedPackage.Verify(directory, editor, GameCatalogReader.ReadGames(catalog, platform));
-    Console.WriteLine("Verified startup layout: " + directory);
+    if (args.Length < 2 || args[0] != "--verify")
+        throw new ArgumentException("Usage: --verify <Editor|Win64|Mac|Android|IOS> ...");
+    foreach (string target in args.Skip(1))
+    {
+        if (target is not ("Editor" or "Win64" or "Mac" or "Android" or "IOS"))
+            throw new ArgumentException("Unknown target: " + target);
+        bool editor = target == "Editor";
+        string platform = editor ? (OperatingSystem.IsWindows() ? "Win64" : "Mac") : target;
+        string directory = editor ? root : Path.Combine(root, "Content/Managed", platform);
+        if (platform is "Win64" or "Mac") directory = Path.Combine(directory, "Binaries/Managed/net10.0");
+        ManagedPackage.Verify(directory, editor, GameCatalogReader.ReadGames(catalog, platform));
+        var bindings = editor ? Path.Combine(root, "Plugins/UnrealSharp/Binaries/Managed/net10.0") : directory;
+        ManagedPackage.VerifyActorBindings(Path.Combine(bindings, "UnrealSharp.dll"));
+        Console.WriteLine("Verified startup layout and actor bindings: " + directory);
+    }
     return;
 }
 
@@ -153,6 +160,29 @@ void WriteManifest(string directory, bool collectible, IEnumerable<string> names
     WriteManifest(directory, editor, names);
     return (directory, names);
 }
+
+// Regression: the generator suppressed these methods while a local UE 5.9 guard
+// also excluded both handwritten implementations. Static helpers alone are insufficient.
+string actorBindings = Path.Combine(fixture, "ActorBindings.dll");
+const string actorSource = """
+namespace UnrealSharp.Engine {
+    public class AActor {
+        public void AddReplicatedSubObject() {}
+        public void RemoveReplicatedSubObject() {}
+        public bool IsReplicatedSubObjectRegistered() => false;
+    }
+    public class UActorComponent {
+        public void AddReplicatedSubObject() {}
+        public void RemoveReplicatedSubObject() {}
+        public bool IsReplicatedSubObjectRegistered() => false;
+    }
+}
+""";
+File.WriteAllBytes(actorBindings, Compile("ActorBindings", actorSource));
+ManagedPackage.VerifyActorBindings(actorBindings);
+Check(true, "both actor types expose public instance methods");
+File.WriteAllBytes(actorBindings, Compile("ActorBindings", actorSource.Replace("public void Add", "public static void Add")));
+Reject(() => ManagedPackage.VerifyActorBindings(actorBindings), "static methods cannot replace instance bindings");
 
 var androidGames = GameCatalogReader.ReadGames(catalog, "Android");
 var (mobilePackage, _) = CreatePackage("MobilePackage", androidGames, editor: false);

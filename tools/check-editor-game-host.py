@@ -8,7 +8,9 @@ parser.add_argument('--game',choices=['pal3','pal3a'],default='pal3')
 parser.add_argument('--data-path',type=Path)
 parser.add_argument('--output',type=Path)
 parser.add_argument('--check-hot-reload',action='store_true')
+parser.add_argument('--require-hot-patch',action='store_true',help='Require an in-place method update in both probe projects')
 args=parser.parse_args()
+if args.require_hot_patch:args.check_hot_reload=True
 root=Path(__file__).resolve().parents[1]
 out=(args.output or root/'Saved/Review'/('OrdinaryEditor-'+args.game+'-'+time.strftime('%Y%m%d-%H%M%S'))).resolve();out.mkdir(parents=True,exist_ok=True)
 log=out/'Editor.log';log.unlink(missing_ok=True)
@@ -18,6 +20,7 @@ env=os.environ.copy()
 if args.data_path:env[args.game.upper()+'_DATA_PATH']=str(args.data_path.resolve())
 command_line=[str(args.editor.resolve()),str(root/'SharpDemo.uproject'),'-UserDir='+str(out/'User'),'-unattended','-nosplash','-nosound','-ini:RemoteControl:[/Script/RemoteControlCommon.RemoteControlSettings]:RemoteControlHttpServerPort='+str(port),'-ExecCmds=WebControl.StartServer','-abslog='+str(log)]
 if os.name == 'nt':command_line += ['-dx12','-sm6']
+if args.require_hot_patch:command_line.append('-DotNetInterp')
 probe=root/'Script/PluginRegression/ReloadProbe.cs';original=probe.read_bytes();source_changed=False
 frontend=root/'Script/Pal3.Frontend/APal3Driver.cs';frontend_original=frontend.read_bytes();frontend_changed=False
 frontend_dll = root / 'Binaries/Managed/net10.0/Pal3.Frontend.dll'
@@ -70,9 +73,14 @@ def command(name,argument=''):
     if name!='host-status' and not value.get('ok'):raise RuntimeError(str(value))
     return value
 
+def completed_updates():
+    log_text=text()
+    return log_text.count('C# Hot Reload completed') + log_text.count('C# hot patch done')
+
 def probe_revisions():
     return [call('/Script/UnrealSharp.Default__'+name+'_C','GetRevision')['ReturnValue'] for name in ['ReloadProbe','SecondReloadProbe']]
 result=None
+patched_probes=[]
 try:
     try:
         print('START',args.game,process.pid,flush=True)
@@ -82,22 +90,31 @@ try:
         assert Path(saved).resolve().is_relative_to((out/'User').resolve()),saved
         if args.check_hot_reload:
             assert wait(probe_revisions,'ordinary reflected probes')==['revision-1','revision-1']
-            completed=text().count('C# Hot Reload completed')
+            completed=completed_updates()
             probe.write_bytes(original.replace(b'revision-1',b'revision-2'));source_changed=True
-            wait(lambda:text().count('C# Hot Reload completed')>completed,'source-save hot reload')
+            wait(lambda:completed_updates()>completed,'source-save hot reload')
             wait(lambda:probe_revisions()==['revision-2','revision-2'],'both projects rebound')
-            completed=text().count('C# Hot Reload completed')
+            completed=completed_updates()
+            restore_start=len(text())
             probe.write_bytes(original);source_changed=False
-            wait(lambda:text().count('C# Hot Reload completed')>completed,'restore hot reload')
+            wait(lambda:completed_updates()>completed,'restore hot reload')
             wait(lambda:probe_revisions()==['revision-1','revision-1'],'restored functions')
-            print('PASS ordinary hot reload in both projects',flush=True)
+            probes=['PluginRegression','PluginRegression.Second']
+            def patched():
+                restored_log=text()[restore_start:]
+                return [name for name in probes if f'Patched {name} in place,' in restored_log]
+            if args.require_hot_patch:
+                # RC can observe the new methods before the log writer flushes both messages.
+                wait(lambda:patched()==probes,'in-place patch for both probe projects',15)
+            patched_probes=patched()
+            print('PASS hot reload in both projects. Patched in place:',patched_probes,flush=True)
             previous_hash=frontend_hash()
-            frontend_completed=text().count('C# Hot Reload completed')
+            frontend_completed=completed_updates()
             marker=b'BeginPlay - starting managed runtime smoke probe'
             assert marker in frontend_original
             frontend.write_bytes(frontend_original.replace(marker,marker+b' [ordinary-hot-reload]'));frontend_changed=True
             wait(lambda:frontend_hash()!=previous_hash,'shared PAL3 frontend recompiled')
-            wait(lambda:text().count('C# Hot Reload completed')>frontend_completed,'shared frontend reload completed')
+            wait(lambda:completed_updates()>frontend_completed,'shared frontend reload completed')
             print('PASS actual PAL3/PAL3A frontend recompilation',flush=True)
 
         assert 'An explicit assembly set is active' not in text()
@@ -136,7 +153,7 @@ try:
         assert len(command('list')['result']['scenes'])==(4 if args.game=='pal3' else 3)
         command('save','99');command('load','99');loaded=wait(gameplay,'save reload')
         for i in range(3):command('gc');time.sleep(1);sample()
-        result={'game':args.game,'passed':True,'hotReload':args.check_hot_reload,'peakRssKiB':peak,'title':expected,'scene':scene,'loaded':loaded,'log':str(log)}
+        result={'game':args.game,'passed':True,'hotReload':args.check_hot_reload,'patchedProbes':patched_probes,'peakRssKiB':peak,'title':expected,'scene':scene,'loaded':loaded,'log':str(log)}
 
     finally:
         try:

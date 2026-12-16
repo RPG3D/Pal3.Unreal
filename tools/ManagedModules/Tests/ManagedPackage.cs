@@ -41,6 +41,30 @@ internal static class ManagedPackage
         }
     }
 
+    // UE 5.9 suppresses generated duplicates. Both handwritten instance APIs must survive.
+    internal static void VerifyActorBindings(string path)
+    {
+        using var pe = new PEReader(File.OpenRead(path));
+        var reader = pe.GetMetadataReader();
+        var missing = new HashSet<string> { "AActor", "UActorComponent" };
+        foreach (var handle in reader.TypeDefinitions)
+        {
+            var type = reader.GetTypeDefinition(handle);
+            string name = reader.GetString(type.Name);
+            if (!missing.Contains(name) || !reader.StringComparer.Equals(type.Namespace, "UnrealSharp.Engine")) continue;
+            foreach (string method in new[] { "AddReplicatedSubObject", "RemoveReplicatedSubObject", "IsReplicatedSubObjectRegistered" })
+            {
+                if (!type.GetMethods().Select(reader.GetMethodDefinition).Any(m =>
+                    (m.Attributes & (MethodAttributes.MemberAccessMask | MethodAttributes.Static)) == MethodAttributes.Public &&
+                    reader.StringComparer.Equals(m.Name, method)))
+                    throw new InvalidDataException($"Missing {name}.{method} in {path}");
+            }
+            missing.Remove(name);
+            if (missing.Count == 0) return;
+        }
+        throw new InvalidDataException($"Missing {string.Join(", ", missing)} in {path}");
+    }
+
     private static void ValidateEntry(MetadataReader reader, string entryType)
     {
         foreach (var handle in reader.TypeDefinitions)

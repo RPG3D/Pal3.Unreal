@@ -1,0 +1,2 @@
+/build-*-mac.sh text eol=lf
+/tools/managed-runtime-config.sh text eol=lf

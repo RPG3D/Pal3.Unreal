@@ -39,7 +39,7 @@ class CleanupTests(unittest.TestCase):
             events.append(method)
             if method=='ExecConsoleCommand':events.append(args[0]['Command'])
         scope={'source_changed':failure=='probe-write','frontend_changed':True,'probe':File('probe-restored'),'original':b'probe',
-               'frontend':File('frontend-restored'),'frontend_original':b'frontend','frontend_hashes':hashes,
+               'frontend':File('frontend-restored'),'frontend_original':b'frontend','frontend_hash':hashes,
                'process':Process(),'native':'native','call':call,
                'time':types.SimpleNamespace(sleep=lambda _:None),'wait':wait,'stream':types.SimpleNamespace(close=lambda:events.append('stream-closed')),
                'subprocess':subprocess,'os':types.SimpleNamespace(name='posix',killpg=lambda pid,sig:events.append('signal-'+str(sig))),

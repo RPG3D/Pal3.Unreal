@@ -32,26 +32,7 @@ log() { echo "[$(date +%H:%M:%S)] $*"; }
 
 # ---- Step 1: editor runtime ini ----------------------------------------------
 log "iOS combo: editor=$EDITOR_RT target=$TARGET_RT"
-sed -i '' -e "s/^DotNetRuntimeEditor=.*/DotNetRuntimeEditor=$EDITOR_RT/" \
-    "$PROJ/Config/DefaultEngine.ini"
-grep -n "DotNetRuntimeEditor" "$PROJ/Config/DefaultEngine.ini"
-
-# Target runtime for iOS lives in the platform config layer. Rewrite the section
-# idempotently: appending on every CoreCLR run used to leave dozens of duplicates.
-IOSINI="$PROJ/Config/IOS/IOSEngine.ini"
-python3 - "$IOSINI" "$TARGET_RT" <<'PY'
-import sys, re
-path, target = sys.argv[1], sys.argv[2]
-text = open(path).read()
-text = re.sub(r'\n\[UnrealSharp\]\nDotNetRuntime=[^\n]*\n', '\n', text).rstrip('\n') + '\n'
-if target == 'CoreCLR':
-    text += '\n[UnrealSharp]\nDotNetRuntime=CoreCLR\n'
-open(path, 'w').write(text)
-PY
-grep -A2 "^\[UnrealSharp\]" "$IOSINI" || echo "(IOSEngine.ini: default Mono)"
-
-# UBT caches Build.cs evaluation per makefile; force re-evaluation.
-touch "$PROJ/Plugins/UnrealSharp/Source/ThirdParty/DotNetRuntimeSDK/DotNetRuntimeSDK.Build.cs"
+source "$PROJ/tools/managed-runtime-config.sh" IOS
 
 # ---- Step 1.5: ABI gate -------------------------------------------------------
 # CoreCLR's interpreter rejects calli that need P/Invoke marshalling (string/ref/
@@ -89,6 +70,7 @@ log "Step 4.5: prepare Editor glue and managed solution"
   > "$LOGS/ios-$EDITOR_RT-$TARGET_RT-editor-managed.log" 2>&1 || { echo "FAIL step 4.5"; tail -20 "$LOGS/ios-$EDITOR_RT-$TARGET_RT-editor-managed.log"; exit 1; }
 "$UAT" BuildUserSolution "${UAT_PROJECT[@]}" -TargetConfiguration=Development -OutputPath="$EDITOR_OUT" \
   >> "$LOGS/ios-$EDITOR_RT-$TARGET_RT-editor-managed.log" 2>&1 || { echo "FAIL step 4.5"; tail -20 "$LOGS/ios-$EDITOR_RT-$TARGET_RT-editor-managed.log"; exit 1; }
+dotnet run --project "$PROJ/tools/ManagedModules/Tests/ManagedModules.Tests.csproj" -c Release -- --verify Editor IOS
 log "Step 4.5 OK"
 
 # ---- Step 5: BuildCookRun -> .app ----------------------------------------------

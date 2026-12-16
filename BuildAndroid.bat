@@ -172,7 +172,10 @@ if %ERRORLEVEL% neq 0 (
 )
 echo.
 echo ==============================================================
-echo [Step 3/4] Prebuilding Android target (system dotnet)...
+echo [Step 3/4] Verifying Editor and Android managed output...
+dotnet run --project "%PROJ_DIR%\tools\ManagedModules\Tests\ManagedModules.Tests.csproj" -c Release -- --verify Editor Android
+if errorlevel 1 exit /b 1
+echo Prebuilding Android target (system dotnet)...
 echo ==============================================================
 set "ANDROID_ARGS=SharpDemo Android %BUILD_CONFIG% -Project="%PROJ_FILE%" -WaitMutex"
 call "%BUILD%" %ANDROID_ARGS%

@@ -48,22 +48,7 @@ log() { echo "[$(date +%H:%M:%S)] $*"; }
 
 # ---- Step 1: combo ini state -------------------------------------------------
 log "Combo $COMBO: editor=$EDITOR_RT target=$TARGET_RT"
-sed -i '' -e "s/^DotNetRuntimeEditor=.*/DotNetRuntimeEditor=$EDITOR_RT/" \
-    "$PROJ/Config/DefaultEngine.ini"
-mkdir -p "$PROJ/Config/Android"
-if [ "$TARGET_RT" = "CoreCLR" ]; then
-  printf '[UnrealSharp]\nDotNetRuntime=CoreCLR\n' > "$PROJ/Config/Android/AndroidEngine.ini"
-else
-  # restore to empty (platform default Mono)
-  : > "$PROJ/Config/Android/AndroidEngine.ini"
-fi
-grep -n "DotNetRuntimeEditor" "$PROJ/Config/DefaultEngine.ini"
-[ -s "$PROJ/Config/Android/AndroidEngine.ini" ] && cat "$PROJ/Config/Android/AndroidEngine.ini" || echo "(AndroidEngine.ini: default Mono)"
-
-# UBT caches Build.cs evaluation results per makefile; ini-only changes don't
-# invalidate them. Touch both SDK Build.cs files so the runtime-selection gate
-# (ShouldUseMono) is re-evaluated with the new ini state.
-touch "$PROJ/Plugins/UnrealSharp/Source/ThirdParty/DotNetRuntimeSDK/DotNetRuntimeSDK.Build.cs"
+source "$PROJ/tools/managed-runtime-config.sh" Android
 
 # ---- Step 1.5: ABI gate -------------------------------------------------------
 # CoreCLR's interpreter rejects calli that need P/Invoke marshalling (string/ref/
@@ -101,6 +86,7 @@ log "Step 4.5: prepare Editor glue and managed solution"
   > "$LOGS/combo$COMBO-editor-managed.log" 2>&1 || { echo "FAIL step 4.5"; tail -20 "$LOGS/combo$COMBO-editor-managed.log"; exit 1; }
 "$UAT" BuildUserSolution "${UAT_PROJECT[@]}" -TargetConfiguration=Development -OutputPath="$EDITOR_OUT" \
   >> "$LOGS/combo$COMBO-editor-managed.log" 2>&1 || { echo "FAIL step 4.5"; tail -20 "$LOGS/combo$COMBO-editor-managed.log"; exit 1; }
+dotnet run --project "$PROJ/tools/ManagedModules/Tests/ManagedModules.Tests.csproj" -c Release -- --verify Editor Android
 log "Step 4.5 OK"
 
 # ---- Step 5: BuildCookRun -> APK ---------------------------------------------

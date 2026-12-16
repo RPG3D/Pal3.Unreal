@@ -47,13 +47,13 @@ Android 的示例命令：
 
 bat 本身没有覆盖整个项目工作流的统一锁。调用者仍需做进程与共享输出检查；本轮包装命令通过额外检查实现了这一点，不应写成 bat 已自动保证所有并发安全。
 
-[编辑器构建脚本](../Script/Tools/PublishEditorVariant.ps1) 依次调用 `BuildUserGlue` 和 `BuildUserSolution`，目标均为 `Binaries/Managed/net10.0`。插件在检测到 `GlueCode.LoadOrder.json` 时隔离用户程序集发布，保留已有 Glue 并复制运行依赖。可用测试工程单独校验启动清单。构建仍需串行。两个 CLI 和同目录热重载探针只参加编辑器构建。
+[编辑器构建脚本](../Script/Tools/PublishEditorVariant.ps1) 依次调用 `BuildUserGlue` 和 `BuildUserSolution`，目标均为 `Binaries/Managed/net10.0`。插件在检测到 `GlueCode.LoadOrder.json` 时隔离用户程序集发布，保留已有 Glue 并复制运行依赖。打包在 Cook 前自动校验 Editor 和目标平台的启动清单及 Actor 接口。构建仍需串行。两个 CLI 和同目录热重载探针只参加编辑器构建。
 
 ### 编辑器宿主与 PAL3/PAL3A 游戏回归
 
 | 入口 | 职责 | 使用边界 |
 |---|---|---|
-| [`check-editor-game-host.py`](../tools/check-editor-game-host.py) / [`CheckEditorHost.ps1`](../tools/ManagedModules/CheckEditorHost.ps1) | 普通启动、游戏选择、GC、场景、存读档；可选热重载 | 当前只接受 `pal3/pal3a`；会启动新编辑器，热重载模式会临时改 C# 源码。`-UserDir` 不能隔离托管构建输出，不在用户保留的 PIE 旁运行 |
+| [`check-editor-game-host.py`](../tools/check-editor-game-host.py) / [`CheckEditorHost.ps1`](../tools/ManagedModules/CheckEditorHost.ps1) | 普通启动、游戏选择、GC、场景、存读档；可选热重载 | 当前只接受 `pal3/pal3a`；会启动新编辑器，热重载模式会临时改 C# 源码。`--require-hot-patch` 会给编辑器传入 `-DotNetInterp` 并要求两个探针都原位更新。`-UserDir` 不能隔离托管构建输出，不在用户保留的 PIE 旁运行 |
 | [`pal3-play.ps1`](../tools/pal3-play.ps1) | RC 与本地文件通道客户端，含状态条件 `wait` | 不负责启动/打包；RC 需要当前活动对象路径，文件通道需启动前启用并取得会话目录 |
 | [`pal3-check-opening-animation.ps1`](../tools/pal3-check-opening-animation.ps1) | 景天/雪见开场动画指纹、位移与朝向 | PAL3 专用现场，不推广为 PAL3A/PAL4 用例 |
 | [`pal3-check-dialogue-choice.ps1`](../tools/pal3-check-dialogue-choice.ps1) | 竹筏原版触发、选择拒绝与双向场景往返 | 会改变剧情现场；运行前保护存档和当前会话 |
