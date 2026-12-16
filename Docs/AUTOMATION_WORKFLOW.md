@@ -30,8 +30,7 @@
 | [`CopyGameDataToAndroid.bat`](../CopyGameDataToAndroid.bat) | 兼容入口，转发到 `CopyGameDataToMobile.bat android`；实际逻辑在 `tools/CopyGameDataToAndroid.ps1` | 相同相对路径且大小相同即跳过；支持 `all/pal3/pal3a/pal4`、`-DryRun` 和 `-Serial`，不授予存储权限或删除额外文件 |
 | [`CopyGameDataToIOS.sh`](../CopyGameDataToIOS.sh) / [`CopyGameDataToIOS.bat`](../CopyGameDataToIOS.bat) | 兼容入口，转发到 `CopyGameDataToMobile ios`。两个入口共享 `tools/CopyGameDataToIOS.py` 中的传输逻辑 | 复制到应用 Documents 目录，跳过大小一致的文件。要求设备已配对并解锁，Windows 还需 Python、pymobiledevice3 和 Apple Mobile Device Support |
 | [`tools/PackageGame.ps1`](../tools/PackageGame.ps1) | 参数化目标平台、配置、架构及 archive 的包装入口 | 声明支持的平台不等于都在本轮验证；其 `BuildCookRun -Build` 路径与 Android bat 的预构建/`-NoCompile` 不同，不能随意互换 |
-| [`ModulePublisher`](../tools/ManagedModules/Program.cs) | 普通 UnrealSharp 方案发布及启动布局验证 | `--verify` 只检查既有布局，不能证明配置、架构、后端或 APK 中的文件正确；当前没有旧工具使用过的 `--output-root` 参数 |
-| [`ManagedModules.Tests`](../tools/ManagedModules/Tests/ManagedModules.Tests.csproj) | 托管构建计划、元数据等检查 | 当前工程引用插件托管绑定，干净 CI 需先满足依赖，不能假设只 checkout 就可跑 |
+| [`ManagedModules.Tests`](../tools/ManagedModules/Tests/ManagedModules.Tests.csproj) | 程序集加载、游戏入口、依赖顺序和元数据检查，可传 `--verify Android` 等参数检查已有目录 | 当前工程引用插件托管绑定，干净 CI 需先满足依赖，不能假设只 checkout 就可跑 |
 | [`Pal4Tests`](../tools/Pal4Tests/Pal4Tests.csproj) | VM、格式、存档、特效、队伍及数学回归 | 有/无原版数据的覆盖范围不同；输出实际检查数 |
 | [`Pal4.Cli`](../Script/Pal4.Cli/Program.cs) | `verify/smoke/play/story` 和资源、脚本探针 | `dotnet run` 必须加 `--no-launch-profile`，避免本机 IDE 的 Executable profile 意外启动编辑器；参数以当前 usage 为准 |
 | [`pal4_client.py`](../tools/pal4_client.py) / [`pal4_scenario.py`](../tools/pal4_scenario.py) | 独立 client 发送业务命令、等待与断言；游戏/CLI 是 server | 沿用 PAL3 的会话目录、GUID 请求/响应文件协议，支持本地与 adb；PAL4 的流程按串行执行。Android 包已安装，文件协议尚未真机端到端验收 |
@@ -48,7 +47,7 @@ Android 的示例命令：
 
 bat 本身没有覆盖整个项目工作流的统一锁。调用者仍需做进程与共享输出检查；本轮包装命令通过额外检查实现了这一点，不应写成 bat 已自动保证所有并发安全。
 
-Editor 的 ModulePublisher 先在独立 Intermediate/ManagedPublisher/Editor 目录发布，验证用户清单后复制程序集及运行依赖，并按 GlueCode.LoadOrder 保留 SDK 生成的 Glue，避免 MSBuild 清理共享 Binaries 时删掉它们。这不提供跨构建进程的锁，构建仍需串行。Pal4.Cli 使用 SDK 的 IsEditorOnly 标记，不进入移动端启动清单。
+[编辑器构建脚本](../Script/Tools/PublishEditorVariant.ps1) 依次调用 `BuildUserGlue` 和 `BuildUserSolution`，目标均为 `Binaries/Managed/net10.0`。插件在检测到 `GlueCode.LoadOrder.json` 时隔离用户程序集发布，保留已有 Glue 并复制运行依赖。可用测试工程单独校验启动清单。构建仍需串行。两个 CLI 和同目录热重载探针只参加编辑器构建。
 
 ### 编辑器宿主与 PAL3/PAL3A 游戏回归
 

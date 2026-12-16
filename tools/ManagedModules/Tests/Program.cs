@@ -7,7 +7,6 @@ using Microsoft.CodeAnalysis.CSharp;
 using ManagedModules;
 using UnrealSharp.Plugins;
 
-NativeTestLog.Initialize();
 int count = 0;
 void Check(bool value, string message) { if (!value) throw new Exception(message); count++; Console.WriteLine("PASS " + message); }
 void Reject(Action action, string message)
@@ -18,6 +17,21 @@ void Reject(Action action, string message)
 }
 string root = AppContext.BaseDirectory;
 while (!File.Exists(Path.Combine(root, "SharpDemo.uproject"))) root = Directory.GetParent(root)!.FullName;
+string catalog = File.ReadAllText(Path.Combine(root, GameCatalogReader.DefaultPath));
+if (args.Length != 0)
+{
+    if (args is not ["--verify", "Editor" or "Win64" or "Mac" or "Android" or "IOS"])
+        throw new ArgumentException("Usage: --verify Editor|Win64|Mac|Android|IOS");
+    bool editor = args[1] == "Editor";
+    string platform = editor ? (OperatingSystem.IsWindows() ? "Win64" : "Mac") : args[1];
+    string directory = editor ? root : Path.Combine(root, "Content/Managed", platform);
+    if (platform is "Win64" or "Mac") directory = Path.Combine(directory, "Binaries/Managed/net10.0");
+    ManagedPackage.Verify(directory, editor, GameCatalogReader.ReadGames(catalog, platform));
+    Console.WriteLine("Verified startup layout: " + directory);
+    return;
+}
+
+NativeTestLog.Initialize();
 string fixture = Path.Combine(root, "Saved/Review/OrdinaryPluginTests", Guid.NewGuid().ToString("N"));Directory.CreateDirectory(fixture);
 var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator).Select(path => MetadataReference.CreateFromFile(path)).ToArray();
 byte[] Compile(string name, string body)
@@ -52,15 +66,10 @@ string broken = Component("Broken.Portability", "public static class Init { [Sys
 Check(PluginLoader.LoadPlugin(broken,true)==null, "module initializer failure is reported");
 Check(PluginLoader.FindPlugin("Broken.Portability")==null, "failed initialization does not leave a falsely successful cached plugin");
 Check(typeof(PluginLoader).Assembly.GetType("UnrealSharp.Plugins.ManagedAssemblySet")==null, "plugin has no project-specific assembly-set lifecycle");
-var shipping=ManagedBuildPlan.Create(root,"Android",new Dictionary<string,string>{{"configuration","Shipping"}});
-Check(shipping.DotNetConfiguration=="Release" && shipping.TargetType=="Game", "normal mobile plan preserves the requested build configuration");
-var simulator=ManagedBuildPlan.Create(root,"IOS",new Dictionary<string,string>{{"architecture","IOSSimulator"}});
-Check(simulator.RuntimeIdentifier=="iossimulator-arm64", "simulator architecture is modeled without starting a simulator");
-string catalog = File.ReadAllText(Path.Combine(root, GameCatalogReader.DefaultPath));
 var windowsGames = GameCatalogReader.ReadGames(catalog, "Win64");
 Check(windowsGames.Select(game => game.Id).SequenceEqual(["pal3", "pal3a", "pal4", "pal5", "pal5q"]), "Win64 catalog includes the prequel");
 Check(GameCatalogReader.ReadGames(catalog, "Windows").Select(game => game.Id)
-    .SequenceEqual(windowsGames.Select(game => game.Id)), "Windows runtime and Win64 publisher use the same catalog");
+    .SequenceEqual(windowsGames.Select(game => game.Id)), "Windows runtime and Win64 staging use the same catalog");
 Check(GameCatalogReader.ReadGames(catalog, "Mac").Select(game => game.Id).SequenceEqual(windowsGames.Select(game => game.Id)),
     "Mac and Windows share the desktop catalog");
 Check(GameCatalogReader.ReadGames(catalog, "Android").Select(game => game.Id).SequenceEqual(windowsGames.Select(game => game.Id)),
@@ -145,24 +154,13 @@ void WriteManifest(string directory, bool collectible, IEnumerable<string> names
     return (directory, names);
 }
 
-var androidGames = GameCatalogReader.ReadGames(catalog, shipping.Platform);
+var androidGames = GameCatalogReader.ReadGames(catalog, "Android");
 var (mobilePackage, _) = CreatePackage("MobilePackage", androidGames, editor: false);
 ManagedPackage.Verify(mobilePackage, false, androidGames);
-ManagedPackage.Verify(mobilePackage, false, GameCatalogReader.ReadGames(catalog, simulator.Platform));
+ManagedPackage.Verify(mobilePackage, false, GameCatalogReader.ReadGames(catalog, "IOS"));
 Check(File.Exists(Path.Combine(mobilePackage, "Pal4.Frontend.dll")), "Android and iOS packages include PAL4");
 
 var (package, names) = CreatePackage("EditorPackage", windowsGames, editor: true);
-string deployed = Path.Combine(fixture, "DeployedEditor");Directory.CreateDirectory(deployed);
-File.WriteAllText(Path.Combine(deployed, "SharpDemo.dll"), "owned glue");
-File.WriteAllText(Path.Combine(deployed, "GlueCode.LoadOrder.json"), "{\"LoadOrder\":[\"SharpDemo\"]}");
-File.WriteAllText(Path.Combine(package, "SharpDemo.dll"), "copied dependency must not replace glue");
-File.WriteAllText(Path.Combine(package, "RuntimeDependency.dll"), "new dependency");
-ManagedPackage.CopyEditorUserOutput(package, deployed);
-Check(File.ReadAllText(Path.Combine(deployed, "SharpDemo.dll")) == "owned glue" &&
-    File.Exists(Path.Combine(deployed, "Pal4.Frontend.dll")) && File.Exists(Path.Combine(deployed, "UserCode.LoadOrder.json")),
-    "staged user deployment preserves SDK glue and copies the complete user manifest");
-Check(File.ReadAllText(Path.Combine(deployed, "RuntimeDependency.dll")) == "new dependency",
-    "staged user deployment includes dependencies that are not startup modules");
 ManagedPackage.Verify(package, true, windowsGames);
 Check(true, "Win64 editor verifies two game entries sharing one frontend assembly");
 WriteManifest(package, false, names);
@@ -175,17 +173,10 @@ foreach (string omitted in new[] { "Pal3.Frontend", "Pal3.Runtime", "Pal4.Fronte
 WriteManifest(package, true, names);
 File.WriteAllBytes(Path.Combine(package, "Pal3.Core.dll"), Compile("Wrong.Identity", "public class Entry {}"));
 Reject(() => ManagedPackage.Verify(package, true, windowsGames), "mismatched physical and CLR assembly names are rejected");
-ManagedPackage.ValidateVerificationOptions(new Dictionary<string,string> { ["verify"]="true" });
-Check(true,"layout verification accepts its supported parameter set");
-foreach (string option in new[] { "configuration", "architecture", "target-type", "framework", "backend", "publish-host", "plan" })
-{
-    try
-    {
-        ManagedPackage.ValidateVerificationOptions(new Dictionary<string,string> { ["verify"]="true", [option]="unsupported" });
-        throw new Exception("Verification accepted an uncheckable build parameter: " + option);
-    }
-    catch (ArgumentException) { Check(true,"layout verification rejects --" + option + " rather than implying a build-plan check"); }
-}
-ManagedPackage.ValidateVerificationOptions(new Dictionary<string,string> { ["configuration"]="Shipping", ["architecture"]="IOSSimulator" });
-Check(true,"actual publication still accepts requested build parameters");
+WriteManifest(package, true, names.Append(names[0].ToLowerInvariant()));
+Reject(() => ManagedPackage.Verify(package, true, windowsGames), "duplicate startup names are rejected ignoring case");
+WriteManifest(package, true, names);
+File.WriteAllBytes(Path.Combine(package, "Pal3.Core.dll"), Compile("Pal3.Core", "public class Entry {}"));
+File.WriteAllBytes(Path.Combine(package, "Pal3.Frontend.dll"), Compile("Pal3.Frontend", "public class WrongEntry {}"));
+Reject(() => ManagedPackage.Verify(package, true, windowsGames), "missing shared PAL3 entry types are rejected");
 Console.WriteLine(count+" ordinary loader/project checks passed.");

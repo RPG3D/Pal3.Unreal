@@ -50,7 +50,7 @@ handler 实例会按类型缓存，不可把“已发布”作为一个全局 bo
 
 ### 1. 当前发布器会嵌套 UAT
 
-`tools/ManagedModules/Program.cs --publish-host` 会运行 PackageProject / PackageProjectMobile。若 handler 在 UAT 内启动这个入口，就重新引入前面遇过的 UAT singleton 冲突。
+当时的项目发布工具现已移除，打包脚本直接调用 PackageProject 或 PackageProjectMobile。若 handler 在 UAT 内再次启动 UAT，仍会遇到进程互斥冲突。
 
 应把通用 SDK 发布实现提为可在同一 UAT 进程调用的 service；原命令仅作为适配入口。项目模块生产者可以是独立 dotnet 子进程，但其调用链不得再进入 RunUAT。不采用 PR 的跳过 mutex 作为常规编排方案；也继续保留 Cook 不启动第二个 UAT 的本地约束。
 

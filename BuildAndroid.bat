@@ -1,13 +1,13 @@
 @echo off
-setlocal enabledelayedexpansion
+setlocal DisableDelayedExpansion
 
 rem ============================================================================
-rem BuildAndroid.bat - One-shot Android packaging (runtime auto-detected per branch)
+rem BuildAndroid.bat - One-shot Android packaging (runtime from the platform settings)
 rem
 rem Usage:
 rem   BuildAndroid.bat [Config] [--skip-editor] [--clean]
 rem
-rem   Config        - Development (default), Shipping, Debug
+rem   Config        - Development (default), Test, Shipping, Debug
 rem   --skip-editor - Skip step 2.5 (Editor build), when flat Binaries already valid
 rem   --clean       - Force-delete UHT headers so BuildBindings re-runs
 rem
@@ -15,8 +15,8 @@ rem Pipeline (three logical phases, each with a host-side prerequisite):
 rem   1.  Build.bat SharpDemo Win64 config    - PREREQ of phase A: only a Game-target
 rem                                             UBT build generates UHT/Game glue, which
 rem                                             the managed publish (phase A) consumes.
-rem   A.  RunUAT PackageProject{Mobile|Mono}  - compile managed DLLs -> Content/Managed/
-rem                                             Android/ (auto-detected per branch).
+rem   A.  RunUAT PackageProjectMobile  - compile managed DLLs -> Content/Managed/
+rem                                             Android/ (from the platform settings).
 rem   2.5 Build.bat SharpDemoEditor Win64     - PREREQ of phase B: cook runs
 rem                                             UnrealEditor-Cmd, whose UnrealSharp runtime
 rem                                             loads plugin managed assemblies from flat
@@ -53,7 +53,7 @@ set "UE_USE_SYSTEM_DOTNET=1"
 
 rem mobile20261120 publishes application assemblies independently of the runtime.
 rem PackageProjectMobile copies the SDK BCL. UBT links the native runtime.
-set "PACKAGE_CMD=PackageProjectMobile"
+set UAT_PROJECT=-ScriptsForProject="%PROJ_FILE%" -Project="%PROJ_FILE%" -ScriptDir="%PROJ_DIR%" -NoCompile
 
 
 rem The plugin pins .NET 10 through Managed/global.json.
@@ -66,12 +66,21 @@ set "CLEAN_UHT=0"
 
 :parse_args
 if "%~1"=="" goto :find_engine
-if /i "%~1"=="Development"  set "BUILD_CONFIG=Development"  & shift & goto :parse_args
-if /i "%~1"=="Shipping"     set "BUILD_CONFIG=Shipping"     & shift & goto :parse_args
-if /i "%~1"=="Debug"        set "BUILD_CONFIG=Debug"        & shift & goto :parse_args
-if /i "%~1"=="--skip-editor" set "SKIP_EDITOR=1"             & shift & goto :parse_args
-if /i "%~1"=="--clean"       set "CLEAN_UHT=1"               & shift & goto :parse_args
-shift & goto :parse_args
+for %%C in (Development Test Shipping Debug) do if /i "%~1"=="%%C" (
+    set "BUILD_CONFIG=%%C"
+    shift
+    goto :parse_args
+)
+if /i "%~1"=="--skip-editor" (
+    set "SKIP_EDITOR=1"
+) else if /i "%~1"=="--clean" (
+    set "CLEAN_UHT=1"
+) else (
+    echo [ERROR] Expected Development, Test, Shipping, Debug, --skip-editor or --clean
+    exit /b 1
+)
+shift
+goto :parse_args
 
 rem -- Engine path (from registry, matches .uproject EngineAssociation) --
 :find_engine
@@ -116,9 +125,9 @@ echo.
 echo ==============================================================
 echo [Step 2/4] Publishing complete managed bundle...
 echo ==============================================================
-dotnet run --project "%PROJ_DIR%\tools\ManagedModules\ModulePublisher.csproj" -- Android all --configuration %BUILD_CONFIG% --architecture arm64 --publish-host --engine-root "%ENGINE%"
+call "%UAT%" PackageProjectMobile %UAT_PROJECT% -TargetPlatform=Android -TargetArchitecture=arm64 -UETargetType=Game -UEBuildConfig=%BUILD_CONFIG%
 if %ERRORLEVEL% neq 0 (
-    echo [FAIL] Step 2 - %PACKAGE_CMD% failed
+    echo [FAIL] Step 2 - PackageProjectMobile failed
     exit /b 1
 )
 echo [ OK ] Step 2 complete.
@@ -153,7 +162,10 @@ rem Step 3 - Package APK (Cook + Pak + Stage + Archive)
 rem ============================================================================
 :step3
 rem Prepare existing Editor bindings even when the native Editor build was skipped.
-dotnet run --project "%PROJ_DIR%\tools\ManagedModules\ModulePublisher.csproj" -- Editor all --engine-root "%ENGINE%"
+set "EDITOR_OUT=%PROJ_DIR%\Binaries\Managed\net10.0"
+call "%UAT%" BuildUserGlue %UAT_PROJECT% -TargetType=Editor -TargetConfiguration=Development -OutputDirectory="%EDITOR_OUT%"
+if errorlevel 1 exit /b 1
+call "%UAT%" BuildUserSolution %UAT_PROJECT% -TargetConfiguration=Development -OutputPath="%EDITOR_OUT%"
 if %ERRORLEVEL% neq 0 (
     echo [FAIL] Editor glue and managed solution prerequisite failed
     exit /b 1
@@ -195,9 +207,11 @@ echo.
 echo ==============================================================
 echo BUILD SUCCESSFUL
 echo ==============================================================
-if exist "%PROJ_DIR%\Binaries\Android\SharpDemo-arm64.apk" (
-    echo APK: Binaries\Android\SharpDemo-arm64.apk
-    for %%f in ("%PROJ_DIR%\Binaries\Android\SharpDemo-arm64.apk") do echo Size: %%~zf bytes
+set "APK=SharpDemo-Android-%BUILD_CONFIG%-arm64.apk"
+if /i "%BUILD_CONFIG%"=="Development" set "APK=SharpDemo-arm64.apk"
+if exist "%PROJ_DIR%\Binaries\Android\%APK%" (
+    echo APK: Binaries\Android\%APK%
+    for %%f in ("%PROJ_DIR%\Binaries\Android\%APK%") do echo Size: %%~zf bytes
 )
 echo.
 exit /b 0

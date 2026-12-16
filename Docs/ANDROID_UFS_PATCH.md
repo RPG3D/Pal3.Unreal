@@ -32,7 +32,8 @@ python tools/android-ufs-patch.py --version 2 --json Script/Pal5.Frontend/Layout
 $env:UE_USE_SYSTEM_DOTNET = '1'
 $env:NDKROOT = "$env:ANDROID_HOME/ndk/28.0.13004108"
 $env:ANDROID_NDK_ROOT = $env:NDKROOT
-dotnet run --project tools/ManagedModules/ModulePublisher.csproj -- Android all --configuration Test --architecture arm64 --publish-host --engine-root D:/Code/UE5
+$project = Join-Path $PWD 'SharpDemo.uproject'
+& D:/Code/UE5/Engine/Build/BatchFiles/RunUAT.bat PackageProjectMobile "-ScriptsForProject=$project" "-Project=$project" "-ScriptDir=$PWD" -NoCompile -TargetPlatform=Android -TargetArchitecture=arm64 -UETargetType=Game -UEBuildConfig=Test
 if ($LASTEXITCODE) { throw 'Android publish failed' }
 python tools/android-ufs-patch.py --version 3 --dll Pal5.Core.dll --dll Pal5.Frontend.dll --symbols --push
 ```

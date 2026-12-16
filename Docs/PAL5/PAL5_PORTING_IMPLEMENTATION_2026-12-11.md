@@ -13,7 +13,7 @@
 - `ui.DialogChoose` 的首参是结果标志位。交互时等待玩家选择，CLI 快进选择第一项。`Pal5StoryFlow` 为未设置的剧情门槛补值，保留已有选择。
 - 地形（`.mp/.alp` 四层贴图混合）、`.nod` 场景物件、天空盒、角色 DFF/蒙皮/ANM、对白面板都已显示；材质默认改为 **DefaultLit + 常量环境光 0.45**（`M_Pal5SurfaceLit/M_Pal5MaskedLit`），PAL5 的 `_N.dds` 法线仍未接。
 - Headless（无渲染）回归：461 次 Lua resume / 460 次 yield / 27 次对白跑完第一幕；CLI 可重复验证。
-- 没有修改 UnrealSharp 插件。新增的 UClass（`APal5Driver`）只需一次原生 Editor 构建刷新 UHT，再走既有 `ModulePublisher Editor all`。
+- 没有修改 UnrealSharp 插件。新增的 UClass（`APal5Driver`）只需一次原生 Editor 构建刷新 UHT，再走既有 `BuildUserGlue` 和 `BuildUserSolution`。
 
 ## 2. 工程结构
 
@@ -125,7 +125,7 @@
 
 1. 关闭占用本工程的 Editor，等其他 UAT 完成。需要强制全量导出时，将对应目标的 `GlueGeneratorTimestamp` 移至备份目录。Win64 Editor 的标记位于 `Plugins/UnrealSharp/Intermediate/Build/Win64/UnrealEditor/Inc/UnrealSharpCore/UHT/`。
 2. 按下一节的原生构建命令加 `-ForceHeaderGeneration`，确认日志出现 `Re-exporting all bindings` 和引擎绑定重建成功。
-3. 执行 `ModulePublisher Editor all`，验证启动清单、进入游戏、退出并重新进入。保留 `Bind_UFunction` 对无效函数的断言。
+3. 执行 `BuildUserGlue` 和 `BuildUserSolution`，验证启动清单、进入游戏、退出并重新进入。保留 `Bind_UFunction` 对无效函数的断言。
 
 ## 8. 复现命令
 
@@ -143,7 +143,7 @@ UnrealEditor-Cmd.exe SharpDemo.uproject -run=pythonscript `
 # 刷新绑定 + 发布托管（新增 UClass 后必须先跑一次原生 Editor 构建）
 D:/Code/UE5/Engine/Build/BatchFiles/Build.bat SharpDemoEditor Win64 Development `
   -project=D:/UEProject/SharpDemo/SharpDemo.uproject -WaitMutex
-dotnet run --project tools/ManagedModules/ModulePublisher.csproj -- Editor all --engine-root D:/Code/UE5
+& ./Script/Tools/PublishEditorVariant.ps1 -EngineRoot D:/Code/UE5
 
 # 第一幕自动截图（GameHost 选 pal5）
 python Saved/Review/pal5_dialog_probe.py full 30
@@ -230,7 +230,7 @@ python Saved/Review/pal5_dialog_probe.py full 30
 - **水面** 从 envinfo.env 读取独立水面。NOD 水流贴片按透明通道和专用纹理名识别，只有这些贴片进入滚动 UV 路径。
 - 狂风寨的水车和点将台贴图走普通物件材质，全图有 1 个环境水面、0 个水流贴片。
 - **验证边界**：`-game` 后台/离屏 `SHOT` 会复用最后一帧世界画面（草摆/雨雪/水 UV 的连续截图 diff 为空），加载屏与 UMG 变化能正常截到；世界动效需真机或录屏复核。加载屏截图 `Saved/Review/Pal5LoadingOnly/loading.png`（真实转场）与 `Saved/Review/Pal5UI/loading_test.png`（93% 测试态）；标题原版 banner 见 `Saved/Review/Pal5UI/title.png`。
-- 注意：`ModulePublisher` 有时不复制 `PluginRegression*.dll`，Binaries/Managed 里旧 DLL 会导致启动 `PluginRegression fatal: type initializer for '<Module>'`；从 `Script/PluginRegression/bin/Debug/net10.0/` 手动覆盖即可（2026-12-11 已复现并修复）。
+- 历史版本曾因旧的 PluginRegression DLL 触发启动错误。当前通过 UAT 重新生成编辑器 Glue 并构建用户程序集，见[构建与交付](../MANAGED_GAME_MODULES.md#构建和交付)。
 
 
 ## 16. 原版 D3D9 渲染流程（apitrace 2026-12-11 追加）

@@ -204,7 +204,7 @@ $env:PAL4_DATA_PATH = 'E:/Program Files (x86)/Steam/steamapps/common/Chinese Pal
 
 # 编辑器关闭时完成核心检查与托管发布。
 dotnet run --project tools/Pal4Tests/Pal4Tests.csproj
-dotnet run --project tools/ManagedModules/ModulePublisher.csproj -- Editor all --engine-root D:/Code/UE5
+& ./Script/Tools/PublishEditorVariant.ps1 -EngineRoot D:/Code/UE5
 
 # 只在已有、可连接且起初未运行 PIE 的测试编辑器中执行。
 $env:PAL4_RC_URL = 'http://127.0.0.1:30010'

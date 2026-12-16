@@ -26,7 +26,8 @@ ENGINE="${UE_ENGINE_ROOT:-/Users/admin/Documents/Code/UE5.9/Engine}"
 if [ -d "$ENGINE/Engine/Build" ]; then ENGINE="$ENGINE/Engine"; fi
 UAT="$ENGINE/Build/BatchFiles/RunUAT.sh"
 BUILD="$ENGINE/Build/BatchFiles/Mac/Build.sh"
-SCRIPTS="$PROJ/Plugins/UnrealSharp/Build/Scripts"
+UAT_PROJECT=("-ScriptsForProject=$UPROJECT" "-Project=$UPROJECT" "-ScriptDir=$PROJ" -NoCompile)
+EDITOR_OUT="$PROJ/Binaries/Managed/net10.0"
 LOGS=/tmp/android-matrix
 mkdir -p "$LOGS"
 
@@ -83,8 +84,8 @@ log "Step 2 OK"
 
 # ---- Step 3: PackageProjectMobile --------------------------------------------
 log "Step 3: PackageProjectMobile"
-dotnet run --project "$PROJ/tools/ManagedModules/ModulePublisher.csproj" -- Android all \
-  --publish-host --engine-root "$ENGINE" --configuration Development --architecture arm64 \
+"$UAT" PackageProjectMobile "${UAT_PROJECT[@]}" -TargetPlatform=Android \
+  -TargetArchitecture=arm64 -UETargetType=Game -UEBuildConfig=Development \
   > "$LOGS/combo$COMBO-package.log" 2>&1 || { echo "FAIL step 3"; tail -20 "$LOGS/combo$COMBO-package.log"; exit 1; }
 log "Step 3 OK: $(ls "$PROJ/Content/Managed/Android" | wc -l | tr -d ' ') files in Content/Managed/Android"
 
@@ -96,8 +97,10 @@ log "Step 4: Editor UBT build"
 log "Step 4 OK"
 
 log "Step 4.5: prepare Editor glue and managed solution"
-dotnet run --project "$PROJ/tools/ManagedModules/ModulePublisher.csproj" -- Editor all --engine-root "$ENGINE" \
+"$UAT" BuildUserGlue "${UAT_PROJECT[@]}" -TargetType=Editor -TargetConfiguration=Development -OutputDirectory="$EDITOR_OUT" \
   > "$LOGS/combo$COMBO-editor-managed.log" 2>&1 || { echo "FAIL step 4.5"; tail -20 "$LOGS/combo$COMBO-editor-managed.log"; exit 1; }
+"$UAT" BuildUserSolution "${UAT_PROJECT[@]}" -TargetConfiguration=Development -OutputPath="$EDITOR_OUT" \
+  >> "$LOGS/combo$COMBO-editor-managed.log" 2>&1 || { echo "FAIL step 4.5"; tail -20 "$LOGS/combo$COMBO-editor-managed.log"; exit 1; }
 log "Step 4.5 OK"
 
 # ---- Step 5: BuildCookRun -> APK ---------------------------------------------

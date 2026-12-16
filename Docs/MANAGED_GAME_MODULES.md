@@ -24,36 +24,35 @@ SharpDemo 为 UnrealSharp 移动端移植提供真实负载。游戏组合、命
 
 仙三和问情篇仅需重编同一个 Pal3.Frontend。针对其他确实共用源码目录的多个工程，仍须分别响应监听。Script/PluginRegression 的两个普通小工程提供不依赖游戏的回归：同一源文件返回 revision-1，修改后两种 UE 类型都应返回 revision-2。修复按工程登记监听，避免只监听同目录中的第一个项目。
 
-托管程序集的加载边界：`ModulePublisher`/`BuildUserSolution` 发布到 `Binaries/Managed/net10.0` 的 DLL 不会替换运行中编辑器已经加载的程序集。C# 改动在结束 PIE 后由 UnrealSharp 热重载应用；如果改的是 `Pal4.Core`、新增类型或热重载没有触发，重启编辑器。C++ 模块（例如 `RuntimeBinkVideo`）必须用 `Build.sh` 重建编辑器并重启，和托管发布是两条路径。
+`BuildUserSolution` 发布到 `Binaries/Managed/net10.0` 的 DLL 不会替换运行中编辑器已经加载的程序集。C# 改动在结束 PIE 后由 UnrealSharp 热重载应用；如果改的是 `Pal4.Core`、新增类型或热重载没有触发，重启编辑器。C++ 模块（例如 `RuntimeBinkVideo`）必须用 `Build.sh` 重建编辑器并重启，和托管发布是两条路径。
 
 ## 构建和交付
 
-先用 UE 正常构建生成所需目标的绑定，再调用既有 UAT：
+完整打包使用 [BuildAndroid.bat](../BuildAndroid.bat)、[PackageGame.ps1](../tools/PackageGame.ps1) 或 Mac 上的 [Android](../build-android-mac.sh) 和 [iOS](../build-ios-mac.sh) 脚本。它们直接调用插件的 UAT 命令。桌面用 `PackageProject`，移动端用 `PackageProjectMobile`。无需另编项目发布工具。
+
+已有对应目标的 UHT 绑定时，可在仓库根目录单独更新托管产物。以下为 Windows 示例，按需选用。
 
 ```powershell
-# 编辑器：构建当前项目登记的托管工程
-RunUAT BuildUserSolution -Project=SharpDemo.uproject -OutputPath=Binaries/Managed/net10.0 -TargetConfiguration=Development
-RunUAT GenerateUserSolution -Project=SharpDemo.uproject -TargetConfiguration=Development
+# 编辑器共用程序集
+& ./Script/Tools/PublishEditorVariant.ps1 -EngineRoot D:/Code/UE5
 
-# 移动端：正常 PackageProjectMobile，输出平铺的 AssemblyName.dll
-RunUAT PackageProjectMobile -Project=SharpDemo.uproject -TargetPlatform=Android -TargetArchitecture=arm64 -UETargetType=Game -UEBuildConfig=Development
+# Android Test 托管产物
+$project = Join-Path $PWD 'SharpDemo.uproject'
+& D:/Code/UE5/Engine/Build/BatchFiles/RunUAT.bat PackageProjectMobile "-ScriptsForProject=$project" "-Project=$project" "-ScriptDir=$PWD" -NoCompile -TargetPlatform=Android -TargetArchitecture=arm64 -UETargetType=Game -UEBuildConfig=Test
 ```
 
-实际调用须带本机引擎路径及插件 ScriptDir。项目工具保留便利包装和交付核验，没有替换插件发布算法：
+编辑器先运行 `BuildUserGlue`，再调用 `BuildUserSolution`，目标均为 `Binaries/Managed/net10.0`。插件的 `BuildEmitLoadOrder` 在存在 Glue 清单时隔离用户程序集发布，复制运行依赖并最后更新用户清单。项目不再单独复制 DLL 或写入发布标记。
+
+可选的交付检查保留在测试工程中。它按平台核对游戏入口、DLL 身份、依赖顺序和程序集生命周期，只检查本地目录。配置、CPU 架构、运行时和最终 APK 内容需另行验证。
 
 ```powershell
-dotnet run --project tools/ManagedModules/ModulePublisher.csproj -- Editor all --engine-root D:/Code/UE5
-dotnet run --project tools/ManagedModules/ModulePublisher.csproj -- Android all --publish-host --engine-root D:/Code/UE5
-dotnet run --project tools/ManagedModules/ModulePublisher.csproj -- Editor all --verify
+dotnet run --project tools/ManagedModules/Tests/ManagedModules.Tests.csproj -c Release -- --verify Editor
+dotnet run --project tools/ManagedModules/Tests/ManagedModules.Tests.csproj -c Release -- --verify Android
 ```
 
-`--verify` 只检查普通启动布局、程序集身份、入口和依赖顺序，不证明产物的构建配置、架构或后端。该模式拒绝 `--configuration`、`--architecture`、`--target-type`、`--framework`、`--backend` 等构建参数；需要指定构建时执行实际发布。项目没有为此向插件添加新的清单协议。
+项目在 `DefaultEngine.ini` 中设置 `bAutoAddGlueReferences=False`，由前端显式声明对 UE 绑定的依赖，避免为跨引擎模块自动写入引用。Glue 工程变更检测沿用上游逻辑。
 
-四个项目打包入口在 Game→Editor 切换后统一调用 `Editor all`，先准备现有绑定再编译用户代码；不能仅依赖原生增量构建重发已清理的 DLL。
-
-如果编辑器输出缺少 `RuntimeBinkVideo.dll` 等 Glue DLL，可单独执行 `BuildUserGlue -TargetType=Editor -OutputDirectory=Binaries/Managed/net10.0` 重发绑定。若用户代码发布的增量清理移除了绑定，可将 `BuildUserSolution` 输出到独立目录，再同步用户程序集及其启动清单。2026-11-29 曾验证过 `BuildUserSolution` 自动重发缺失 DLL 的补丁。该补丁重建后仍校验旧清单，可能在 Glue 模块移除后误报，现已撤回。[当时的恢复日志](../Saved/Logs/unrealsharp-editor-glue-recovery-2026-11-29.log)
-
-发布工具使用 `-ScriptsForProject` 和项目根目录的 `-ScriptDir`，与 Cook 子进程共享一份 UAT 构建记录。不要同时传入插件脚本目录，避免重复发现同一个 Automation 工程。
+打包脚本使用 `-ScriptsForProject` 和项目根目录的 `-ScriptDir`，与 Cook 子进程共享一份 UAT 构建记录。不要同时传入插件脚本目录，避免重复发现同一个 Automation 工程。
 
 独立 Cook 与 UAT 托管 Cook 都保留 automation 模块的正常发现和编译。托管上下文按 UAT 自带的继承环境识别，仅跳过运行中 UAT 主程序的自编译，用户 C# 仍照常构建；空缓存与错误退出验证见 [Cook 兼容性修复记录](PAL3A_COOK_COMPATIBILITY_2026-11-25.md)。
 
