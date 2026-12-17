@@ -49,7 +49,7 @@ public sealed class Pal3Session
         Profile = profile;
         Title = new Pal3TitleScene(profile);
         Stories = new StoryCatalog(profile);
-        ScriptPatcher = profile.IsPal3A ? new SideStoryScriptPatcher(profile) : new OriginalScriptPatcher(profile);
+        ScriptPatcher = profile.IsPal3A ? new SideStoryScriptPatcher() : new OriginalScriptPatcher();
         Readers = new Pal3Readers(profile);
         Preprocessor.Init(typeof(ICommand).Assembly, typeof(Pal3Session).Assembly);
         CommandTypes = new SceCommandTypeResolver(profile);

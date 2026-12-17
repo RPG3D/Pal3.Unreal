@@ -56,7 +56,7 @@ namespace Pal3.Game.GameSystems.Dialogue
         private void Enqueue(string text, bool timed)
         {
             var wait = new WaitUntilCanceled();
-            var pages = DialogueTextProcessor.Pages(DialogueTextProcessor.GetDisplayText(text)).ToArray();
+            var pages = DialogueTextProcessor.Pages(DialogueTextProcessor.GetDisplayText(text), _nextAvatar != null).ToArray();
             _queue.Enqueue(new(pages, _nextAvatar, timed, wait));
             _nextAvatar = null;
             _story.Execute(new ScriptRunnerAddWaiterRequest(wait));
@@ -145,33 +145,39 @@ namespace Pal3.Game.GameSystems.Dialogue
 
     public static class DialogueTextProcessor
     {
-        /// <summary>
-        /// Break long dialogue into pieces
-        /// Basically separate a dialogue into two pieces if there are more
-        /// than three new line chars found in the dialogue text.
-        /// </summary>
-        /// <param name="text">The input text.</param>
-        /// <returns>One or two sub dialogues</returns>
-        public static IEnumerable<string> Pages(string text)
+        // The shared dialogue area fits four rows. Leave a little space for
+        // punctuation and the font outline when estimating CJK soft wraps.
+        public static IEnumerable<string> Pages(string text, bool withPortrait = false)
         {
-            if (text.Contains('\n'))
+            int columns = withPortrait ? 24 : 32;
+            int firstBreak = text.IndexOf('\n');
+            string speaker = firstBreak > 0 && firstBreak <= columns && text[firstBreak - 1] is '：' or ':'
+                ? text[..(firstBreak + 1)] : "";
+            int rows = speaker.Length == 0 ? 4 : 3;
+            int start = speaker.Length;
+            while (true)
             {
-                int indexOfSecondNewLineChar = text.IndexOf('\n', text.IndexOf('\n') + 1);
-                if (indexOfSecondNewLineChar != -1)
+                int end = start;
+                for (int row = 0; row < rows && end < text.Length; row++)
                 {
-                    int indexOfThirdNewLineChar = text.IndexOf('\n', indexOfSecondNewLineChar + 1);
-                    if (indexOfThirdNewLineChar != -1 && indexOfThirdNewLineChar != text.Length)
-                    {
-                        string firstPart = text[..indexOfThirdNewLineChar];
-                        string secondPart = text.Substring(indexOfThirdNewLineChar, text.Length - indexOfThirdNewLineChar);
-                        yield return firstPart;
-                        yield return text[..text.IndexOf('\n')] + secondPart;
-                        yield break;
-                    }
+                    int next = text.IndexOf('\n', end, Math.Min(columns + 1, text.Length - end));
+                    end = next >= 0 ? next + 1 : Math.Min(end + columns, text.Length);
                 }
-            }
+                if (end >= text.Length)
+                {
+                    yield return speaker + text[start..];
+                    yield break;
+                }
 
-            yield return text;
+                // Prefer an authored break or the end of a phrase over
+                // splitting a sentence between taps.
+                int split = text.LastIndexOf('\n', end - 1, end - start);
+                if (split <= start)
+                    split = text.LastIndexOfAny(['。', '！', '？', '，', '；'], end - 1, end - start);
+                if (split > start && (text[split] == '\n' || split >= start + columns)) end = split + 1;
+                yield return speaker + text[start..end].TrimEnd('\n');
+                start = end;
+            }
         }
 
         // UMG and headless clients display plain text. Strip the original emphasis delimiters.

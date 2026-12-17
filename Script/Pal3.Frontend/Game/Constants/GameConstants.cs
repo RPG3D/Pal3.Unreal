@@ -44,8 +44,6 @@ namespace Pal3.Game.Constants
 
         public static string AppIdentifier => AppIdentifierPrefix + "." + AppName;
 
-        public static string ContactInfo => AppNameCNFull + "(复刻版) " + "讨论Q群：252315306 B站@柒才";
-
         public const string TestingType = "Alpha";
 
         public const string GithubRepoOwner = "0x7c13";

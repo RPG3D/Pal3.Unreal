@@ -7,6 +7,7 @@ using Pal3.Core.DataReader.Scn;
 using Pal3.Core.DataReader.Nav;
 using Pal3.Core.DataReader.Mv3;
 using Pal3.Game.Scene;
+using Pal3.Game.GameSystems.Dialogue;
 using Pal3.Runtime.Navigation;
 using Pal3.Runtime;
 
@@ -52,6 +53,15 @@ internal static class PolicyTests
         var pedal = MechanismRoutes.Pedal(floors, ladder, default, .5f);
         check(pedal.Layer == 1 && pedal.Entry.Y == 5 && pedal.Exit.Y == 0 && pedal.End.Y == .5f,
             "pedal platform center and exit use distinct heights");
+        const string speaker = "蜀中第一丐：\n";
+        string longText = new string('甲', 33) + "。\n" + new string('乙', 94);
+        var pages = DialogueTextProcessor.Pages(speaker + longText).ToArray();
+        check(pages.Length == 2 && pages[0] == speaker + new string('甲', 33) + "。" &&
+              pages[1] == speaker + new string('乙', 94), "soft wraps count towards NPC pages");
+        var portraitPages = DialogueTextProcessor.Pages(speaker + new string('甲', 161), true).ToArray();
+        check(portraitPages.Length == 3 && portraitPages.All(page => page.StartsWith(speaker)) &&
+              string.Concat(portraitPages.Select(page => page[speaker.Length..])).Length == 161,
+              "portrait pages repeat the name without losing dialogue");
         Mv3Normals(session, check);
         var pose = new Vector3[2];
         Mv3Pose.Sample(new Mv3Mesh { SourceVertexCount = 1, VertexIndices = [0, 0],
