@@ -64,7 +64,7 @@ namespace Pal3.Core.DataReader.Mv3
         public int[] GameBoxTriangles;
         public GameBoxVector2[] Uvs;
         // Frame-major source vertices. Render corners index into each frame so
-        // UV seams and flat normals do not duplicate every animated position.
+        // UV seams do not duplicate every animated position.
         public Mv3Vert[] FrameVertices;
         public uint[] FrameTicks;
         public int SourceVertexCount;
@@ -239,7 +239,7 @@ namespace Pal3.Core.DataReader.Mv3
             int[] triangles = new int[cornerCount];
             int[] vertexIndices = new int[cornerCount];
             GameBoxVector2[] uvs = new GameBoxVector2[cornerCount];
-            GameBoxVector3[] firstPose = new GameBoxVector3[cornerCount];
+            GameBoxVector3[] firstPose = new GameBoxVector3[sourceVertexCount];
             var usedSources = new bool[sourceVertexCount];
 
             int triangleIndex = 0;
@@ -253,8 +253,6 @@ namespace Pal3.Core.DataReader.Mv3
                         throw new InvalidDataException("Invalid MV3 vertex frame index.");
                     vertexIndices[triangleIndex] = sourceIndex;
                     usedSources[sourceIndex] = true;
-                    Mv3Vert vertex = frameVertices[sourceIndex];
-                    firstPose[triangleIndex] = new GameBoxVector3(vertex.X, vertex.Y, vertex.Z);
                     uvs[triangleIndex] = texCoords[indexBuffer.TexCoordIndex[j]];
                     triangles[triangleIndex] = triangleIndex;
                     triangleIndex++;
@@ -264,8 +262,17 @@ namespace Pal3.Core.DataReader.Mv3
             var usedSourceIndices = new List<int>(sourceVertexCount);
             for (int i = 0; i < sourceVertexCount; i++)
             {
-                if (usedSources[i]) usedSourceIndices.Add(i);
+                if (!usedSources[i]) continue;
+                usedSourceIndices.Add(i);
+                Mv3Vert vertex = frameVertices[i];
+                firstPose[i] = new GameBoxVector3(vertex.X, vertex.Y, vertex.Z);
             }
+
+            // Accumulate by original MV3 index before splitting corners for UVs. Coincident
+            // vertices with different source indices still retain their authored hard edges.
+            var sourceNormals = CoreUtility.CalculateNormals(firstPose, vertexIndices, areaWeighted: true);
+            var normals = new GameBoxVector3[cornerCount];
+            for (int i = 0; i < cornerCount; i++) normals[i] = sourceNormals[vertexIndices[i]];
 
             return new Mv3Mesh
             {
@@ -275,7 +282,7 @@ namespace Pal3.Core.DataReader.Mv3
                 Attributes = attributes,
                 GameBoxTriangles = triangles,
                 Uvs = uvs,
-                GameBoxNormals = CoreUtility.CalculateNormals(firstPose, triangles),
+                GameBoxNormals = normals,
                 FrameVertices = frameVertices,
                 FrameTicks = frameTicks,
                 SourceVertexCount = sourceVertexCount,

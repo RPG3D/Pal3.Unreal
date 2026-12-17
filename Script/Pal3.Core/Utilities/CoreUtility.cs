@@ -55,7 +55,7 @@ namespace Pal3.Core.Utilities
             return index;
         }
 
-        public static GameBoxVector3[] CalculateNormals(GameBoxVector3[] vertices, int[] triangles)
+        public static GameBoxVector3[] CalculateNormals(GameBoxVector3[] vertices, int[] triangles, bool areaWeighted = false)
         {
             GameBoxVector3[] normals = new GameBoxVector3[vertices.Length];
 
@@ -71,7 +71,8 @@ namespace Pal3.Core.Utilities
 
                 GameBoxVector3 d1 = pt2 - pt1;
                 GameBoxVector3 d2 = pt3 - pt1;
-                GameBoxVector3 normal = GameBoxVector3.Normalize(GameBoxVector3.Cross(d1, d2));
+                GameBoxVector3 normal = GameBoxVector3.Cross(d1, d2);
+                if (!areaWeighted) normal.Normalize();
 
                 normals[v1] += normal;
                 normals[v2] += normal;

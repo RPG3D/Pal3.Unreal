@@ -52,6 +52,7 @@ internal static class PolicyTests
         var pedal = MechanismRoutes.Pedal(floors, ladder, default, .5f);
         check(pedal.Layer == 1 && pedal.Entry.Y == 5 && pedal.Exit.Y == 0 && pedal.End.Y == .5f,
             "pedal platform center and exit use distinct heights");
+        Mv3Normals(session, check);
         var pose = new Vector3[2];
         Mv3Pose.Sample(new Mv3Mesh { SourceVertexCount = 1, VertexIndices = [0, 0],
             FrameVertices = [new() { X = 1270 }, new() { Y = 1270 }] }, 0, 1, 0.5f, pose);
@@ -92,6 +93,47 @@ internal static class PolicyTests
         check(camera.Focus.X is > 1 and < 2, "damped follow");
         camera.Reset();
         check(camera.Enter(outside, session.Profile) == null, "no camera state across games");
+    }
+
+    private static void Mv3Normals(Pal3Session session, Action<bool, string> check)
+    {
+        // Two faces share vertex 0 across a UV seam. Vertex 4 has the same position
+        // but belongs to a separate face. Vertex 5 is only used by a degenerate face.
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write("MV3\0"u8);
+        foreach (int field in new[] { 100, 1, 1, 0, 1, 0 }) writer.Write(field);
+        writer.Write(new byte[4 * 16 + 4 + 4 * 4]); // Empty material
+        writer.Write(new byte[64]); // Mesh name
+        writer.Write(6);
+        writer.Write(new byte[24]); // Bounds
+        writer.Write(1); writer.Write(0); // Frame count and tick
+        void Vertex(short x, short y, short z)
+        {
+            writer.Write(x); writer.Write(y); writer.Write(z); writer.Write((ushort)0);
+        }
+        Vertex(0, 0, 0); Vertex(1, 0, 0); Vertex(0, 1, 0);
+        Vertex(0, 0, 2); Vertex(0, 0, 0); Vertex(0, 0, 0);
+        writer.Write(2); // UVs
+        writer.Write(0f); writer.Write(0f); writer.Write(1f); writer.Write(0f);
+        writer.Write(1); writer.Write(0); writer.Write(4); // Attribute count, material, triangle count
+        void Triangle(ushort a, ushort b, ushort c, ushort uvA = 0)
+        {
+            writer.Write(a); writer.Write(b); writer.Write(c);
+            writer.Write(uvA); writer.Write((ushort)0); writer.Write((ushort)0);
+        }
+        Triangle(0, 1, 2);
+        Triangle(0, 3, 1, uvA: 1);
+        Triangle(4, 2, 3);
+        Triangle(5, 5, 5);
+        writer.Write(0); // No commands
+
+        var mesh = session.Readers.Get<Mv3File>().Read(stream.ToArray(), 65001).Meshes.Single();
+        var n = mesh.GameBoxNormals;
+        check(mesh.Uvs[0].X != mesh.Uvs[3].X && n[0] == n[3] &&
+              Vector3.Distance(new(n[0].X, n[0].Y, n[0].Z), Vector3.Normalize(new(0, 2, 1))) < 1e-5f,
+            "MV3 shared normals use face area across UV seams");
+        check(n[6].X == 1 && n[9].Y == 1, "MV3 separate indices and degenerate normal fallback");
     }
 
     private static void CameraTracks(Action<bool, string> check)
