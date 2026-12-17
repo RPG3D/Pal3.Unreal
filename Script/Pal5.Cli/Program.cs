@@ -328,6 +328,15 @@ namespace Pal5.Cli
             Check(Math.Abs(indoor.HeightAt(2392, 860) - 15.04f) < 0.1f, "hall floor");
             Check(Math.Abs(indoor.HeightAt(2428, 1147) - 33.25f) < 0.1f, "raised hall entrance");
             room.NpcCreate(1, 51, 2428, 1147);
+            // The book realm uses SetAppear alone after hiding its stand-ins.
+            room.NpcSetVisible(51, 0);
+            Check(room.NpcGone(51), "staged actor hidden");
+            room.NpcSetAppear(51, 1);
+            Check(room.Npcs[51].Visible && !room.NpcGone(51), "appear after SetVisible(0)");
+            room.NpcSetAppear(51, 2);
+            Check(room.NpcGone(51), "disappearance completes");
+            room.NpcSetVisible(51, 1);
+            Check(!room.NpcGone(51), "SetVisible overrides previous disappearance");
             room.NpcMoveTo(51, 2428, 900, false);
             room.Update(8f);
             Check(Math.Abs(room.Npcs[51].Position.Y - 15.04f) < 0.1f, "follow hall steps");
@@ -912,6 +921,12 @@ namespace Pal5.Cli
                 Check(data.Flash.Group(943).Cues.Any(c => c.Id == 282) &&
                     data.Flash.Group(944).Cues.Any(c => c.Id == 285), "prequel logo cues");
             }
+            var staging = new Pal5ScriptContext(data);
+            staging.NpcCreate(1, 51, 0, 0);
+            staging.NpcSetAppear(51, 0);
+            Check(staging.NpcGone(51), "prequel disappearance");
+            staging.NpcSetAppear(51, 1);
+            Check(!staging.NpcGone(51), "prequel reappearance");
             var context = new Pal5ScriptContext(data) { AutoChoose = true };
             var visits = new List<int>();
             context.SceneChanged += () =>

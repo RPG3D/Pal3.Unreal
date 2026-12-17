@@ -988,7 +988,13 @@ namespace Pal5.Core.Game
 
         public void NpcSetAppear(double handle, double mode)
         {
-            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) npc.Appear = (int)mode;
+            if (!_npcs.TryGetValue((int)handle, out var npc)) return;
+            // Lua stages actors with SetVisible(0), then uses SetAppear(1)
+            // alone to bring them on stage. Apply the transition's end state.
+            npc.Appear = (int)mode;
+            if (npc.Appear == 1) npc.Visible = true;
+            else if (npc.Appear == 2 || (npc.Appear == 0 && Data.Profile == Pal5Profile.Prequel))
+                npc.Visible = false;
         }
 
         public bool NpcGone(double handle) =>
@@ -1012,7 +1018,10 @@ namespace Pal5.Core.Game
 
         public void NpcSetVisible(double handle, double visible)
         {
-            if (_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) npc.Visible = visible != 0;
+            if (!_npcs.TryGetValue((int)handle, out var npc)) return;
+            // An explicit show must also clear a previous disappearance.
+            npc.Appear = 0;
+            npc.Visible = visible != 0;
         }
 
         public Pal5ScriptEffect AddScriptEffect(int effectId, Vector3 position, int npcHandle,

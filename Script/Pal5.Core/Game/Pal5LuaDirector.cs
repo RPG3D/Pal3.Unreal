@@ -59,11 +59,16 @@ namespace Pal5.Core.Game
               end
             end
 
-            local raw_pal5_dialog = ui.Dialog
-            function ui.Dialog(a, b, c, d, e, f)
-              raw_pal5_dialog(a, b, c, d, e, f)
-              while __pal5_dialog_open() == 1 do coroutine.yield(0.05) end
+            -- NPC conversations can issue several Popo lines and a choice
+            -- without any explicit wait. Keep Popo_Auto non-blocking.
+            local function blockingLine(show)
+              return function(...)
+                show(...)
+                while __pal5_dialog_open() == 1 do coroutine.yield(0.05) end
+              end
             end
+            ui.Dialog = blockingLine(ui.Dialog)
+            ui.Popo = blockingLine(ui.Popo)
 
             -- Timed speech allows stage directions to continue. Consecutive
             -- timed lines must not overwrite one another in a single tick.
