@@ -43,6 +43,7 @@ namespace Pal3.Game.Scene.SceneObjects
     public struct InteractionContext
     {
         public Guid CorrelationId;
+        internal Runtime.MechanismChain Chain;
         public int InitObjectId;
         public GameScene CurrentScene;
         public GameEntity PlayerActorGameEntity;
@@ -287,17 +288,13 @@ namespace Pal3.Game.Scene.SceneObjects
         internal bool IsInteractableBasedOnTimesCount() =>
             Owner.Story.TryConsumeUse(SceneInfo, ref ObjectInfo);
 
-        internal void ExecuteScriptIfAny()
-        {
-            if (ObjectInfo.ScriptId == ScriptConstants.InvalidScriptId) return;
-            Owner.Story.Execute(new ScriptExecuteCommand((int)ObjectInfo.ScriptId));
-        }
+        internal void ExecuteScriptIfAny() => Owner.Story.RunObjectScript(ObjectInfo);
 
         internal IEnumerator ExecuteScriptAndWaitForFinishIfAnyAsync()
         {
             if (ObjectInfo.ScriptId == ScriptConstants.InvalidScriptId) yield break;
             var waiter = new WaitUntilScriptFinished(ScriptManager.GetScriptType(ObjectInfo.ScriptId), ObjectInfo.ScriptId);
-            Owner.Story.Execute(new ScriptExecuteCommand((int)ObjectInfo.ScriptId));
+            ExecuteScriptIfAny();
             yield return waiter;
         }
 
@@ -321,77 +318,39 @@ namespace Pal3.Game.Scene.SceneObjects
             // so no need to dispatch a SceneSaveGlobalObjectActivationStateCommand here
         }
 
-        internal void FlipAndSaveSwitchState()
-        {
-            ObjectInfo.SwitchState = ObjectInfo.SwitchState == 0 ? (byte) 1 : (byte) 0;
-            Owner.Story.Execute(new SceneSaveGlobalObjectSwitchStateCommand(SceneInfo.CityName,
-                    SceneInfo.SceneName,
-                    ObjectInfo.Id,
-                    ObjectInfo.SwitchState));
-        }
+        internal void FlipAndSaveSwitchState() => Owner.Story.ToggleSwitch(SceneInfo, ref ObjectInfo);
 
         internal IEnumerator ActivateOrInteractWithObjectIfAnyAsync(InteractionContext ctx, ushort objectId)
         {
-            if (objectId == INVALID_SCENE_OBJECT_ID) yield break;
+            // A child can dispatch its own link during the animation. Visit that
+            // target only once, even when a malformed chain points back to the initiator.
+            if (!ctx.Chain.Visit(objectId) || ctx.CurrentScene.GetSceneObject(objectId) is not { } linked) yield break;
+            var active = ctx.CurrentScene.GetAllActivatedSceneObjects();
+            if (active.Contains(objectId)) yield return linked.InteractAsync(ctx);
+            else Owner.Story.Execute(new SceneActivateObjectCommand(objectId, 1));
 
-            HashSet<int> allActivatedSceneObjects = ctx.CurrentScene.GetAllActivatedSceneObjects();
-
-            if (!allActivatedSceneObjects.Contains(objectId))
+            ushort next = linked.ObjectInfo.LinkedObjectId;
+            if (next == INVALID_SCENE_OBJECT_ID || ctx.Chain.Seen(next) ||
+                ctx.CurrentScene.GetSceneObject(next) is not { } target) yield break;
+            var transition = Owner.Story.NextLink(linked.ObjectInfo, target.ObjectInfo,
+                ctx.CurrentScene.GetAllSceneObjects().Values.Select(item => item.ObjectInfo), active);
+            if (transition == Runtime.LinkTransition.Stop) yield break;
+            if (transition == Runtime.LinkTransition.Delayed)
+                yield return CoroutineYieldInstruction.WaitForSeconds(0.5f);
+            if (transition == Runtime.LinkTransition.Focus)
             {
-                Owner.Story.Execute(new SceneActivateObjectCommand(objectId, 1));
+                yield return CoroutineYieldInstruction.WaitForSeconds(1);
+                ResetCamera();
+                yield return null;
+                yield return MoveCameraToLookAtPointAsync(target.ObjectInfo.GameBoxPosition.ToEnginePosition(),
+                    ctx.PlayerActorGameEntity.Transform);
             }
-            else
+            yield return ActivateOrInteractWithObjectIfAnyAsync(ctx, next);
+            if (transition == Runtime.LinkTransition.Focus)
             {
-                yield return ctx.CurrentScene.GetSceneObject(objectId).InteractAsync(ctx);
-            }
-
-            if (!ActivePal3.IsPal3A)
-            {
-                SceneObject linkedObject = ctx.CurrentScene.GetSceneObject(objectId);
-                ushort nextLinkedObjectId = linkedObject.ObjectInfo.LinkedObjectId;
-                if (nextLinkedObjectId != INVALID_SCENE_OBJECT_ID)
-                {
-                    yield return CoroutineYieldInstruction.WaitForSeconds(0.5f);
-                    yield return ActivateOrInteractWithObjectIfAnyAsync(ctx, nextLinkedObjectId);
-                }
-            }
-            else
-            {
-                // PAL3A has additional activation logic for chained objects
-                // When all objects linked to a child object are activated, the child object will be activated
-                SceneObject linkedObject = ctx.CurrentScene.GetSceneObject(objectId);
-                ushort nextLinkedObjectId = linkedObject.ObjectInfo.LinkedObjectId;
-                if (nextLinkedObjectId != INVALID_SCENE_OBJECT_ID)
-                {
-                    HashSet<int> activatedObjects = ctx.CurrentScene.GetAllActivatedSceneObjects();
-                    if (ctx.CurrentScene.GetAllSceneObjects()
-                        .Where(_ => _.Value.ObjectInfo.LinkedObjectId == nextLinkedObjectId)
-                        .All(_ => activatedObjects.Contains(_.Key)))
-                    {
-                        SceneObject nextLinkedObject = ctx.CurrentScene.GetSceneObject(nextLinkedObjectId);
-
-                        if (linkedObject.ObjectInfo.Type != nextLinkedObject.ObjectInfo.Type)
-                        {
-                            yield return CoroutineYieldInstruction.WaitForSeconds(1);
-                            ResetCamera(); // Make sure camera is looking at the player before moving
-                            yield return null; // Wait for one frame to make sure camera is reset
-
-                            yield return MoveCameraToLookAtPointAsync(
-                                nextLinkedObject.ObjectInfo.GameBoxPosition.ToEnginePosition(),
-                                ctx.PlayerActorGameEntity.Transform);
-
-                            yield return ActivateOrInteractWithObjectIfAnyAsync(ctx, nextLinkedObjectId);
-                            yield return CoroutineYieldInstruction.WaitForSeconds(1);
-
-                            ResetCamera(); // Reset again
-                            yield return null; // Wait for one frame to make sure camera is reset
-                        }
-                        else
-                        {
-                            yield return ActivateOrInteractWithObjectIfAnyAsync(ctx, nextLinkedObjectId);
-                        }
-                    }
-                }
+                yield return CoroutineYieldInstruction.WaitForSeconds(1);
+                ResetCamera();
+                yield return null;
             }
         }
 
@@ -404,16 +363,8 @@ namespace Pal3.Game.Scene.SceneObjects
                     layerIndex));
         }
 
-        internal void SaveCurrentPosition()
-        {
-            GameBoxVector3 gameBoxPosition = _sceneObjectGameEntity.Transform.Position.ToGameBoxPosition();
-            Owner.Story.Execute(new SceneSaveGlobalObjectPositionCommand(SceneInfo.CityName,
-                    SceneInfo.SceneName,
-                    ObjectInfo.Id,
-                    gameBoxPosition.X,
-                    gameBoxPosition.Y,
-                    gameBoxPosition.Z));
-        }
+        internal void SaveCurrentPosition() =>
+            Owner.Story.SaveMechanismPosition(SceneInfo, ObjectInfo.Id, _sceneObjectGameEntity.Transform.Position);
 
         internal void SaveCurrentYRotation()
         {

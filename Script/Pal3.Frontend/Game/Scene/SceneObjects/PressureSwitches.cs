@@ -30,12 +30,10 @@ namespace Pal3.Game.Scene.SceneObjects
 
         private StandingPlatformController _platformController;
 
-        private readonly TeamManager _teamManager;
 
         public GravitySwitchObject(ScnObjectInfo objectInfo, GameScene owner)
             : base(objectInfo, owner)
         {
-            _teamManager = Owner.Story.Team;
         }
 
         public override GameEntity Activate(GameResourceProvider resourceProvider, Color tintColor)
@@ -69,19 +67,7 @@ namespace Pal3.Game.Scene.SceneObjects
         private void OnPlayerActorEntered(object sender, GameEntity playerActorGameEntity)
         {
             // Check if total team members are equal to or greater than required headcount
-            if (_teamManager.GetActorsInTeam().Count >= ObjectInfo.Parameters[0])
-            {
-                // Gravity switch can only be activated once, but there is one in PAL3 M24-3
-                // scene that can be activated multiple times, we should fix it here.
-                if (ObjectInfo.Times == INFINITE_TIMES_COUNT) ObjectInfo.Times = 1;
-
-                if (!IsInteractableBasedOnTimesCount()) return;
-                RequestForInteraction();
-            }
-            else if (ObjectInfo.Times > 0)
-            {
-                Owner.Story.Execute(new UIDisplayNoteCommand("重量不足，无法激活"));
-            }
+            if (Owner.Story.PressSwitch(SceneInfo, ref ObjectInfo)) RequestForInteraction();
         }
 
         public override bool IsDirectlyInteractable(float distance) => false;
@@ -196,11 +182,8 @@ namespace Pal3.Game.Scene.SceneObjects
         private void OnPlayerActorEntered(object sender, GameEntity playerActorGameEntity)
         {
             // Prevent duplicate triggers
-            if (_gameStateManager.GetCurrentState() != GameState.Gameplay) return;
-
-            if (!IsInteractableBasedOnTimesCount()) return;
-
-            if (_isInteractionInProgress) return;
+            if (_isInteractionInProgress || _gameStateManager.GetCurrentState() != GameState.Gameplay) return;
+            if (!Owner.Story.PressSwitch(SceneInfo, ref ObjectInfo)) return;
             _isInteractionInProgress = true;
 
             RequestForInteraction();

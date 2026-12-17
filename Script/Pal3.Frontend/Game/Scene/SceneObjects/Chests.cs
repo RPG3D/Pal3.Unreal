@@ -50,41 +50,14 @@ namespace Pal3.Game.Scene.SceneObjects
         {
             if (!IsInteractableBasedOnTimesCount()) yield break;
 
-            Owner.Story.Execute(new ActorStopActionAndStandCommand(ActorConstants.PlayerActorVirtualID));
-            Owner.Story.Execute(new PlayerActorLookAtSceneObjectCommand(ObjectInfo.Id));
-            Owner.Story.Execute(new ActorPerformActionCommand(ActorConstants.PlayerActorVirtualID,
-                    ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.Check], 1));
-
+            Owner.Story.BeginInspection(ObjectInfo);
             PlaySfx("wg011");
 
             if (ModelType == SceneObjectModelType.CvdModel)
-            {
                 yield return GetCvdModelRenderer().PlayOneTimeAnimationAsync(true);
-                ExecuteScriptIfAny();
-                ChangeAndSaveActivationState(false);
-            }
-            else
-            {
-                ExecuteScriptIfAny();
-                ChangeAndSaveActivationState(false);
-            }
-
-            for (int i = 0; i < 4; i++)
-            {
-                if (ObjectInfo.Parameters[i] != 0)
-                {
-                    Owner.Story.Execute(new InventoryAddItemCommand(ObjectInfo.Parameters[i], 1));
-                }
-            }
-
-            if (ActivePal3.IsPal3A)
-            {
-                if (ObjectInfo.Parameters[5] != 0) // money
-                {
-                    Owner.Story.Execute(new InventoryAddMoneyCommand(ObjectInfo.Parameters[5]));
-                }
-            }
-
+            ExecuteScriptIfAny();
+            ChangeAndSaveActivationState(false);
+            Owner.Story.GrantObjectContents(ObjectInfo);
             PlaySfx("wa006");
         }
 
@@ -128,11 +101,7 @@ namespace Pal3.Game.Scene.SceneObjects
 
         public override IEnumerator InteractAsync(InteractionContext ctx)
         {
-            Owner.Story.Execute(new ActorStopActionAndStandCommand(ActorConstants.PlayerActorVirtualID));
-            Owner.Story.Execute(new PlayerActorLookAtSceneObjectCommand(ObjectInfo.Id));
-            Owner.Story.Execute(new ActorPerformActionCommand(ActorConstants.PlayerActorVirtualID,
-                    ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.Check], 1));
-
+            Owner.Story.BeginInspection(ObjectInfo);
             PlaySfx("wg011");
 
             if (ModelType == SceneObjectModelType.CvdModel)
@@ -142,14 +111,7 @@ namespace Pal3.Game.Scene.SceneObjects
 
             PlaySfx("wa006");
 
-            for (int i = 0; i < 6; i++)
-            {
-                if (ObjectInfo.Parameters[i] != 0)
-                {
-                    Owner.Story.Execute(new InventoryAddItemCommand(ObjectInfo.Parameters[i], 1));
-                }
-            }
-
+            Owner.Story.GrantObjectContents(ObjectInfo);
             ChangeAndSaveActivationState(false);
         }
 
@@ -185,19 +147,7 @@ namespace Pal3.Game.Scene.SceneObjects
         {
             if (!IsInteractableBasedOnTimesCount()) yield break;
 
-            if (ObjectInfo.Parameters[0] != 0) // Game item
-            {
-                Owner.Story.Execute(new InventoryAddItemCommand(ObjectInfo.Parameters[0], 1));
-            }
-            else if (ObjectInfo.Parameters[1] != 0 && ObjectInfo.Parameters[1] != 1)
-            {
-                Owner.Story.Execute(new InventoryAddMoneyCommand(ObjectInfo.Parameters[1]));
-            }
-            else if (ObjectInfo.Parameters[2] != 0)
-            {
-                Owner.Story.Execute(new InventoryAddMoneyCommand(ObjectInfo.Parameters[2]));
-            }
-
+            Owner.Story.GrantObjectContents(ObjectInfo);
             PlaySfx("wa006");
             ChangeAndSaveActivationState(false);
         }

@@ -7,6 +7,10 @@
 namespace Pal3.Game.Scene.SceneObjects
 {
     using System.Collections;
+    using Engine.Animation;
+    using Engine.Coroutine;
+    using Pal3.Runtime;
+    using Quaternion = global::Pal3.Presentation.Quaternion;
     using System.Collections.Generic;
     using System.Linq;
     using Command;
@@ -30,14 +34,14 @@ namespace Pal3.Game.Scene.SceneObjects
 
     public sealed class SwitchObject : SceneObject
     {
-        private const float MAX_INTERACTION_DISTANCE = 3f;
 
-        private SceneObjectMeshCollider _meshCollider;
+
+        private SceneObjectMeshCollider? _meshCollider;
 
         private const string INTERACTION_INDICATOR_MODEL_FILE_NAME = "g03.cvd";
 
-        private CvdModelRenderer _interactionIndicatorRenderer;
-        private GameEntity _interactionIndicatorGameEntity;
+        private CvdModelRenderer? _interactionIndicatorRenderer;
+        private GameEntity? _interactionIndicatorGameEntity;
 
         public SwitchObject(ScnObjectInfo objectInfo, GameScene owner)
             : base(objectInfo, owner)
@@ -55,19 +59,10 @@ namespace Pal3.Game.Scene.SceneObjects
                 cvdModelRenderer.SetCurrentTime(cvdModelRenderer.GetDefaultAnimationDuration());
             }
 
-            if (ObjectInfo.IsNonBlocking == 0)
-            {
-                if (!(ObjectInfo.SwitchState == 1 && ObjectInfo.Parameters[0] == 1) &&
-                    !IsDivineTreeMasterFlower())
-                {
-                    // Add collider to block player
-                    _meshCollider = sceneObjectGameEntity.Attach(new SceneObjectMeshCollider());
-                }
-            }
+            if (Owner.Story.SwitchBlocks(SceneInfo, ObjectInfo))
+                _meshCollider = sceneObjectGameEntity.Attach(new SceneObjectMeshCollider());
 
-            // Add interaction indicator when switch times is greater than 0
-            // and Parameter[1] is 0 (1 means the switch is not directly interactable)
-            if (ObjectInfo.Times > 0 && ObjectInfo.Parameters[1] == 0)
+            if (!ActivePal3.IsPal3A && ObjectInfo.Times > 0 && ObjectInfo.Parameters[1] == 0)
             {
                 string interactionIndicatorModelPath = FileConstants.GetGameObjectModelFileVirtualPath(
                     INTERACTION_INDICATOR_MODEL_FILE_NAME);
@@ -91,136 +86,94 @@ namespace Pal3.Game.Scene.SceneObjects
             return sceneObjectGameEntity;
         }
 
-        public override bool IsDirectlyInteractable(float distance)
-        {
-            return IsActivated &&
-                   distance < MAX_INTERACTION_DISTANCE &&
-                   ObjectInfo.Times > 0 &&
-                   ObjectInfo.Parameters[1] is 0 or 2; // 0 means directly interactable,
-                                                       // 2 means interactable but executing script only
-        }
+        public override bool IsDirectlyInteractable(float distance) =>
+            IsActivated && Owner.Story.CanOperateSwitch(ObjectInfo, distance);
 
         public override bool ShouldGoToCutsceneWhenInteractionStarted() => true;
 
         public override IEnumerator InteractAsync(InteractionContext ctx)
         {
-            if (!IsInteractableBasedOnTimesCount()) yield break;
-
-            bool shouldResetCamera = false;
-
-            if (ObjectInfo.Parameters[1] == 2) // 2 means interactable but executing script only
+            var linked = ctx.CurrentScene.GetSceneObject(ObjectInfo.LinkedObjectId);
+            bool initiator = ctx.InitObjectId == ObjectInfo.Id;
+            if (Owner.Story.BeginSwitch(SceneInfo, ref ObjectInfo, ctx.StartedByPlayer && initiator,
+                    linked?.ObjectInfo.Type) is not { } plan) yield break;
+            if (plan.Sequence == SwitchSequence.ScriptOnly)
             {
                 ExecuteScriptIfAny();
                 yield break;
             }
 
-            if (ctx.InitObjectId != ObjectInfo.Id && !IsFullyVisibleToCamera())
+            bool focusSelf = !ActivePal3.IsPal3A && !initiator && !IsFullyVisibleToCamera();
+            if (focusSelf)
             {
-                shouldResetCamera = true;
-                yield return MoveCameraToLookAtPointAsync(
-                    GetGameEntity().Transform.Position,
+                yield return MoveCameraToLookAtPointAsync(GetGameEntity().Transform.Position,
                     ctx.PlayerActorGameEntity.Transform);
                 CameraFocusOnObject(ObjectInfo.Id);
             }
-
-            byte switchStateBeforeInteraction = ObjectInfo.SwitchState;
-
             FlipAndSaveSwitchState();
+            if (ObjectInfo.Times == 0) RemoveIndicator();
 
-            if (ObjectInfo.Times == 0 && _interactionIndicatorGameEntity != null)
-            {
-                _interactionIndicatorRenderer.Dispose();
-                _interactionIndicatorRenderer.Destroy();
-                _interactionIndicatorRenderer = null;
-
-                _interactionIndicatorGameEntity.Destroy();
-                _interactionIndicatorGameEntity = null;
-            }
-
-            if (ctx.StartedByPlayer &&
-                ctx.InitObjectId == ObjectInfo.Id &&
-                ObjectInfo.Parameters[1] == 0)
-            {
-                Owner.Story.Execute(new ActorStopActionAndStandCommand(ActorConstants.PlayerActorVirtualID));
-                Owner.Story.Execute(new PlayerActorLookAtSceneObjectCommand(ObjectInfo.Id));
-                Owner.Story.Execute(new ActorPerformActionCommand(ActorConstants.PlayerActorVirtualID,
-                        ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.Check], 1));
-            }
-
+            if (plan.Inspect) Owner.Story.BeginInspection(ObjectInfo);
             PlaySfxIfAny();
-
-
             if (ModelType == SceneObjectModelType.CvdModel)
             {
-                yield return GetCvdModelRenderer().PlayOneTimeAnimationAsync(true,
-                    switchStateBeforeInteraction == 0 ? 1f : -1f);
-
-                // Remove collider to allow player to pass through
-                if (ObjectInfo.Parameters[0] == 1 && _meshCollider != null)
+                yield return GetCvdModelRenderer().PlayOneTimeAnimationAsync(true, plan.PlaybackSpeed);
+                if (plan.ReleaseCollider)
                 {
-                    _meshCollider.Destroy();
+                    _meshCollider?.Destroy();
+                    _meshCollider = null;
                 }
             }
-
-            ExecuteScriptIfAny();
-            yield return ActivateOrInteractWithObjectIfAnyAsync(ctx, ObjectInfo.LinkedObjectId);
-
-            // Special handling for master flower switch located in
-            // the scene m16 4
-            if (IsDivineTreeMasterFlower())
+            else if (plan.RotateHalfTurn)
             {
-                // Save master flower switch state
-                Owner.Story.Execute(new SceneSaveGlobalObjectSwitchStateCommand(SceneInfo.CityName,
-                        SceneInfo.SceneName,
-                        ObjectInfo.Id,
-                        ObjectInfo.SwitchState));
+                var transform = GetGameEntity().Transform;
+                yield return transform.RotateAsync(transform.Rotation * Quaternion.Euler(0, 180, 0),
+                    3f, AnimationCurveType.Sine);
+                SaveCurrentYRotation();
+            }
+            if (plan.HideEffect) Owner.Story.Execute(new SceneActivateObjectCommand((int)ObjectInfo.EffectModelType, 0));
+            if (plan.FocusLink && linked != null)
+                yield return MoveCameraToLookAtPointAsync(linked.ObjectInfo.GameBoxPosition.ToEnginePosition(),
+                    ctx.PlayerActorGameEntity.Transform);
+            if (plan.PlayLinkSound) linked?.PlaySfxIfAny();
 
-                HashSet<int> allActivatedSceneObjects = ctx.CurrentScene.GetAllActivatedSceneObjects();
-                IEnumerable<KeyValuePair<int, SceneObject>> allFlowerObjects = ctx.CurrentScene.GetAllSceneObjects().Where(
-                    _ => allActivatedSceneObjects.Contains(_.Key) &&
-                         _.Value.ObjectInfo.Type == SceneObjectType.DivineTreeFlower);
-                foreach (KeyValuePair<int, SceneObject> flowerObject in allFlowerObjects)
+            if (plan.Sequence == SwitchSequence.ScriptThenLink)
+            {
+                ExecuteScriptIfAny();
+                if (plan.DelayLink) yield return CoroutineYieldInstruction.WaitForSeconds(1);
+            }
+            if (plan.Sequence is SwitchSequence.ScriptThenLink or SwitchSequence.LinkThenScript)
+                yield return ActivateOrInteractWithObjectIfAnyAsync(ctx, ObjectInfo.LinkedObjectId);
+            if (plan.Sequence is SwitchSequence.LinkThenScript or SwitchSequence.WaitForScript)
+                yield return ExecuteScriptAndWaitForFinishIfAnyAsync();
+
+            if (plan.RefreshFlowers)
+            {
+                foreach (var flower in ctx.CurrentScene.GetAllSceneObjects().Values)
                 {
-                    // Re-activate all flowers in current scene to refresh their state
-                    ctx.CurrentScene.DeactivateSceneObject(flowerObject.Key);
-                    ctx.CurrentScene.ActivateSceneObject(flowerObject.Key);
+                    if (!flower.IsActivated || flower.ObjectInfo.Type != SceneObjectType.DivineTreeFlower) continue;
+                    ctx.CurrentScene.DeactivateSceneObject(flower.ObjectInfo.Id);
+                    ctx.CurrentScene.ActivateSceneObject(flower.ObjectInfo.Id);
                 }
             }
-
-            if (shouldResetCamera)
-            {
-                ResetCamera();
-            }
+            if (plan.ResetAfterLink) yield return CoroutineYieldInstruction.WaitForSeconds(1);
+            if (focusSelf || plan.ResetAfterLink) ResetCamera();
         }
 
-        private bool IsDivineTreeMasterFlower()
+        private void RemoveIndicator()
         {
-            return ObjectInfo.Parameters[2] == 1 &&
-                   ObjectInfo.Id == 22 &&
-                   SceneInfo.Is("m16", "4");
+            _interactionIndicatorRenderer?.Dispose();
+            _interactionIndicatorRenderer?.Destroy();
+            _interactionIndicatorRenderer = null;
+            _interactionIndicatorGameEntity?.Destroy();
+            _interactionIndicatorGameEntity = null;
         }
 
         public override void Deactivate()
         {
-            if (_meshCollider != null)
-            {
-                _meshCollider.Destroy();
-                _meshCollider = null;
-            }
-
-            if (_interactionIndicatorRenderer != null)
-            {
-                _interactionIndicatorRenderer.Dispose();
-                _interactionIndicatorRenderer.Destroy();
-                _interactionIndicatorRenderer = null;
-            }
-
-            if (_interactionIndicatorGameEntity != null)
-            {
-                _interactionIndicatorGameEntity.Destroy();
-                _interactionIndicatorGameEntity = null;
-            }
-
+            _meshCollider?.Destroy();
+            _meshCollider = null;
+            RemoveIndicator();
             base.Deactivate();
         }
     }

@@ -33,7 +33,7 @@ namespace Engine.Diagnostics
         private static long _lastHeartbeatTicks = Stopwatch.GetTimestamp();
         private static string _phase = "boot";
         private static bool _installed;
-        private static Thread? _watchdog;
+        private static volatile Thread? _watchdog;
         private static int _firstChanceCount;
         private static readonly Dictionary<string, int> SuppressedExceptions = new();
 
@@ -85,6 +85,10 @@ namespace Engine.Diagnostics
         /// <summary>Sets a coarse phase label shown in hang reports.</summary>
         public static void SetPhase(string phase) => _phase = phase;
 
+        // Returning to the launcher stops the driver heartbeat. A retired thread
+        // must not report a hang for the next game or adopt its replacement.
+        public static void StopWatchdog() => _watchdog = null;
+
         /// <summary>
         /// Starts a background thread that reports when Heartbeat() stops advancing.
         /// A hang leaves the game thread stuck inside native/managed code, so this is
@@ -105,6 +109,7 @@ namespace Engine.Diagnostics
                 while (true)
                 {
                     Thread.Sleep(1000);
+                    if (Thread.CurrentThread != _watchdog) return;
 
                     long now = Stopwatch.GetTimestamp();
                     long last = Interlocked.Read(ref _lastHeartbeatTicks);

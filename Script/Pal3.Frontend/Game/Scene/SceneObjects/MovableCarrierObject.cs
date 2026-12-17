@@ -26,7 +26,6 @@ namespace Pal3.Game.Scene.SceneObjects
 
     public sealed class MovableCarrierObject : SceneObject
     {
-        private const float MOVE_SPEED = 5f;
 
         private StandingPlatformController _platformController;
 
@@ -108,149 +107,51 @@ namespace Pal3.Game.Scene.SceneObjects
                 }
             }
 
-            GameEntity carrierEntity = GetGameEntity();
-            bool isNearFirstWaypoint = IsNearFirstWaypoint();
-
-            // Triggered by other objects
-            if (ctx.InitObjectId != ObjectInfo.Id)
+            try
             {
-                carrierEntity.Transform.Position = (isNearFirstWaypoint ?
-                    ObjectInfo.Path.GameBoxWaypoints[ObjectInfo.Path.NumberOfWaypoints - 1] :
-                    ObjectInfo.Path.GameBoxWaypoints[0]).ToEnginePosition();
-
-                SaveCurrentPosition();
-                yield break;
-            }
-            else
-            {
-                if (ActivePal3.IsPal3A)
+                var transform = GetGameEntity().Transform;
+                var route = new CarrierRoute(ActivePal3.Profile, SceneInfo, ObjectInfo, transform.Position);
+                if (route.Count < 2) yield break;
+                if (ctx.InitObjectId != ObjectInfo.Id)
                 {
-                    // PAL3A has additional interaction logic for grouped objects
-                    // This is to sync moving carriers in m07-2 scene
-                    if (SceneInfo.Is("m07", "2") &&
-                        ObjectInfo.LinkedObjectGroupId != 0)
-                    {
-                        Dictionary<int, SceneObject> allObjects = ctx.CurrentScene.GetAllSceneObjects();
-                        foreach (SceneObject otherObject in allObjects.Values)
-                        {
-                            if (ObjectInfo.Id != otherObject.ObjectInfo.Id &&
-                                ObjectInfo.Type == otherObject.ObjectInfo.Type &&
-                                ObjectInfo.LinkedObjectGroupId == otherObject.ObjectInfo.LinkedObjectGroupId &&
-                                otherObject.IsActivated)
-                            {
-                                yield return otherObject.InteractAsync(ctx);
-                            }
-
-                        }
-                    }
-                }
-            }
-
-            ActorMovementController actorMovementController = ctx.PlayerActorGameEntity.GetComponent<ActorMovementController>();
-            List<Vector3> waypoints = new();
-
-            // Move player to center of the carrier
-            {
-                Vector3 platformPosition = _platformController.Transform.Position;
-                Vector3 actorStandingPosition = new(
-                    platformPosition.X,
-                    _platformController.GetPlatformHeight(),
-                    platformPosition.Z);
-
-                yield return actorMovementController.MoveDirectlyToAsync(actorStandingPosition, 0, true);
-            }
-
-            // Move carrier to final waypoint
-            {
-                for (int i = 0; i < ObjectInfo.Path.NumberOfWaypoints; i++)
-                {
-                    Vector3 waypoint = ObjectInfo.Path.GameBoxWaypoints[i].ToEnginePosition();
-                    if (isNearFirstWaypoint)
-                    {
-                        waypoints.Add(waypoint);
-                    }
-                    else
-                    {
-                        waypoints.Insert(0, waypoint);
-                    }
-                }
-
-                UETransform carrierObjectTransform = carrierEntity.Transform;
-
-                for (int i = 1; i < waypoints.Count; i++)
-                {
-                    float duration = Vector3.Distance(waypoints[i], carrierObjectTransform.Position) / MOVE_SPEED;
-                    yield return carrierObjectTransform.MoveAsync(waypoints[i],
-                        duration);
-                }
-            }
-
-            Bounds bounds = _platformController.GetCollider().bounds;
-            Vector3 actorPositionOnCarrier = ctx.PlayerActorGameEntity.Transform.Position;
-
-            // Move actor out of carrier to the final standing position
-            {
-                Vector3 lastSectionForwardVector = (waypoints[^1] - waypoints[^2]).UnitOrZero();
-                lastSectionForwardVector.Y = 0f;
-
-                Vector3 actorFinalPosition = actorPositionOnCarrier + lastSectionForwardVector *
-                    (MathF.Sqrt(bounds.size.X * bounds.size.X + bounds.size.Z * bounds.size.Z) / 2f + 1.5f);
-
-                // Do not ignore obstacles when moving out of the carrier in
-                // PAL3 scene m17-7 and PAL3A scene m11-4 (锁妖塔4层)
-                // since the final position might be blocked by a lifted platform
-                bool ignoreObstacle = ActivePal3.IsPal3A ? !SceneInfo.Is("m11", "4") : !SceneInfo.Is("m17", "7");
-
-                yield return actorMovementController.MoveDirectlyToAsync(actorFinalPosition, 0, ignoreObstacle);
-
-                // Verify if actor is able to move to final position,
-                // if so, end the interaction
-                if (Vector2.Distance(
-                        new Vector2(actorFinalPosition.X, actorFinalPosition.Z),
-                        new Vector2(ctx.PlayerActorGameEntity.Transform.Position.X,
-                            ctx.PlayerActorGameEntity.Transform.Position.Z)) < 0.1f)
-                {
+                    transform.Position = route[route.Count - 1];
                     SaveCurrentPosition();
-                    _isInteractionInProgress = false;
                     yield break;
                 }
-            }
 
-            // Actor is not able to move to final position, meaning it is blocked by something.
-            // Move the actor back to carrier. And move the carrier back to original position.
-            {
-                yield return actorMovementController.MoveDirectlyToAsync(actorPositionOnCarrier, 0, true);
-
-                waypoints.Reverse(); // Reverse the waypoints
-                UETransform carrierObjectTransform = carrierEntity.Transform;
-
-                for (int i = 1; i < waypoints.Count; i++)
+                if (route.SyncGroup)
                 {
-                    float duration = Vector3.Distance(waypoints[i], carrierObjectTransform.Position) / MOVE_SPEED;
-                    yield return carrierObjectTransform.MoveAsync(waypoints[i],
-                        duration);
+                    foreach (var other in ctx.CurrentScene.GetAllSceneObjects().Values)
+                    {
+                        if (other.IsActivated && other.ObjectInfo.Type == ObjectInfo.Type &&
+                            other.ObjectInfo.LinkedObjectGroupId == ObjectInfo.LinkedObjectGroupId &&
+                            ctx.Chain.Visit(other.ObjectInfo.Id))
+                            yield return other.InteractAsync(ctx);
+                    }
                 }
 
-                Vector3 lastSectionForwardVector = (waypoints[^1] - waypoints[^2]).UnitOrZero();
-                lastSectionForwardVector.Y = 0f;
+                var movement = ctx.PlayerActorGameEntity.GetComponent<ActorMovementController>();
+                var start = _platformController.Transform.Position with { Y = _platformController.GetPlatformHeight() };
+                yield return movement.MoveDirectlyToAsync(start, 0, true);
+                for (int i = 1; i < route.Count; i++)
+                    yield return transform.MoveAsync(route[i], route.TravelTime(transform.Position, i));
 
-                actorPositionOnCarrier = ctx.PlayerActorGameEntity.Transform.Position;
-                Vector3 actorFinalPosition = actorPositionOnCarrier + lastSectionForwardVector *
-                    (MathF.Sqrt(bounds.size.X * bounds.size.X + bounds.size.Z * bounds.size.Z) / 2f + 1.4f);
-
-                yield return actorMovementController.MoveDirectlyToAsync(actorFinalPosition, 0, true);
+                var size = _platformController.GetCollider().bounds.size;
+                var player = ctx.PlayerActorGameEntity.Transform;
+                var standing = player.Position;
+                var exit = route.Exit(standing, size, false);
+                yield return movement.MoveDirectlyToAsync(exit, 0, route.IgnoreExitObstacles);
+                var gap = exit - player.Position;
+                if (gap.X * gap.X + gap.Z * gap.Z >= 0.01f)
+                {
+                    yield return movement.MoveDirectlyToAsync(standing, 0, true);
+                    for (int i = route.Count - 2; i >= 0; i--)
+                        yield return transform.MoveAsync(route[i], route.TravelTime(transform.Position, i));
+                    yield return movement.MoveDirectlyToAsync(route.Exit(player.Position, size, true), 0, true);
+                }
+                SaveCurrentPosition();
             }
-
-            SaveCurrentPosition();
-            _isInteractionInProgress = false;
-        }
-
-        private bool IsNearFirstWaypoint()
-        {
-            Vector3 position = GetGameEntity().Transform.Position;
-            Vector3 firstWaypoint = ObjectInfo.Path.GameBoxWaypoints[0].ToEnginePosition();
-            Vector3 lastWaypoint = ObjectInfo.Path.GameBoxWaypoints[ObjectInfo.Path.NumberOfWaypoints - 1].ToEnginePosition();
-            return Vector3.Distance(position, firstWaypoint) < Vector3.Distance(position, lastWaypoint);
+            finally { _isInteractionInProgress = false; }
         }
 
         public override void Deactivate()

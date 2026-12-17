@@ -35,20 +35,8 @@ namespace Engine.Animation
     public static class CoreAnimation
     {
         // Progress -> (0,1)
-        private static float GetInterpolationRatio(float progress, AnimationCurveType curveType)
-        {
-            return curveType switch
-            {
-                AnimationCurveType.Linear => progress,
-                AnimationCurveType.Sine => MathF.Sin(progress * (MathF.PI / 2)),
-                AnimationCurveType.Quadratic => MathF.Pow(progress, 2),
-                AnimationCurveType.Cubic => MathF.Pow(progress, 3),
-                AnimationCurveType.Exponential => MathF.Exp(progress) - 1,
-                AnimationCurveType.EaseIn => MathF.Pow(progress, 3),
-                AnimationCurveType.EaseOut => 1f - MathF.Pow(1 - progress, 3),
-                _ => progress
-            };
-        }
+        private static float GetInterpolationRatio(float progress, AnimationCurveType curveType) =>
+            Pal3.Runtime.Pal3Animation.Curve(progress, (int)curveType);
 
         private static float Clamp01(float value)
         {
@@ -105,64 +93,6 @@ namespace Engine.Animation
             }
 
             if (!target.IsNativeObjectDisposed && !cancellationToken.IsCancellationRequested) target.Position = toPosition;
-            yield return null;
-        }
-
-        public static IEnumerator ShakeAsync(this UETransform target,
-            float duration,
-            float xAxisAmplitude,
-            float yAxisAmplitude,
-            float zAxisAmplitude)
-        {
-            Vector3 originalPosition = target.LocalPosition;
-
-            while (duration > 0 && !target.IsNativeObjectDisposed)
-            {
-                (float x, float y, float z) = RandomGenerator.RandomPointInsideUnitSphere();
-                target.LocalPosition = originalPosition + new Vector3(
-                    x * xAxisAmplitude / 2f,
-                    y * yAxisAmplitude / 2f,
-                    z * zAxisAmplitude / 2f);
-                duration -= GameClock.DeltaTime;
-                yield return null;
-            }
-
-            if (!target.IsNativeObjectDisposed) target.LocalPosition = originalPosition;
-            yield return null;
-        }
-
-        public static IEnumerator OrbitAroundCenterPointAsync(this UETransform target,
-            Quaternion toRotation,
-            Vector3 centerPoint,
-            float duration,
-            AnimationCurveType curveType,
-            float distanceDelta,
-            CancellationToken cancellationToken = default)
-        {
-            float distance = Vector3.Distance(target.Position, centerPoint);
-            Quaternion startRotation = target.Rotation;
-
-            float timePast = 0f;
-            while (timePast < duration && !target.IsNativeObjectDisposed && !cancellationToken.IsCancellationRequested)
-            {
-                Quaternion newRotation = Quaternion.Slerp(startRotation, toRotation,
-                    GetInterpolationRatio(timePast / duration, curveType));
-
-                Vector3 direction = (newRotation * Vector3.UnitZ).UnitOrZero();
-                Vector3 newPosition = centerPoint + direction * -(distance + (timePast / duration) * distanceDelta);
-
-                target.SetPositionAndRotation(newPosition, newRotation);
-
-                timePast += GameClock.DeltaTime;
-                yield return null;
-            }
-
-            if (!target.IsNativeObjectDisposed && !cancellationToken.IsCancellationRequested)
-            {
-                Vector3 newPosition = centerPoint + (toRotation * Vector3.UnitZ).UnitOrZero() * -(distance + distanceDelta);
-                target.SetPositionAndRotation(newPosition, toRotation);
-            }
-
             yield return null;
         }
 

@@ -1,4 +1,5 @@
 using Pal4.Core.Game;
+using Pal.UI;
 using UnrealSharp.Log;
 using UnrealSharp.SharpDemo;
 
@@ -6,7 +7,7 @@ namespace ManagedSharpDemo;
 
 internal sealed class Pal4MusicPlayback : IDisposable
 {
-    private const float MusicVolume = 0.4f;
+    private readonly MusicEnvelope _music = new();
     private readonly string? _dataRoot;
     private Task<byte[]>? _pending;
     private string? _track;
@@ -17,6 +18,7 @@ internal sealed class Pal4MusicPlayback : IDisposable
 
     public Pal4MusicPlayback(string? dataRoot)
     {
+        _music.Start(0.4f);
         _dataRoot = string.IsNullOrWhiteSpace(dataRoot) ? null : dataRoot;
     }
 
@@ -34,7 +36,7 @@ internal sealed class Pal4MusicPlayback : IDisposable
 
         if (_handle != 0 && _muted != muted)
         {
-            UPal3AudioHelper.SetAudioVolume(_handle, muted ? 0f : MusicVolume * _volume);
+            UPal3AudioHelper.SetAudioVolume(_handle, _music.Volume(_volume, muted));
         }
         _muted = muted;
 
@@ -44,7 +46,7 @@ internal sealed class Pal4MusicPlayback : IDisposable
         {
             byte[] music = pending.GetAwaiter().GetResult();
             _handle = UPal3AudioHelper.PlayAudio(music, APal4Driver.MpegAudioType,
-                muted ? 0f : MusicVolume * _volume, -1);
+                _music.Volume(_volume, muted), MusicEnvelope.LoopForever);
             if (_handle != 0) UnrealLogger.Log("Pal4", $"[pal4] playing BGM '{track}'");
             else UnrealLogger.LogWarning("Pal4", $"[pal4] audio could not start for BGM '{track}'");
         }
@@ -58,7 +60,7 @@ internal sealed class Pal4MusicPlayback : IDisposable
     public void SetVolume(float volume)
     {
         _volume = float.IsFinite(volume) ? Math.Clamp(volume, 0f, 1f) : 1f;
-        if (_handle != 0) UPal3AudioHelper.SetAudioVolume(_handle, _muted ? 0f : MusicVolume * _volume);
+        if (_handle != 0) UPal3AudioHelper.SetAudioVolume(_handle, _music.Volume(_volume, _muted));
     }
 
     public void Stop()

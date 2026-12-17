@@ -36,18 +36,13 @@ namespace Pal3.Game.Scene.SceneObjects
         private BoundsTriggerController _triggerController;
         private StandingPlatformController _standingPlatformController;
 
-        private readonly SceneStateManager _sceneStateManager;
         private readonly Tilemap _tilemap;
 
         private bool _isInteractionInProgress;
 
-        private int _bidiPushableCurrentState;
-        private int _bidiPushableGoalState;
-
         public PushableObject(ScnObjectInfo objectInfo, GameScene owner)
             : base(objectInfo, owner)
         {
-            _sceneStateManager = Owner.Story.SceneState;
             _tilemap = Owner.GetTilemap();
         }
 
@@ -106,87 +101,18 @@ namespace Pal3.Game.Scene.SceneObjects
             return sceneObjectGameEntity;
         }
 
-        private void OnPlayerActorEntered(object sender, GameEntity playerActorGameEntity)
+        private Runtime.PushPlan? Plan(GameEntity player)
         {
-            GameEntity pushableEntity = GetGameEntity();
-
-            // Don't allow player to push object if it's not on the same "layer"
-            if (MathF.Abs(playerActorGameEntity.Transform.Position.Y - pushableEntity.Transform.Position.Y) > 1f)
-            {
-                return;
-            }
-
-            if (_isInteractionInProgress) return;
-            _isInteractionInProgress = true;
-
-            Vector3 playerActorPosition = playerActorGameEntity.Transform.Position;
-            Vector3 pushableObjectPosition = pushableEntity.Transform.Position;
-
-            Bounds bounds = GetMeshBounds();
-            float movingDistance = (bounds.size.X + bounds.size.Z) / 2f;
-
-            Vector3 relativeDirection = pushableObjectPosition - playerActorPosition;
-            relativeDirection.Y = 0f; // Ignore y axis
-            Vector3 movingDirection = GetClosetMovableDirection(relativeDirection);
-
-            Vector3 actorHoldingPosition = pushableObjectPosition + -movingDirection * (movingDistance * 0.8f);
-            actorHoldingPosition.Y = playerActorPosition.Y;
-
-            // Only allow player to push object if actor is close enough
-            // to the holding position and there's no obstacle in the way.
-            if (Vector3.Distance(playerActorPosition, actorHoldingPosition) < 1f &&
-                CanPushTo(movingDirection, movingDistance))
-            {
-                RequestForInteraction();
-            }
-            else
-            {
-                _isInteractionInProgress = false;
-            }
+            var transform = GetGameEntity().Transform;
+            return Owner.Story.PlanPush(SceneInfo, ObjectInfo, _tilemap, player.Transform.Position,
+                transform.Position, transform.Forward, transform.Right, GetMeshBounds().size);
         }
 
-        private Vector3 GetClosetMovableDirection(Vector3 vector)
+        private void OnPlayerActorEntered(object? sender, GameEntity player)
         {
-            List<Vector3> validPushingDirections;
-            GameEntity pushableEntity = GetGameEntity();
-
-            // Bi-directional pushable object
-            if (ObjectInfo.Parameters[0] == 2)
-            {
-                Vector3 forwardDirection = pushableEntity.Transform.Forward;
-                validPushingDirections = new List<Vector3>()
-                {
-                    forwardDirection,
-                    -forwardDirection,
-                };
-            }
-            else // Normal pushable object
-            {
-                Vector3 forwardDirection = pushableEntity.Transform.Forward;
-                Vector3 rightDirection = pushableEntity.Transform.Right;
-                validPushingDirections = new List<Vector3>()
-                {
-                    forwardDirection,
-                    -forwardDirection,
-                    rightDirection,
-                    -rightDirection,
-                };
-            }
-
-            float smallestAngle = float.MaxValue;
-            Vector3 closetDirection = validPushingDirections[0];
-
-            foreach (Vector3 direction in validPushingDirections)
-            {
-                float facingAngle = SceneVectors.Angle(direction, vector);
-                if (facingAngle < smallestAngle)
-                {
-                    smallestAngle = facingAngle;
-                    closetDirection = direction;
-                }
-            }
-
-            return closetDirection;
+            if (_isInteractionInProgress || Plan(player) == null) return;
+            _isInteractionInProgress = true;
+            RequestForInteraction();
         }
 
         public override bool IsDirectlyInteractable(float distance) => false;
@@ -195,33 +121,24 @@ namespace Pal3.Game.Scene.SceneObjects
 
         public override IEnumerator InteractAsync(InteractionContext ctx)
         {
-            if (!IsInteractableBasedOnTimesCount()) yield break;
+            try
+            {
+                if (Plan(ctx.PlayerActorGameEntity) is { } plan) yield return Push(ctx, plan);
+            }
+            finally { _isInteractionInProgress = false; }
+        }
 
-            GameEntity pushableEntity = GetGameEntity();
-            UETransform playerActorTransform =  ctx.PlayerActorGameEntity.Transform;
-            UETransform pushableObjectTransform = pushableEntity.Transform;
-
-            Bounds bounds = GetMeshBounds();
-            float movingDistance = (bounds.size.X + bounds.size.Z) / 2f;
-
-            Vector3 relativeDirection = pushableObjectTransform.Position - playerActorTransform.Position;
-            relativeDirection.Y = 0f; // Ignore y axis
-            Vector3 movingDirection = GetClosetMovableDirection(relativeDirection);
-
-            // Move player actor to holding position
+        private IEnumerator Push(InteractionContext ctx, Runtime.PushPlan plan)
+        {
+            UETransform playerActorTransform = ctx.PlayerActorGameEntity.Transform;
+            UETransform pushableObjectTransform = GetGameEntity().Transform;
+            Vector3 movingDirection = plan.Direction;
+            float movingDistance = plan.Distance;
             ActorMovementController actorMovementController = ctx.PlayerActorGameEntity.GetComponent<ActorMovementController>();
             actorMovementController.CancelMovement();
-            Vector3 actorHoldingPosition = pushableObjectTransform.Position + -movingDirection * (movingDistance * 0.8f);
-            actorHoldingPosition.Y = playerActorTransform.Position.Y;
-            yield return actorMovementController.MoveDirectlyToAsync(actorHoldingPosition, 0, false);
-
-            Vector3 actorCurrentPosition = actorMovementController.GetWorldPosition();
-            if (Vector2.Distance(new Vector2(actorHoldingPosition.X, actorHoldingPosition.Z)
-                    , new Vector2(actorCurrentPosition.X, actorCurrentPosition.Z)) > 0.1f)
-            {
-                _isInteractionInProgress = false;
-                yield break; // Actor cannot reach the holding position, abort.
-            }
+            yield return actorMovementController.MoveDirectlyToAsync(plan.Grip, 0, false);
+            var gap = actorMovementController.GetWorldPosition() - plan.Grip;
+            if (gap.X * gap.X + gap.Z * gap.Z > 0.01f || !IsInteractableBasedOnTimesCount()) yield break;
 
             playerActorTransform.Forward = movingDirection;
             ActorActionController actorActionController = ctx.PlayerActorGameEntity.GetComponent<ActorActionController>();
@@ -240,95 +157,26 @@ namespace Pal3.Game.Scene.SceneObjects
                     playerActorTransform.Position = actorInitPosition + movingDirection * value;
                 });
 
+            Owner.Story.FinishPush(SceneInfo, ObjectInfo, plan);
+
             // Move player actor back a bit to avoid collision with the pushable object again.
             Vector3 actorFinalPosition = actorInitPosition + movingDirection * (movingDistance - 1f);
             yield return actorMovementController.MoveDirectlyToAsync(actorFinalPosition, 0, true);
 
             yield return ExecuteScriptAndWaitForFinishIfAnyAsync();
 
-            // Trigger script based on bidirectional pushable object state
-            if (ObjectInfo.Parameters[0] == 2)
-            {
-                ushort leftLinkedObjectId = (ushort)ObjectInfo.Parameters[1];
-                ushort rightLinkedObjectId = (ushort)ObjectInfo.Parameters[2];
+            if (plan.SwitchState.HasValue) yield return ActivateOrInteractWithObjectIfAnyAsync(ctx, plan.Link);
 
-                yield return _bidiPushableGoalState switch
-                {
-                    -1 => ActivateOrInteractWithObjectIfAnyAsync(ctx, leftLinkedObjectId),
-                    1 => ActivateOrInteractWithObjectIfAnyAsync(ctx, rightLinkedObjectId),
-                    0 when _bidiPushableCurrentState == -1 => ActivateOrInteractWithObjectIfAnyAsync(ctx, leftLinkedObjectId),
-                    0 when _bidiPushableCurrentState == 1 => ActivateOrInteractWithObjectIfAnyAsync(ctx, rightLinkedObjectId),
-                    _ => throw new NotSupportedException($"Unsupported bidirectional pushable state: {_bidiPushableGoalState}")
-                };
-
-                _bidiPushableCurrentState = 0;
-                _bidiPushableGoalState = 0;
-            }
-
-            // Do not persist position if the object is triggered by script
-            // or if the pushable object is in m02.
             if (ObjectInfo.ScriptId == ScriptConstants.InvalidScriptId &&
                 !SceneInfo.IsCity("m02"))
             {
                 SaveCurrentPosition();
             }
 
-            _isInteractionInProgress = false;
-        }
-
-        private bool CanPushTo(Vector3 direction, float distance)
-        {
-            GameEntity pushableEntity = GetGameEntity();
-
-            // Bi-directional pushable object
-            if (ObjectInfo.Parameters[0] == 2)
-            {
-                if (_sceneStateManager.TryGetSceneObjectStateOverride(SceneInfo.CityName,
-                        SceneInfo.SceneName, ObjectInfo.Id, out SceneObjectStateOverride state) &&
-                    state.BidirectionalPushableObjectState.HasValue)
-                {
-                    Vector3 pushableObjectForwardDirection = pushableEntity.Transform.Forward;
-
-                    bool canPush = state.BidirectionalPushableObjectState.Value switch
-                    {
-                        1 when pushableObjectForwardDirection == direction => false,
-                        -1 when pushableObjectForwardDirection == -direction => false,
-                        _ => true
-                    };
-                    if (!canPush) return false;
-
-                    _bidiPushableCurrentState = state.BidirectionalPushableObjectState.Value;
-                }
-
-                _bidiPushableGoalState = _bidiPushableCurrentState +
-                                         (pushableEntity.Transform.Forward == direction ? 1 : -1);
-
-                Owner.Story.Execute(new SceneSaveGlobalBidirectionalPushableObjectStateCommand(
-                        SceneInfo.CityName,
-                        SceneInfo.SceneName,
-                        ObjectInfo.Id,
-                        _bidiPushableGoalState));
-
-                return true;
-            }
-            else // Normal pushable object
-            {
-                // UE uses the NAV tile here. Dynamic box-to-box blocking is still unsupported.
-                Vector3 targetPosition = pushableEntity.Transform.Position + direction * distance;
-                if (!_tilemap.TryGetTile(targetPosition, ObjectInfo.LayerIndex, out NavTile tile) ||
-                    !tile.IsWalkable())
-                {
-                    return false;
-                }
-            }
-
-            return true;
         }
 
         public override void Deactivate()
         {
-            _bidiPushableCurrentState = 0;
-            _bidiPushableGoalState = 0;
             _isInteractionInProgress = false;
 
             if (_triggerController != null)

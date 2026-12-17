@@ -6,12 +6,12 @@
 |---|---|---|
 | [Pal.Rw](../Script/Pal.Rw) | RW 数据块、DFF 材质与帧变换、ANM 采样、DDS 解码及 Vec3f | .NET |
 | [Pal.SceneRuntime](../Script/Pal.SceneRuntime) | 空间网格、三角形查询和滑墙计算 | .NET |
-| [Pal.UI](../Script/Pal.UI) | 标题与暂停菜单的命令、存档选择与覆盖确认、剧情分页、音量数据、CUR 和 ANI 光标解析 | .NET |
+| [Pal.UI](../Script/Pal.UI) | 标题与暂停菜单的命令、存档选择与覆盖确认、剧情分页、音量与音乐淡入淡出、摇杆状态、选项布局、CUR 和 ANI 光标解析 | .NET |
 | [Pal3.Core](../Script/Pal3.Core) | GameBox 格式、CPK、SCN、GDB、SCE 指令定义与版本表 | .NET |
-| [Pal3.Runtime](../Script/Pal3.Runtime) | 版本会话、脚本调度、对白与选项、队伍、背包、任务、好感度、机关、导航、剧情点和存档回放 | Pal3.Core |
+| [Pal3.Runtime](../Script/Pal3.Runtime) | 版本会话、脚本调度、对白与选项、队伍、背包、任务、好感度、机关、跳跃与导航、相机状态、MV3 采样、剧情点和存档回放 | Pal3.Core |
 | [Pal3.Frontend](../Script/Pal3.Frontend) | UE 宿主、角色与场景执行、渲染、相机、音视频、存储、JSON UMG | Pal3.Core、Pal3.Runtime、Pal.UI、GameHost.Contracts、UnrealSharp |
 | [Pal4.Core](../Script/Pal4.Core) | CPK、BSP 与 EVF、AngelScript、仙四会话和原版 UI 数据 | Pal.Rw、Pal.UI、共享 LZO 源文件 |
-| [Pal5.Core](../Script/Pal5.Core) | 仙五和前传的格式、Lua、游戏状态、地图事件、碰撞、存档格式及快照 | Pal.Rw、Pal.SceneRuntime、LuaCSharp、共享 LZO 源文件 |
+| [Pal5.Core](../Script/Pal5.Core) | 仙五和前传的格式、Lua、游戏状态、地图事件、碰撞、跟随镜头、静态几何、存档格式及快照 | Pal.Rw、Pal.SceneRuntime、LuaCSharp、共享 LZO 源文件 |
 | [Pal5.Runtime](../Script/Pal5.Runtime) | 玩家交互、自动剧情、对白时序、菜单决策、存档管理和会话切换 | Pal5.Core、Pal.UI |
 | Pal4.Frontend、Pal5.Frontend | UE 的输入、场景构建、相机、音视频、文件系统与 JSON UMG | 各自的游戏模块、GameHost、UnrealSharp |
 | Pal4.Cli、Pal5.Cli | 主机侧验收和调试工具 | 对应的纯 C# 模块 |
@@ -38,7 +38,27 @@
 
 仙三和问情篇共用这一套代码。小型数据结构与读取器放在同一个格式文件，脚本指令和机关按玩法分组。新增机关时先看 [SceneObjects](../Script/Pal3.Frontend/Game/Scene/SceneObjects) 里有没有同类行为，独立的复杂交互可以保留单文件。小游戏和交易尚未实装的部分由 [ScriptFallbacks](../Script/Pal3.Frontend/Game/Script/ScriptFallbacks.cs) 维持脚本推进。
 
-[GameSettings](../Script/Pal3.Frontend/Game/Settings/GameSettings.cs) 只存在于 UE 前端。原版数据目录由启动流程传入，音量按当前会话生效。其他宿主可直接使用自己的设置。旧的 `Pal3Session.Settings` 和二进制读取接口已移除。
+### 可直接复用的会话规则
+
+| 共享入口 | 宿主负责的部分 |
+|---|---|
+| [Pal3StoryController.Objects](../Script/Pal3.Runtime/Pal3StoryController.Objects.cs) 和 [SceneTrigger](../Script/Pal3.Runtime/Navigation/SceneTrigger.cs) | 按激活状态和 NAV 格子报告进入事件，调用一次 TryEnterTrigger。门可重复通行，自动触发点消耗次数。按 DoorBehavior 执行动画，动画交接时运行脚本或发奖。跨场景时丢弃旧触发器。 |
+| [Pal3Traversal](../Script/Pal3.Runtime/Navigation/Pal3Traversal.cs) | 提供激活的跳跃区、角色位置、朝向和图层。过河先排除本岸连通格，普通跳跃优先另一层，再按障碍间距选取。宿主负责表现和落地通知。 |
+| [Pal3CameraState](../Script/Pal3.Runtime/Pal3CameraState.cs) | 每个会话一份。切图调用 Leave、Enter，脚本指定下一场姿态用 Queue。旋转使用 System.Numerics 四元数，Follow 输入与输出均为 Y 向上的场景单位。引擎轴向转换在视图边界完成。 |
+| [Pal3SaveSlots](../Script/Pal3.Runtime/Pal3SaveSlots.cs) | 实现 IPal3SaveFiles。提供各自目录下的读写、存在性和时间戳。自动存档只在允许存档的 Gameplay 交接时尝试，成功写入后才重计 120 秒间隔。 |
+| [Pal3Preferences](../Script/Pal3.Runtime/Pal3Preferences.cs) | 音乐与音效默认各 0.5，维持会话范围。UE 的 GameSettings 额外处理目录与平台。 |
+| [Mv3Pose](../Script/Pal3.Runtime/Mv3Pose.cs) | 在宿主选择帧与插值权重，传入可复用的输出数组。角色包围盒与 CPU 采样共用顶点转换。GPU 动画资源仍由各宿主构建。 |
+
+### 仙三机关与镜头接入
+
+[机关控制器](../Script/Pal3.Runtime/Pal3StoryController.Mechanisms.cs) 使用会话版本解释 SCN。类型 2 在仙三是碰撞物，在问情篇是五灵开关；类型 27 分别对应许愿池和翻转开关。UE 的三个开关入口共用 SwitchObject，旧的 ElementSwitchObject 和 ToggleSwitchObject 已合并。其他宿主可直接调用以下入口。
+
+- 每次发起交互创建一个 MechanismChain，嵌套机关复用它。Visit 阻止重复激活和回指。NextLink 在问情篇检查多个上游物件是否都已激活。目标丢失时结束该分支。
+- BeginSwitch 消耗次数并给出脚本、联动、镜头和动画的顺序。ScriptOnly 只运行脚本。其余路径在动画交接点调用 ToggleSwitch 一次。三相开关使用 AdvanceSwitch 分发变化，动画完成后 SaveSwitchPhase。
+- PlanPush 只查询方向、限位和站位。走到抓握点后才消耗次数，推动完成后调用 FinishPush。升降台依赖、机关存档位置、重力、角色技能、神树和食人花传送也由会话解析。
+- [MechanismRoutes](../Script/Pal3.Runtime/Navigation/MechanismRoutes.cs) 输出攀爬、跨层电梯、升降路面、水面和移动浮板的路径与端点。场景提供 NAV、当前姿态和几何尺寸。碰撞体、动画、模型装卸与实际移动由宿主执行。
+
+[Pal3CameraTimeline](../Script/Pal3.Runtime/Pal3CameraTimeline.cs) 每个镜头一份。Play 接收原始命令、CameraPose、偏移和可选主角坐标。只有返回非空等待器才向脚本注册。每个有效模拟帧在推进脚本前调用一次 StepMotion 和 StepFade，应用成功返回的样本。运动和幕布可以并行，替换或取消任一轨道会解除该轨道的等待。切图取消运动，重置或退出取消两条轨道。宿主应用镜头姿态后无需再启动同一段变换协程。
 
 ### UE 前端的装配与释放
 
@@ -70,11 +90,16 @@ dotnet run --project tools/Pal3Runtime.Tests -c Release -- --pal3 "D:/Games/PAL3
 dotnet run --project tools/Pal3Runtime.Tests -c Release -- --pal3a "D:/Games/PAL3A"
 ```
 
-无资源用例覆盖会话隔离、等待、失败、重置、格子边界、任务、存档和全部配置命令。原版数据用例见 [竹筏往返](../tools/Pal3Runtime.Tests/RaftTest.cs) 与 [三相开关](../tools/Pal3Runtime.Tests/SwitchTest.cs)。前者按 NAV 路径点推进，跳过实际动画，检查剧本 287 和 288、选择分支和回放。后者读取 M13 的开关并验证状态循环和存档。UE 对照使用 `tools/pal3-check-opening-animation.ps1`、`tools/pal3-check-dialogue-choice.ps1` 和 `tools/pal3-check-save-roundtrip.ps1`。当前尚未用 Godot 或 Unity 前端验证完整流程。
+无资源用例覆盖会话隔离、等待、失败、重置、格子边界、任务、存档和全部配置命令。原版数据用例见 [竹筏往返](../tools/Pal3Runtime.Tests/RaftTest.cs) 与 [三相开关](../tools/Pal3Runtime.Tests/SwitchTest.cs)。前者先检查 q01/b 的 13 号门触发 194，景天提到竹林后执行拒绝通行脚本 185，再按 NAV 路径点检查竹筏脚本 287 和 288、选择分支和回放。后者读取 M13 的开关并验证状态循环和存档。UE 对照使用 `tools/pal3-check-opening-animation.ps1`、`tools/pal3-check-dialogue-choice.ps1` 和 `tools/pal3-check-save-roundtrip.ps1`。当前尚未用 Godot 或 Unity 前端验证完整流程。
 
 ## 仙五 Godot 对接
 
-此轮只改 SharpDemo。原来直接链接旧路径的 Godot 工程需要同步修改。迁移期间应固定双方使用的源码版本。
+DotNetPal 若使用过本地高度修复，先在 Core/Pal5Core/Pal5Core.csproj 去掉对本地 Game/Pal5Scene.cs 的显式编译，同时从共享源码的 Exclude 中移除该文件。删除视图中重复的 NormalizeRestoredActors 调用。保留单一的共享类型定义。
+
+- [Pal5Save](../Script/Pal5.Core/Game/Pal5Save.cs) 的 NormalizePositions 在地图加载后、创建会话角色前修正旧占位高度和滞留在原点的队员。独立的跟随镜头在场景就绪时调用 SnapFollowCamera，脚本镜头和原始存档对象保持不变。两个内嵌目录已按原顺序归一化，只更新角色 Position，未重新跑主线。仙五 29 个剧情点的 311 个位置、前传 11 个剧情点的 66 个位置有变化。
+- [Pal5ActorModel.YawOffsetDegrees](../Script/Pal5.Core/Game/Pal5ActorModel.cs) 接收 RoleIndex 的 NormalizedPath。模型 510 的修正只在显示时应用一次，禁止回写逻辑 Facing。替换原有 View 中按编号加半圈的分支。
+- [Pal5StaticGeometry](../Script/Pal5.Core/Game/Pal5StaticGeometry.cs) 生成 PAL 空间的 DFF 材质分区、法线、UV 和颜色，按材质合并时保留独立光束。由宿主上传顶点和材质。战乱蜀山的正殿原始法线异常已在这里处理。
+- [Pal5FollowCamera](../Script/Pal5.Core/Game/Pal5FollowCamera.cs) 每场一份。在场景装配时 AddCanopy、AddPlant，结束时 BuildIndex。每帧传入未截短的逻辑镜头，ResolveCamera 只改变显示副本。退出调用 Clear，脱离跟随时调用 ResetCameraArm。
 
 1. 先检查 DotNetPal 的 `Core/Pal5Core/Pal5Core.csproj`。如果已经逐文件链接了 `Script/Pal.Rw` 下的读取器，改为引用单独的 `Pal.Rw` 项目，移除重复的 Compile 和仙四专用的 `EvfFile.cs`。保留 MiniLzo、Pal.SceneRuntime、两个 gzip 资源和 Godot 自有的 Pal5MaterialPart.cs。旧命名空间 `Pal4.Core.Formats` 和类型名 `Pal4Animation` 保持不变。
 2. 同一构建只能存在一份 Pal5.Core。若继续使用只读源码链接，为 Pal.Rw、Pal.UI 和 Pal5.Runtime 各建一个本地 net10.0 项目，链接对应目录顶层的 `*.cs`，AssemblyName 与 UE 侧一致。让 Pal5.Runtime 引用 Pal.UI 和 Godot 现有的 Pal5Core 项目，DotNetPal 引用 Pal5.Runtime。避免直接引用 SharpDemo 的 Pal5.Runtime.csproj 时又间接引入另一份 Pal5.Core。
@@ -83,6 +108,24 @@ dotnet run --project tools/Pal3Runtime.Tests -c Release -- --pal3a "D:/Games/PAL
 5. 用 NearestInteractable 选择附近目标，或用 PickNpc 传入指针、视口高度和投影函数。投影与指针必须在同一坐标系，镜头背后返回 null。Interact 成功后由宿主停止循环音。WantsVoiceState 为真时才查询音频，向 UpdateDialogue 传入真实的语音占用状态和手动推进信号。
 6. 每次打开菜单创建 [Pal5MenuController](../Script/Pal5.Runtime/Pal5MenuController.cs)。存档页调用 OpenSaves。向 Dispatch 传入当前已显示的 main、settings、saves 或 story 和原始控件 ID。根据结果更新界面。Load 或 StartStory 时把 Save 或 Point.Snapshot 交给 Restore。成功后清空旧提示，重新绑定新 Context 的音视频和 MessageRequested 事件并走正常场景加载。失败时保留原会话。原来的滚动列表或分页都是视图选择。
 7. 主线批跑仍使用 CLI 的快速执行和分支选择策略。实时控制器回归使用 check-saves，测试存储只写内存。接入后移除宿主重复的规则，避免两套计时、两次存档或重复启动 Lua。
+
+## 特效模拟与渲染边界
+
+| 共享入口 | 宿主接入 |
+|---|---|
+| [Pal4ParticleEmitter](../Script/Pal4.Core/Formats/Pal4ParticleEmitter.cs) | 按原 EFT 定义、渲染容量和会话随机源创建。每帧用 SampleFrame 的 Pose 推进一次。非循环预热用 Prewarm，天气原点变化时调用 ShiftOrigin。实例、四边形、条带读取相同的局部位置、尺寸、弧度和颜色，按出生顺序绘制。 |
+| [Pal5EffectTimeline](../Script/Pal5.Core/Game/Pal5EffectTimeline.cs) | 用 EffectTable.Find 展开 SETable 模型及子效果。Advance 控制寿命，ResolveOrigin 解析 NPC 挂点，TrySample 输出 PAL 空间姿态和颜色。父效果裁剪子项的寿命，重复兄弟节点允许各自播放。 |
+| [Pal5ButterflyGroup](../Script/Pal5.Core/Game/Pal5ButterflyGroup.cs) | Build 从原始节点配对翅膀和路径动画。每段模型共用 24 帧翼形，按宿主场景时钟 Sample，WorldVertex 输出世界顶点。 |
+| [Pal5Weather](../Script/Pal5.Core/Game/Pal5Weather.cs) 与 [Pal5Spray](../Script/Pal5.Core/Formats/Pal5SceneEffects.cs) | 天气切换时 Reset，Advance 返回更新标记，位置相对镜头。喷雾 Sample 生成固定种子的初始参数，后续时间演化仍在 GPU。 |
+
+本次保持既有渲染上限、GPU 实例化策略、材质和透明排序。仙五的通用 PRT 粒子与类型 7 子特效尚未实现。Godot 可逐项替换已有的模拟逻辑，替换前先停掉对应的旧时钟。
+
+## 跨引擎输入与表现
+
+- [TouchStickState](../Script/Pal.UI/TouchStickState.cs) 接收相对触摸区域中心、向上为正的设计坐标。宿主提供按下边沿和指针编号，失去操作权时 Cancel，隐藏仅改变图像透明度。
+- [AudioLevels 和 MusicEnvelope](../Script/Pal.UI/AudioLevels.cs) 负责两路音量、JSON、循环约定及归一化淡入淡出。音乐设备句柄、真实语音播放状态和存储目录归前端。音量变化不改变淡出结束时点。仙三的第二路是音效，仙四和仙五的第二路是语音。
+- [PresentationAction](../Script/Pal.UI/PresentationAction.cs) 将现有按钮 ID 解析到显示选项，平台可用性与实际设置结果由宿主检查。图形设置仍按原设计仅本次运行生效。
+- [ChoiceLayouts](../Script/Pal.UI/ChoiceLayouts.cs) 提供仙三与仙五的动态选项 JSON。传入扣除 DPI 后的可用高度或宽度，点击使用原有全局选项编号。通用 JSON 控件、动画和实际触摸命中由各引擎处理。
 
 ## 游戏内图标与对白
 
@@ -141,6 +184,8 @@ UE 的 `ui-status` 返回当前会话的对白刷新次数 dialogRefreshes、淡
 ```powershell
 $env:PAL4_DATA_PATH = "<仙四目录>"
 dotnet run --no-launch-profile -c Release --project tools/Pal4Tests
+dotnet run --no-launch-profile -c Release --project Script/Pal5.Cli -- check-spatial --data "<仙五目录>"
+dotnet run --no-launch-profile -c Release --project Script/Pal5.Cli -- check-spatial --data "<前传目录>"
 dotnet run --no-launch-profile -c Release --project Script/Pal5.Cli -- check-actors --data "<仙五目录>"
 dotnet run --no-launch-profile -c Release --project Script/Pal5.Cli -- check-prequel --data "<前传目录>"
 dotnet run --no-launch-profile -c Release --project Script/Pal5.Cli -- check-saves --data "<仙五目录>"
@@ -149,3 +194,12 @@ dotnet run --no-launch-profile -c Release --project Script/Pal5.Cli -- check-sav
 
 - 编辑器使用单进程 DX12。通过 GameHost 从仙五标题进入剧情点、选择手动槽位、覆盖确认、重读、返回列表。前传重复这组操作，再进入仙四寿阳检查 meshcheck。测试写盘时使用独立 UserDir。
 - 检查 Games.json、UserCode.LoadOrder.json 和包内程序集。移动端应包含 Pal.Rw、Pal.UI、Pal5.Runtime 和两款游戏的 Core。CLI 工程仅供开发工具使用。新增程序集时需要更新启动清单和完整部署，单独替换旧的 Frontend DLL 不足以运行。
+
+### 2026-12-17 跨引擎回归记录
+
+- UE 单进程 DX12 通过游戏命令进入仙五剧情点 48、49、119、120、138、139、78、110、132、104、100、96、15、6、61 和前传 1。检查加载完成、相机和角色坐标、菜单和脚本错误。战乱蜀山 138、139 的物件阶段均为 0 次静态网格回退。UE 启动时引擎的 FText 序列化自测仍报错。
+- 仙三和问情篇从主菜单开始新游戏，跳过影片后确认首两句对白。另从场景入口进入渝州和唐家堡，读写手动槽 99，确认控制权恢复。仙四验证寿阳和表现菜单。编辑器使用无声运行，未验证真实播放设备。
+- 共享层测试覆盖仙五 139、前传 198 条快照的严格回写、碰撞与镜头、唐府家丁转向、前传第一章；仙三与问情篇原版数据、合成导航与存档；仙四及公共 UI 共 446 项断言。
+- Godot 隔离副本去掉旧的 Pal5Scene 覆盖与视图二次落地后，通过上述 16 个剧情点加载和截图。此项验证共享数据与会话恢复。原 Godot 工程仍要迁移其输入、镜头、UI 和渲染适配。未做逐像素等价验证。
+- 后续回归按风险抽样，优先选一个正常路径、相关边界和历史故障点。机关可取 M13 三相开关或跨层梯子，镜头可取标题环绕被开场打断，仙四可取 foot_2 和 H_B06_X02.1，仙五可取狂风寨蝴蝶和一次天气切换。数值比较固定随机种子和时间步长。
+- 问情篇 Y01/1 的 SCN 类型 57、58 各 4 个，现有 UE 和 Unity 枚举均未定义，玩法待原版验证。动态箱体间的碰撞、原版特效未支持的类型以及各视图的资源上传仍独立处理。

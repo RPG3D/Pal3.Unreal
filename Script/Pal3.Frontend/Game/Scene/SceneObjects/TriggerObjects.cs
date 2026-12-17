@@ -50,7 +50,7 @@ namespace Pal3.Game.Scene.SceneObjects
             }
             else
             {
-                double effectiveTime = SceneTrigger.EnabledAt(ObjectInfo.ScriptId, GameClock.RealSeconds);
+                double effectiveTime = SceneTrigger.EnabledAt(ObjectInfo, GameClock.RealSeconds);
                 _triggerController = sceneObjectGameEntity.Attach(new TilemapTriggerController());
                 _triggerController.Init(ObjectInfo.TileMapTriggerRect, ObjectInfo.LayerIndex, effectiveTime);
                 _triggerController.OnPlayerActorEntered += OnPlayerActorEntered;
@@ -69,7 +69,7 @@ namespace Pal3.Game.Scene.SceneObjects
 
         private void OnPlayerActorEntered(object sender, (int x, int y) tilePosition)
         {
-            if (_isInteractionInProgress || !IsInteractableBasedOnTimesCount()) return;
+            if (_isInteractionInProgress || !Owner.Story.TryEnterTrigger(SceneInfo, ref ObjectInfo)) return;
             _isInteractionInProgress = true;
 
             RequestForInteraction();
@@ -144,23 +144,9 @@ namespace Pal3.Game.Scene.SceneObjects
 
         public override IEnumerator InteractAsync(InteractionContext ctx)
         {
-            if (!IsInteractableBasedOnTimesCount()) yield break;
-
-            if (ctx.StartedByPlayer && ctx.InitObjectId == ObjectInfo.Id)
-            {
-                Owner.Story.Execute(new ActorStopActionAndStandCommand(ActorConstants.PlayerActorVirtualID));
-            }
-
-            if (ActivePal3.IsPal3A)
-            {
-                if (ObjectInfo.Parameters[0] == 1)
-                {
-                    Owner.Story.Execute(new ActorPerformActionCommand(ActorConstants.PlayerActorVirtualID,
-                            ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.Check], 1));
-                    yield return CoroutineYieldInstruction.WaitForSeconds(1);
-                }
-            }
-
+            if (!Owner.Story.BeginInvestigation(SceneInfo, ref ObjectInfo,
+                    ctx.StartedByPlayer && ctx.InitObjectId == ObjectInfo.Id, out float delay)) yield break;
+            if (delay > 0) yield return CoroutineYieldInstruction.WaitForSeconds(delay);
             yield return ExecuteScriptAndWaitForFinishIfAnyAsync();
         }
     }

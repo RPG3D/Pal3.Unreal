@@ -6,6 +6,8 @@
 namespace Pal3.Game.Scene.SceneObjects
 {
     using System.Collections;
+    using Pal3.Runtime;
+    using Pal3.Runtime.Navigation;
     using Common;
     using Core.Contract.Enums;
     using Core.DataReader.Scn;
@@ -19,10 +21,10 @@ namespace Pal3.Game.Scene.SceneObjects
 
     public sealed class DoorObject : SceneObject
     {
-        private TilemapTriggerController _triggerController;
+        private TilemapTriggerController? _triggerController;
         private bool _isInteractionInProgress;
 
-        private SceneObjectMeshCollider _meshCollider;
+        private SceneObjectMeshCollider? _meshCollider;
 
         public DoorObject(ScnObjectInfo objectInfo, GameScene owner)
             : base(objectInfo, owner)
@@ -37,68 +39,40 @@ namespace Pal3.Game.Scene.SceneObjects
 
             if (!ObjectInfo.TileMapTriggerRect.IsEmpty)
             {
-                // This is to prevent player from entering back to previous
-                // scene when holding the stick while transferring between scenes.
-                // We simply disable the auto trigger for a short time window after
-                // a fresh scene load.
-                double effectiveTime = GameClock.RealSeconds + 1f; // 1 second
+                double effectiveTime = SceneTrigger.EnabledAt(ObjectInfo, GameClock.RealSeconds);
                 _triggerController = sceneObjectGameEntity.Attach(new TilemapTriggerController());
                 _triggerController.Init(ObjectInfo.TileMapTriggerRect, ObjectInfo.LayerIndex, effectiveTime);
                 _triggerController.OnPlayerActorEntered += OnPlayerActorEntered;
             }
 
-            if (ActivePal3.IsPal3A)
+            var action = Owner.Story.DoorBehavior(ObjectInfo);
+            if (action is DoorAction.Unlock or DoorAction.AlreadyOpen)
             {
-                if (ObjectInfo.Parameters[1] == 1 &&
-                    ObjectInfo.Parameters[2] == 1)
+                if (action == DoorAction.Unlock)
                 {
-                    if (ObjectInfo.SwitchState == 0)
-                    {
-                        // Add collider to block player
-                        _meshCollider = sceneObjectGameEntity.Attach(new SceneObjectMeshCollider());
-                    }
-                    else if (ObjectInfo.SwitchState == 1)
-                    {
-                        if (ModelType == SceneObjectModelType.CvdModel)
-                        {
-                            CvdModelRenderer cvdModelRenderer = GetCvdModelRenderer();
-                            cvdModelRenderer.SetCurrentTime(cvdModelRenderer.GetDefaultAnimationDuration());
-                        }
-                        else if (ModelType == SceneObjectModelType.PolModel)
-                        {
-                            var modelRenderer = GetPolyModelRenderer();
-                            modelRenderer.Dispose();
-                            modelRenderer.Destroy();
-                        }
-                    }
+                    _meshCollider = sceneObjectGameEntity.Attach(new SceneObjectMeshCollider());
+                }
+                else if (ModelType == SceneObjectModelType.CvdModel)
+                {
+                    var renderer = GetCvdModelRenderer();
+                    renderer.SetCurrentTime(renderer.GetDefaultAnimationDuration());
+                }
+                else if (ModelType == SceneObjectModelType.PolModel)
+                {
+                    var renderer = GetPolyModelRenderer();
+                    renderer.Dispose();
+                    renderer.Destroy();
                 }
             }
 
             return sceneObjectGameEntity;
         }
 
-        private void OnPlayerActorEntered(object sender, (int x, int y) tilePosition)
+        private void OnPlayerActorEntered(object? sender, (int x, int y) tilePosition)
         {
-            if (_isInteractionInProgress) return; // Prevent re-entry
-
-            if (!ActivePal3.IsPal3A)
-            {
-                _isInteractionInProgress = true;
-                RequestForInteraction();
-            }
-            else
-            {
-                if (ObjectInfo.Parameters[1] == 1 &&
-                    ObjectInfo.Parameters[2] == 1)
-                {
-                    // Do nothing
-                }
-                else
-                {
-                    _isInteractionInProgress = true;
-                    RequestForInteraction();
-                }
-            }
+            if (_isInteractionInProgress || !Owner.Story.TryEnterTrigger(SceneInfo, ref ObjectInfo)) return;
+            _isInteractionInProgress = true;
+            RequestForInteraction();
         }
 
         public override bool IsDirectlyInteractable(float distance) => false;
@@ -107,57 +81,30 @@ namespace Pal3.Game.Scene.SceneObjects
 
         public override IEnumerator InteractAsync(InteractionContext ctx)
         {
-            if (ActivePal3.IsPal3A)
+            var action = Owner.Story.DoorBehavior(ObjectInfo);
+            try
             {
-                if (ObjectInfo.Parameters[1] == 1 &&
-                    ObjectInfo.Parameters[2] == 1)
+                if (action == DoorAction.AlreadyOpen) yield break;
+                if (action == DoorAction.Unlock)
                 {
-                    if (ObjectInfo.SwitchState == 1)
-                    {
-                        _isInteractionInProgress = false;
-                        yield break;
-                    }
-
                     PlaySfxIfAny();
-
                     if (ModelType == SceneObjectModelType.PolModel)
                     {
-                        PolyModelRenderer polyModelRenderer = GetPolyModelRenderer();
-                        polyModelRenderer.Dispose();
-                        polyModelRenderer.Destroy();
+                        var renderer = GetPolyModelRenderer();
+                        renderer.Dispose();
+                        renderer.Destroy();
                     }
                     else if (ModelType == SceneObjectModelType.CvdModel)
-                    {
                         yield return GetCvdModelRenderer().PlayOneTimeAnimationAsync(true);
-                    }
-
-                    if (_meshCollider != null)
-                    {
-                        _meshCollider.Destroy();
-                        _meshCollider = null;
-                    }
-
+                    _meshCollider?.Destroy();
+                    _meshCollider = null;
                     FlipAndSaveSwitchState();
-
-                    yield return ExecuteScriptAndWaitForFinishIfAnyAsync();
-
-                    _isInteractionInProgress = false;
-                    yield break;
                 }
+                else if (action == DoorAction.AnimateThenScript && ModelType == SceneObjectModelType.CvdModel)
+                    yield return GetCvdModelRenderer().PlayAnimationAsync(2f, 1, 0.7f, true);
+                yield return ExecuteScriptAndWaitForFinishIfAnyAsync();
             }
-
-            // There are doors controlled by the script for it's behaviour & animation which have
-            // parameters[0] set to 1, so we are only playing the animation if parameters[0] == 0.
-            if (ObjectInfo.Parameters[0] == 0 && ModelType == SceneObjectModelType.CvdModel)
-            {
-                const float timeScale = 2f; // Make the animation 2X faster for better user experience
-                const float durationPercentage = 0.7f; // Just play 70% of the whole animation (good enough).
-                yield return GetCvdModelRenderer().PlayAnimationAsync(timeScale,
-                    loopCount: 1, durationPercentage, true);
-            }
-
-            yield return ExecuteScriptAndWaitForFinishIfAnyAsync();
-            _isInteractionInProgress = false;
+            finally { _isInteractionInProgress = false; }
         }
 
         public override void Deactivate()
@@ -171,15 +118,8 @@ namespace Pal3.Game.Scene.SceneObjects
                 _triggerController = null;
             }
 
-            if (ActivePal3.IsPal3A)
-            {
-                if (_meshCollider != null)
-                {
-                    _meshCollider.Destroy();
-                    _meshCollider = null;
-                }
-            }
-
+            _meshCollider?.Destroy();
+            _meshCollider = null;
             base.Deactivate();
         }
     }

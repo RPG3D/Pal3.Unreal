@@ -108,6 +108,7 @@ namespace Pal3.Game
                 return;
             }
             GameClock.Tick(deltaTime);
+            Camera.AdvanceAnimations(deltaTime);
 
             Story.Update(deltaTime);
             if (Scenes.IsLoading) return;

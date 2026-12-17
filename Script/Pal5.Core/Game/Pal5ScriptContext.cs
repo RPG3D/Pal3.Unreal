@@ -680,14 +680,19 @@ namespace Pal5.Core.Game
         private Vector3 FreeFormationOffset()
         {
             int leader = MainPlayerId;
+            return FreeFormationOffset(offset => _players.Any(pair =>
+                pair.Key != leader && pair.Value.FormationOffset == offset));
+        }
+
+        internal static Vector3 FreeFormationOffset(Func<Vector3, bool> occupied)
+        {
             for (int slot = 0; ; slot++)
             {
                 // First row: left/right. Subsequent rows: center, left, right.
                 int row = (slot + 1) / 3 + 1;
                 int side = (slot % 3) switch { 0 => -1, 1 => 1, _ => 0 };
                 var offset = new Vector3(side * 28f * row, 0, 38f * row);
-                if (!_players.Any(pair => pair.Key != leader && pair.Value.FormationOffset == offset))
-                    return offset;
+                if (!occupied(offset)) return offset;
             }
         }
 

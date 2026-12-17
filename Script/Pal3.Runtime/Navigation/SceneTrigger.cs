@@ -1,5 +1,7 @@
 using Pal3.Core.Contract.Constants;
 using Pal3.Core.Primitives;
+using Pal3.Core.DataReader.Scn;
+using Pal3.Core.Contract.Enums;
 
 namespace Pal3.Runtime.Navigation;
 
@@ -12,6 +14,9 @@ public sealed class SceneTrigger(GameBoxRect area, int layer, double effectiveTi
 
     public static double EnabledAt(uint scriptId, double now) =>
         scriptId is > ScriptConstants.InvalidScriptId and < ScriptConstants.PortalScriptIdMax ? now + 1 : now;
+
+    public static double EnabledAt(ScnObjectInfo obj, double now) =>
+        obj.Type == SceneObjectType.Door ? now + 1 : EnabledAt(obj.ScriptId, now);
 
     public Crossing Visit(TileCoord tile, int currentLayer, bool movedByScript, double now)
     {

@@ -40,26 +40,7 @@ namespace Pal3.Game.Scene.SceneObjects
             if (IsActivated) return GetGameEntity();
             GameEntity sceneObjectGameEntity = base.Activate(resourceProvider, tintColor);
 
-            if (ActivePal3.IsPal3A)
-            {
-                if (!string.IsNullOrEmpty(ObjectInfo.DependentSceneName))
-                {
-                    SceneStateManager sceneStateManager = Owner.Story.SceneState;
-                    if (sceneStateManager.TryGetSceneObjectStateOverride(
-                            SceneInfo.CityName,
-                            ObjectInfo.DependentSceneName,
-                            ObjectInfo.DependentObjectId,
-                            out SceneObjectStateOverride stateOverride))
-                    {
-                        if (stateOverride.SwitchState == 1)
-                        {
-                            ObjectInfo.SwitchState = 1;
-                        }
-                    }
-                }
-            }
-
-            // Set to final position if the platform is already activated
+            if (Owner.Story.LiftIsRaised(SceneInfo, ObjectInfo)) ObjectInfo.SwitchState = 1;
             if (ObjectInfo.SwitchState == 1)
             {
                 Vector3 position = sceneObjectGameEntity.Transform.Position;
@@ -96,19 +77,7 @@ namespace Pal3.Game.Scene.SceneObjects
 
         public override IEnumerator InteractAsync(InteractionContext ctx)
         {
-            if (!ActivePal3.IsPal3A)
-            {
-                // Fix a bug in m22-4 where the script can interact with the platform
-                // even though the platform is already activated with correct height.
-                // This is to prevent the unwanted interaction triggered by the script
-                // since the platform is not interactable in this scene by the player anyway.
-                if (SceneInfo.Is("m22", "4"))
-                {
-                    yield break;
-                }
-            }
-
-            if (!IsInteractableBasedOnTimesCount()) yield break;
+            if (!Owner.Story.BeginLift(SceneInfo, ref ObjectInfo, out float finalYPosition)) yield break;
 
             UETransform liftingMechanismTransform = GetGameEntity().Transform;
             Vector3 position = liftingMechanismTransform.Position;
@@ -119,57 +88,27 @@ namespace Pal3.Game.Scene.SceneObjects
 
             CameraFocusOnObject(ObjectInfo.Id);
 
-            float gameBoxYPosition = ObjectInfo.Parameters[0];
-
-            float finalYPosition = (ObjectInfo.SwitchState == 0 ?
-                gameBoxYPosition : ObjectInfo.GameBoxPosition.Y).ToEngineYPosition();
             float yOffset = finalYPosition - position.Y;
 
             FlipAndSaveSwitchState();
 
             PlaySfxIfAny();
 
-            bool hasObjectOnPlatform = false;
-            GameEntity objectOnThePlatform = null;
-            Vector3 objectOnThePlatformOriginalPosition = Vector3.Zero;
-
-            // Set Y position of the object on the platform
-            if (ObjectInfo.Parameters[2] != 0)
-            {
-                objectOnThePlatform = ctx.CurrentScene.GetSceneObject(ObjectInfo.Parameters[2]).GetGameEntity();
-                if (!objectOnThePlatform.IsNullOrDisposed())
-                {
-                    hasObjectOnPlatform = true;
-                    objectOnThePlatformOriginalPosition = objectOnThePlatform.Transform.Position;
-                }
-            }
-
+            int carriedId = ObjectInfo.Parameters[2];
+            var carried = carriedId == 0 ? null : ctx.CurrentScene.GetSceneObject(carriedId)?.GetGameEntity();
+            var carriedStart = carried.IsNullOrDisposed() ? Vector3.Zero : carried.Transform.Position;
             yield return CoreAnimation.EnumerateValueAsync(0f, yOffset, LIFTING_ANIMATION_DURATION,
                 AnimationCurveType.Sine, offset =>
                 {
                     liftingMechanismTransform.Position =
                         new Vector3(position.X, position.Y + offset, position.Z);
 
-                    if (hasObjectOnPlatform && objectOnThePlatform != null)
-                    {
-                        objectOnThePlatform.Transform.Position = new Vector3(
-                            objectOnThePlatformOriginalPosition.X,
-                            objectOnThePlatformOriginalPosition.Y + offset,
-                            objectOnThePlatformOriginalPosition.Z);
-                    }
+                    if (!carried.IsNullOrDisposed())
+                        carried.Transform.Position = carriedStart + Vector3.UnitY * offset;
                 });
 
-            // Save position of the object on the platform if any
-            if (hasObjectOnPlatform)
-            {
-                GameBoxVector3 objectGameBoxPosition = objectOnThePlatform.Transform.Position.ToGameBoxPosition();
-                Owner.Story.Execute(new SceneSaveGlobalObjectPositionCommand(SceneInfo.CityName,
-                        SceneInfo.SceneName,
-                        ObjectInfo.Parameters[2],
-                        objectGameBoxPosition.X,
-                        objectGameBoxPosition.Y,
-                        objectGameBoxPosition.Z));
-            }
+            if (!carried.IsNullOrDisposed())
+                Owner.Story.SaveMechanismPosition(SceneInfo, carriedId, carried.Transform.Position);
 
             yield return ActivateOrInteractWithObjectIfAnyAsync(ctx, ObjectInfo.LinkedObjectId);
 

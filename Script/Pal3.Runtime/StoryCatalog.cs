@@ -21,8 +21,24 @@ public sealed class StoryCatalog
     public string this[string name] => _scripts[name];
     public IEnumerable<string> MazeKeys => _routes.Keys;
 
+    public IReadOnlyList<(string Label, string City, string Scene, int X, int Y)> SceneEntries { get; }
+    private static readonly (string Label, string City, string Scene, int X, int Y)[] SideScenes =
+    [
+        ("唐家堡 · 登云麓", "Q01", "Q01", 190, 20),
+        ("蜀山 · 回家", "q02", "qH", 91, 114),
+        ("蜀山 · 绿萝嶂", "Q02", "HH", 342, 137),
+    ];
+    private static readonly (string Label, string City, string Scene, int X, int Y)[] OriginalScenes =
+    [
+        ("渝州 · 唐家堡方向", "q01", "b", 195, 212),
+        ("渝州西南 · 客栈", "q01", "xa", 215, 47),
+        ("宾化", "q02", "q02", 70, 209),
+        ("镇江", "q03", "q03", 325, 165),
+    ];
+
     internal StoryCatalog(Pal3Profile profile)
     {
+        SceneEntries = profile.IsPal3A ? SideScenes : OriginalScenes;
         _scripts = Read(profile.GameId, "stories", StringComparer.Ordinal);
         _routes = Read(profile.GameId, "maze", StringComparer.OrdinalIgnoreCase);
         Labels = _scripts.Keys.ToArray();

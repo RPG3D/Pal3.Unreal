@@ -265,6 +265,7 @@ namespace ManagedSharpDemo
 
         public override void EndPlay(EEndPlayReason endPlayReason)
         {
+            Engine.Diagnostics.ManagedDiagnostics.StopWatchdog();
             _automation.Stop();
             UnrealSharp.SharpDemo.UPal3AudioHelper.StopAllAudio();
             _dialogueChoices.Dispose();

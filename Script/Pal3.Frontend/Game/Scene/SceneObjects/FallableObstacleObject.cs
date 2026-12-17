@@ -71,18 +71,9 @@ namespace Pal3.Game.Scene.SceneObjects
 
             Vector3 currentPosition = obstacleEntity.Transform.Position;
 
-            var finalYPosition = ctx.PlayerActorGameEntity.Transform.Position.Y;
-            if (ctx.CurrentScene.GetTilemap().TryGetTile(currentPosition,
-                    ObjectInfo.LayerIndex,
-                    out NavTile tile))
-            {
-                finalYPosition = tile.GameBoxYPosition.ToEngineYPosition();
-            }
-
-            yield return obstacleEntity.Transform.MoveAsync(
-                new Vector3(currentPosition.X, finalYPosition, currentPosition.Z),
-                FALLING_DURATION);
-
+            var target = MechanismRoutes.Fall(ctx.CurrentScene.GetTilemap(), ObjectInfo, currentPosition,
+                ctx.PlayerActorGameEntity.Transform.Position.Y);
+            yield return obstacleEntity.Transform.MoveAsync(target, FALLING_DURATION);
             SaveCurrentPosition();
 
             yield return ExecuteScriptAndWaitForFinishIfAnyAsync();

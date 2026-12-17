@@ -16,24 +16,13 @@ using UnrealSharp.SharpDemo;
 /// </summary>
 internal sealed class Pal5WeatherView : IDisposable
 {
-    private sealed class Drop
-    {
-        public float X;
-        public float Y;
-        public float Z;
-        public float Phase;
-    }
-
-    private const int MaxDrops = 800;
+    private readonly Pal5Weather _weather = new();
     private readonly AActor _owner;
-    private readonly List<Drop> _drops = new();
     private UStaticMeshComponent? _mesh;
     private readonly List<FTransform> _transforms = new();
     private UTexture2D? _texture;
     private UMaterialInterface? _material;
-    private int _type;
     private int _revision = -1;
-    private float _lastUpdate = -1f;
 
     public Pal5WeatherView(AActor owner) => _owner = owner;
 
@@ -43,46 +32,18 @@ internal sealed class Pal5WeatherView : IDisposable
         {
             _revision = context.WeatherRevision;
             Rebuild(context.WeatherType, context.WeatherCount);
-            _lastUpdate = -1f;
         }
-        if (_material == null || _type <= 0 || _drops.Count == 0) return;
-        if (time - _lastUpdate < 1f / 30f) return;
-        float dt = _lastUpdate < 0f ? 1f / 30f : Math.Min(time - _lastUpdate, 0.1f);
-        _lastUpdate = time;
+        if (_material == null || !_weather.Advance(time, context.WeatherSpeed)) return;
+
         Vector3 direction = look - eye;
         Vector3 forward = direction.LengthSquared() > 1e-8f ? Vector3.Normalize(direction) : Vector3.UnitZ;
         var yaw = Pal5SceneView.Pal5Yaw(forward.X, forward.Z) * MathF.PI / 360f;
         var rotation = new FQuat(0, 0, MathF.Sin(yaw), MathF.Cos(yaw));
         _transforms.Clear();
 
-        foreach (Drop drop in _drops)
+        for (int i = 0; i < _weather.Count; i++)
         {
-            if (_type == 1)
-            {
-                drop.Y -= 1800f * context.WeatherSpeed * dt;
-                drop.X += 260f * context.WeatherSpeed * dt;
-            }
-            else if (_type == 2)
-            {
-                drop.Y -= 180f * context.WeatherSpeed * dt;
-                drop.X += MathF.Sin(time * 0.8f + drop.Phase) * 55f * dt;
-                drop.Z += MathF.Cos(time * 0.6f + drop.Phase) * 35f * dt;
-            }
-            else
-            {
-                drop.Y -= 130f * context.WeatherSpeed * dt;
-                drop.X += MathF.Sin(time * 1.3f + drop.Phase) * 90f * dt;
-                drop.Z += MathF.Cos(time * 0.9f + drop.Phase) * 55f * dt;
-            }
-
-            if (drop.Y < -350f)
-            {
-                drop.Y = 900f + (drop.Phase * 137f % 300f);
-                drop.X = (drop.Phase * 431f % 2400f) - 1200f;
-                drop.Z = (drop.Phase * 613f % 2400f) - 1200f;
-            }
-
-            Vector3 center = eye + new Vector3(drop.X, drop.Y, drop.Z);
+            Vector3 center = eye + _weather[i];
             _transforms.Add(new FTransform(rotation, Pal5SceneView.Pal5ToUnreal(center.X, center.Y, center.Z)));
         }
 
@@ -93,8 +54,8 @@ internal sealed class Pal5WeatherView : IDisposable
         else
         {
             // Local -Y is PAL camera right. Only the transforms move after creation.
-            double size = _type switch { 1 => 2.2, 2 => 9, _ => 13 };
-            double bottom = _type == 1 ? 0 : -size, top = _type == 1 ? 90 : size;
+            double size = _weather.Type switch { 1 => 2.2, 2 => 9, _ => 13 };
+            double bottom = _weather.Type == 1 ? 0 : -size, top = _weather.Type == 1 ? 90 : size;
             var quad = URuntimeStaticMeshLibrary.BuildStaticMesh(
                 new FVector[] { new(0, size, bottom), new(0, -size, bottom), new(0, size, top), new(0, -size, top) },
                 new[] { 0, 2, 1, 1, 2, 3 },
@@ -115,32 +76,16 @@ internal sealed class Pal5WeatherView : IDisposable
     private void Rebuild(int type, int count)
     {
         DisposeMesh();
-        _drops.Clear();
-        _type = Math.Clamp(type, 0, 3);
-        if (_type == 0) return;
+        if (int.TryParse(Environment.GetEnvironmentVariable("PAL5_WEATHER_COUNT"), out int configured))
+            count = Math.Clamp(configured, 16, Pal5Weather.MaxDrops);
+        _weather.Reset(type, count);
+        if (_weather.Count == 0) return;
 
-        int dropCount = Environment.GetEnvironmentVariable("PAL5_WEATHER_COUNT") is string countText &&
-                 int.TryParse(countText, out int configured)
-            ? Math.Clamp(configured, 16, MaxDrops)
-            : Math.Clamp(count, 0, MaxDrops);
-        if (dropCount == 0) return;
-        for (int i = 0; i < dropCount; i++)
-        {
-            float t = i * 0.618034f;
-            _drops.Add(new Drop
-            {
-                X = (t * 2400f % 2400f) - 1200f,
-                Y = (i * 137f % 1200f) - 300f,
-                Z = ((i * 613f + 211f) % 2400f) - 1200f,
-                Phase = (i * 0.37f) % (MathF.PI * 2f),
-            });
-        }
-
-        _texture = UPal3AssetHelper.CreateMippedTextureFromRgba(64, 64, BuildTexture(_type));
+        _texture = UPal3AssetHelper.CreateMippedTextureFromRgba(64, 64, BuildTexture(_weather.Type));
         if (_texture == null) return;
         _material = Pal5SurfaceMaterial.Create("translucent", _texture);
         UnrealSharp.Log.UnrealLogger.Log("Pal5",
-            $"[pal5] weather type={_type} drops={_drops.Count}");
+            $"[pal5] weather type={_weather.Type} drops={_weather.Count}");
     }
 
     private static byte[] BuildTexture(int type)
@@ -195,7 +140,7 @@ internal sealed class Pal5WeatherView : IDisposable
     public void Dispose()
     {
         DisposeMesh();
-        _drops.Clear();
+        _weather.Reset(0, 0);
         _revision = -1;
     }
 }

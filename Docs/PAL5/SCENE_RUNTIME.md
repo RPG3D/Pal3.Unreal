@@ -43,7 +43,7 @@
 ### 手动移动、脚本采高与镜头
 
 - 本传移动状态初始化 0x7BA8C0、0x7BA950 读取同一角色倍率，步行和跑步基值分别为 40、100。目标点移动 0x7BB430、0x7BB4E0 同样使用这两档。角色初始化 0x7A6FD0 设倍率 1。已核对的本传脚本中，雪石路 `xueshilu.lua` 设置 1.2。这里是静态推导，未对原版实机计时。移植版按手感取本传满杆 120，前传仍为 165。手动移动按杆量线性缩放，超过 0.6 播放跑步。脚本 NPC 速度独立：`npc.SetSpeed(handle, value)` 在原版 CCharacter +0x408（`sub_7DFEA0`）保存原始倍率（默认 1），目标点移动的步行/跑步状态再乘 40/100（`sub_7BB430`/`sub_7BB4E0`）；移植版 `Speed` 同样是倍率，步行=40×倍率、跑步/FloatTo=100×倍率，巡逻按步行速度。此前移植误把 `SetSpeed` 乘 60 且默认速度写成 90，导致 NPC 约为原版 1.5–2.25 倍速，2026-12-14 已按原版反汇编修正。
-- 不指定 Y 的脚本定位在有通行网格的室外，补查 CTR 朝上的 kind 2 支撑面。移动中按脚下高度逐步取样，避免从桥底线性插值到岸上。室内保留 DFF 地板，浮空与显式三维坐标独立。初次定位时重叠可行走层仍可能选错楼层。
+- 室外脚本只给 XZ 时，若通行网格明确拒绝该点则沿用地形高度，否则补查 CTR 朝上的 kind 2 支撑面。缺少可读网格且初次定位垂直探测落空时，用 16、32、48 半径的八方向邻点补查。移动中按脚下高度逐步取样，避免从桥底线性插值到岸上。室内保留 DFF 地板，浮空与显式三维坐标独立。初次定位时重叠可行走层仍可能选错楼层。
 - [跟随镜头](../../Script/Pal5.Frontend/Pal5SceneView.Camera.cs) 用 CTR、树冠卡片范围和植被模型的局部空间三角形检测遮挡，复用 `StaticBvh`。收缩和回拉都做指数过渡（拉近 4.5/s、拉远 1.6/s，参数取自仙剑四的跟随臂；遮挡出现后保持 0.4s 才允许回拉，避免树干、树冠边缘抖动导致镜头抽动）。不回写 Lua 相机或改变移动方向。树叶范围未精确采样风摆和纹理透明度。GameHost 的 `camera-avoid off/on` 可同机位对比，`arm` 为实际距离比例，`clear` 为未缓动的碰撞安全值（`arm` 与 `clear` 的差即为过渡中的量）。`status` 的 `eye/look` 是未经避障处理的逻辑镜头。
 
 ### 特效节点的时序（蝴蝶）
@@ -86,7 +86,9 @@
 
 ### 剧情点 loading 与快照直读
 
-- **嵌入的任务更新快照**：`Pal5GameData.StorySnapshots` 从嵌入资源 `Resources/StorySnapshots/{GameId}.json.gz` 读取 `Pal5.Cli story --snapshots` 录制的快照（本传 139 条、前传 198 条），每条经 `Pal5Save.Parse` 校验并作为带 `Snapshot` 的 `Pal5StoryPoint`；`check-snapshots` 对本传 139/139、前传 198/198 逐条执行 `FromSave` 并将结果重新 `CaptureSave` 对比旗标/物品/主控/角色/事件/已执行脚本。旧的手写 48/4 剧情点数组与 `Pal5StoryPoint.For` 已删除，菜单只使用采集目录；资源缺失或损坏时菜单无法打开并写入错误日志，不回退旧数据。`check-saves` 同样校验嵌入目录，包含回归点存在性断言、一条恢复后继续下一段的冒烟测试，以及 `ValidateSnapshot` 对主控/全员位置朝向、NPC、事件参数、相机、天气/音乐/旗标/物品/已执行脚本的完整往返比对；`check-snapshots` 拒绝空快照文件；`story --snapshots x.json.gz` 可直接生成嵌入资源格式。
+- **任务更新快照**。游戏菜单通过 Pal5GameData.StorySnapshots 加载内嵌的 `Resources/StorySnapshots/{GameId}.json.gz`。本传 139 条，前传 198 条。缺失或损坏时记录错误，不回退手写目录。
+- **外部录制文件**。`check-snapshots <文件>` 支持 JSON 和 gzip，拒绝空目录。旧版与新版快照可能同为 v2。校验器用输入快照和原版地图独立计算允许迁移的位置，再与读档后重新捕获的结果精确比较。仅修正可识别的地面占位和原点编队，模型、朝向、相机、事件、旗标等字段仍按原值检查。
+- **内嵌目录**。`story --snapshots x.json.gz` 在写出前调用同一套位置归一化逻辑。`check-saves` 对内嵌目录保持严格往返比较，原始位置需要修正时应当报错。抽查可选本传 48（高度）、120（队长交接）和前传 58（负高度占位）。
 - **点击立即 loading 并直读**：`StartDirectStory` 对带快照的条目先 `ClosePause()` 并创建目标地图 `Pal5LoadingScreen`（z-order 240、无取消按钮），再通过 `Pal5StoryController.Restore` 直接恢复完整存档；成功则 `ShowRestoredScene()` 复用同一 loading 进入场景构建（0–90%，角色 90–99%，`SetProgress` 每次最多推进 6%），失败则关闭 loading、恢复剧情列表并显示错误。该路径不运行任何 Lua 重放，也不受默认选项重建影响；剧情点没有回放回退路径。UE `-game` 实测（`Pal5Snapshots/verify_snapshot_direct.py`）：前传菜单第 3 条（夏侯府 flag 14/quest 503）选中后 0.26s 状态为 `loading=1` 且目标地图/旗标已恢复，5.57s 场景完成，队伍 1/NPC 35 与快照一致；本传第 3 条（猿啼峰 flag 7/quest 507）0.30s 进入 loading、2.47s 完成，队伍 2/NPC 3 一致；两边目标地图的 `loading screen map=` 日志均只有一次，证明 `BeginSceneLoad` 复用了准备期的 loading 界面。
 - **菜单输入**。非编辑器环境的 FName 可能复用全局名称表中的大小写，例如 `slot_1` 显示为 `Slot_1`。暂停菜单在触摸与 RC 共用的 `Pal5MenuController.Dispatch` 中统一转小写。标题、HUD 和对话也忽略按钮 ID 大小写。`Slate.JsonWidget.LogTouch 1` 仅输出点中行的判定和按钮 ID，默认关闭。
 - **NPC 交互状态**。存档与剧情快照记录 `npc.Disable` 的结果，旧存档缺字段时沿用原来的可交互默认值，避免重放有副作用的初始化脚本。更新采集资源时跑完整的 `story --snapshots` 和 `check-saves`，后者比对序列化后的 Disabled 字段。

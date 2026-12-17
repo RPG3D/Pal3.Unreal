@@ -150,6 +150,7 @@ namespace Pal3.Game.GamePlay
             {
                 CorrelationId = correlationId,
                 InitObjectId = sceneObject.ObjectInfo.Id,
+                Chain = new(sceneObject.ObjectInfo.Id),
                 PlayerActorGameEntity = _playerActorGameEntity,
                 CurrentScene = _sceneManager.GetCurrentScene(),
                 StartedByPlayer = startedByPlayer,

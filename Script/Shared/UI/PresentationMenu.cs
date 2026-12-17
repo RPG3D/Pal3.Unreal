@@ -8,7 +8,6 @@ namespace ManagedSharpDemo;
 
 internal sealed class PresentationMenu : IDisposable
 {
-    private const float Step = 0.1f;
     private const string LayoutPath = MenuLayouts.LayoutFolder + "Pal4PresentationMenu.json";
     private const string MobileScale = "r.MobileContentScaleFactor";
     private const string DesktopAA = "r.AntiAliasingMethod";
@@ -79,16 +78,7 @@ internal sealed class PresentationMenu : IDisposable
 
     private bool HandleAudioAction(string action)
     {
-        switch (action)
-        {
-            case "pal4_audio_bgm_minus": _settings.BgmVolume -= Step; break;
-            case "pal4_audio_bgm_plus": _settings.BgmVolume += Step; break;
-            case "pal4_audio_voice_minus": _settings.VoiceVolume -= Step; break;
-            case "pal4_audio_voice_plus": _settings.VoiceVolume += Step; break;
-            default: return false;
-        }
-
-        _settings.Clamp();
+        if (!_settings.Adjust(action)) return false;
         RefreshAudio();
         _audioChanged();
         return true;
@@ -105,24 +95,17 @@ internal sealed class PresentationMenu : IDisposable
             return "ok";
         }
 
-        (string? variable, int value) = action switch
+        if (PresentationAction.Parse(action, _mobile) is not { } choice) return null;
+        int value = choice.Value;
+        string variable = choice.Option switch
         {
-            "pal4_presentation_scale_1" when _mobile => (MobileScale, 1),
-            "pal4_presentation_scale_2" when _mobile => (MobileScale, 2),
-            "pal4_presentation_aa_off" => (DesktopAA, 0),
-            "pal4_presentation_aa_fxaa" => (DesktopAA, 1),
-            "pal4_presentation_aa_taa" => (DesktopAA, 2),
-            "pal4_presentation_shadows_off" => (DynamicShadows, 0),
-            "pal4_presentation_shadows_on" => (DynamicShadows, 1),
-            "pal4_presentation_inset_off" when _mobile => (InsetShadows, 0),
-            "pal4_presentation_inset_on" when _mobile => (InsetShadows, 1),
-            "pal4_presentation_fps_30" => (FrameRateLimit, 30),
-            "pal4_presentation_fps_60" => (FrameRateLimit, 60),
-            "pal4_presentation_fps_90" => (FrameRateLimit, 90),
-            _ => (null, 0)
+            PresentationOption.MobileScale => MobileScale,
+            PresentationOption.AntiAliasing => DesktopAA,
+            PresentationOption.DynamicShadows => DynamicShadows,
+            PresentationOption.InsetShadows => InsetShadows,
+            PresentationOption.FrameRateLimit => FrameRateLimit,
+            _ => throw new ArgumentOutOfRangeException(nameof(action))
         };
-        if (variable == null) return null;
-
         bool applied = variable == FrameRateLimit ? TrySetFrameRate(value) : TrySetGraphicsVariable(variable, value);
         _widget.SetElementText("pal4_presentation_status", applied
             ? "图形设置即时应用，仅本次运行有效"

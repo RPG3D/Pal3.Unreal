@@ -39,19 +39,9 @@ namespace Pal3.Game.Scene.SceneObjects
     {
         private const float MAX_INTERACTION_DISTANCE = 2f;
 
-        private readonly Dictionary<int, int> _deskIdToRequiredItemIdMap = new()
-        {
-            [20] = 6657,
-            [21] = 6659,
-            [22] = 6658,
-        };
-
-        private readonly InventoryManager _inventoryManager;
-
         public PaperweightDeskObject(ScnObjectInfo objectInfo, GameScene owner)
             : base(objectInfo, owner)
         {
-            _inventoryManager = Owner.Story.Inventory;
         }
 
         public override bool IsDirectlyInteractable(float distance)
@@ -65,25 +55,9 @@ namespace Pal3.Game.Scene.SceneObjects
 
         public override IEnumerator InteractAsync(InteractionContext ctx)
         {
-            if (!_deskIdToRequiredItemIdMap.TryGetValue(ObjectInfo.Id, out int requiredItemId)) yield break;
-
-            if (_inventoryManager.HaveItem(requiredItemId))
-            {
-                if (!IsInteractableBasedOnTimesCount()) yield break;
-
-                Owner.Story.Execute(new ActorStopActionAndStandCommand(ActorConstants.PlayerActorVirtualID));
-                Owner.Story.Execute(new PlayerActorLookAtSceneObjectCommand(ObjectInfo.Id));
-                Owner.Story.Execute(new ActorPerformActionCommand(ActorConstants.PlayerActorVirtualID,
-                        ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.Check], 1));
-
-                yield return CoroutineYieldInstruction.WaitForSeconds(0.8f); // Wait for actor animation to finish
-
-                yield return ActivateOrInteractWithObjectIfAnyAsync(ctx, ObjectInfo.LinkedObjectId);
-            }
-            else
-            {
-                Owner.Story.Execute(new UIDisplayNoteCommand("还没有找到合适的东西"));
-            }
+            if (!Owner.Story.PlacePaperweight(SceneInfo, ref ObjectInfo)) yield break;
+            yield return CoroutineYieldInstruction.WaitForSeconds(0.8f);
+            yield return ActivateOrInteractWithObjectIfAnyAsync(ctx, ObjectInfo.LinkedObjectId);
         }
     }
 }

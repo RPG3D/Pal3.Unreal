@@ -25,6 +25,7 @@ sealed class RaftTest : IPal3ScriptHost
     private TileCoord _tile;
     private int _layer;
     private double _clock;
+    private bool _deniedEntry;
     private readonly Dictionary<int, SceneTrigger> _triggers = [];
     private readonly HashSet<int> _active = [];
 
@@ -50,6 +51,19 @@ sealed class RaftTest : IPal3ScriptHost
             Read<SceFile>(FileConstants.WorldMapSceFileVirtualPath), new Dictionary<int, Pal3.Core.DataReader.Gdb.GameItemInfo>());
         story.StartCheckpoint(_session.Stories.Labels[0]);
         WaitForControl("b");
+        // SCN door 13 starts 194, which calls the refusal path 185.
+        var door = _scene.ObjectInfos.Single(o => o.Type == SceneObjectType.Door && o.ScriptId == 194);
+        if (!_active.Contains(door.Id)) throw new Exception("Inactive entrance");
+        var rect = door.TileMapTriggerRect;
+        var gate = new SceneTrigger(rect, door.LayerIndex, SceneTrigger.EnabledAt(door, _clock));
+        if (gate.Visit(new(rect.Left, rect.Top), door.LayerIndex, false, _clock + 1.1) != Crossing.Enter ||
+            !story.TryEnterTrigger(_scene.SceneInfo, ref door)) throw new Exception("Door entry");
+        story.RunObjectScript(door);
+        Pump(() => story.Dialogue.Text.Length > 0);
+        if (!story.Dialogue.Text.Contains("竹林")) throw new Exception("Missing Jing Tian refusal");
+        _session.Input.RequestContinue();
+        WaitForControl("b");
+        if (!_deniedEntry) throw new Exception("Did not execute refusal path 185");
         if (story.TryMoveTo(_map, _layer, new(75, 346), true)) throw new Exception("Blocked tile accepted");
         Cross(new(81, 357), 287, 1, "b");
         Cross(new(81, 357), 287, 0, "x");
@@ -114,6 +128,7 @@ sealed class RaftTest : IPal3ScriptHost
                 _tile = new(pos.TileXPosition, pos.TileYPosition);
                 break;
             case ActorPathToCommand path when path.ActorId == Story.Player.GetPlayerActorId():
+                _deniedEntry |= Story.Scripts.IsScriptScheduled(185);
                 foreach (var point in _map.FindPathToTilePositionThreadSafe(_tile, new(path.TileXPosition, path.TileYPosition), _layer, []))
                 {
                     _tile = point;
@@ -134,8 +149,8 @@ sealed class RaftTest : IPal3ScriptHost
         foreach (ref var obj in _scene.ObjectInfos.AsSpan())
         {
             if (!_active.Contains(obj.Id) || !_triggers.TryGetValue(obj.Id, out var trigger) ||
-                trigger.Visit(_tile, _layer, false, _clock) != Crossing.Enter || !Story.TryConsumeUse(_scene.SceneInfo, ref obj)) continue;
-            Story.Execute(new ScriptExecuteCommand((int)obj.ScriptId));
+                trigger.Visit(_tile, _layer, false, _clock) != Crossing.Enter || !Story.TryEnterTrigger(_scene.SceneInfo, ref obj)) continue;
+            Story.RunObjectScript(obj);
             return true;
         }
         return false;

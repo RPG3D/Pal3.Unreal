@@ -4,11 +4,52 @@ using Pal4.Core.AngelScript;
 using Pal4.Core.Archive;
 using Pal4.Core.Game;
 using Pal4.Core.UI;
+using Pal.UI;
 
 internal static class Pal4DecisionChecks
 {
     public static void Run(Action<bool, string> check)
     {
+        var stick = new TouchStickState();
+        check(!stick.Poll(1, new(250, 0), true) && !stick.Poll(1, default, false) && !stick.Active,
+            "dragging into a stick zone does not capture a held pointer");
+        stick.Poll(2, new(10, 10), true);
+        stick.Poll(2, new(370, 10), false);
+        stick.Release(1);
+        check(stick.Active && stick.Value == Vector2.UnitX, "stick clamps and ignores another finger");
+        stick.Cancel();
+        stick.Poll(2, default, false);
+        check(!stick.Active && stick.Value == default, "no stale movement after menu");
+        var levels = AudioLevels.Parse<AudioLevels>("{");
+        check(levels.Adjust("pal4_audio_bgm_minus") && levels.BgmVolume == 0.9f &&
+              AudioLevels.Parse<AudioLevels>(levels.Serialize()).VoiceVolume == 1 &&
+              !levels.Adjust("pal4_audio_close"), "audio actions and fallback settings");
+        check(PresentationAction.Parse("pal4_presentation_scale_2", false) == null &&
+              PresentationAction.Parse("pal4_presentation_scale_2", true)?.Value == 2 &&
+              PresentationAction.Parse("pal4_presentation_fps_90", false)?.Value == 90,
+              "presentation capabilities");
+        var music = new MusicEnvelope();
+        music.Start(0.5f);
+        music.Fade(true, 200);
+        music.Advance(0.1f);
+        check(music.Volume(0.5f) == 0.125f && music.Volume(1, true) == 0, "mix while fading");
+        music.Advance(0.1f);
+        check(!music.Fading && !music.Stopped && music.Volume(1) == 0.5f, "fade ends once");
+        music.Fade(false, 100);
+        music.Advance(0.1f);
+        check(music.Stopped && music.Volume(0) == 0, "fade-out ends even while muted");
+
+        string[] choices = ["一", "二", "三", "四", "五"];
+        int size = Pal3ChoiceLayout.PageSize(choices.Length, 720, true);
+        var page = JsonNode.Parse(Pal3ChoiceLayout.Build(choices, 1, size, true))!;
+        var rows = page["root"]!["children"]![0]!["child"]!["children"]!.AsArray();
+        check(size == 3 && rows[0]!["id"]!.GetValue<string>() == "3" &&
+              rows[^1]!["id"]!.GetValue<string>() == "previous", "PAL3 choices keep global IDs");
+        var strip = JsonNode.Parse(Pal5ChoiceLayout.Build("请选择", choices, 1280))!;
+        rows = strip["root"]!["children"]![0]!["child"]!["children"]!.AsArray();
+        check(rows.Count == 4 && rows[3]!["id"]!.GetValue<string>() == "pal5_dialog_option_2",
+            "PAL5 choice strip keeps retail option limit and action IDs");
+
         var dialogs = new Pal4ScriptDialogs();
         dialogs.AddChoice("继续"); dialogs.AddChoice("离开"); dialogs.SetDefaultIndex(1);
         var prompt = dialogs.Begin(Pal4PromptKind.Selection, "请选择", new Vector2(0.5f));

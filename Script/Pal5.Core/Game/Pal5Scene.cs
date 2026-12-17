@@ -103,13 +103,26 @@ namespace Pal5.Core.Game
         public float ActorHeightAt(float x, float z, float? feet = null)
         {
             float terrain = HeightAt(x, z);
-            if (IndoorFloor != null || WalkGrid?.Allows(new(x, z)) != true) return terrain;
+            if (IndoorFloor != null || WalkGrid is { } grid && !grid.Allows(new(x, z))) return terrain;
             // For a moving character restrict the probe to the current step
             // so crossing under a platform doesn't jump up to the floor above.
             float top = feet.HasValue ? feet.Value + 10f : float.Max(terrain, 0) + 10000f;
             if (top > terrain && CollisionMesh.Trace(new(x, top, z), new(x, terrain, z),
                     out var hit, Walkable))
                 return hit.Position.Y;
+            // Some outdoor maps only have a CTR deck above placeholder terrain.
+            // Bridge tiny gaps for scripted XZ spawns, never for a moving actor.
+            if (!feet.HasValue && WalkGrid == null && CollisionMesh.Count > 0)
+            {
+                for (int radius = 16; radius <= 48; radius += 16)
+                for (int i = 0; i < 8; ++i)
+                {
+                    var (sin, cos) = MathF.SinCos(i * MathF.PI / 4);
+                    float nx = x + cos * radius, nz = z + sin * radius;
+                    if (CollisionMesh.Trace(new(nx, top, nz), new(nx, terrain, nz), out var near, Walkable))
+                        return near.Position.Y;
+                }
+            }
             return terrain;
         }
 

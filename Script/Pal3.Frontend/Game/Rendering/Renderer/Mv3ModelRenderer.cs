@@ -225,7 +225,7 @@ namespace Pal3.Game.Rendering.Renderer
                 return;
             }
 
-            StaticMeshRenderer.SampleMv3Vertices(mv3Mesh, 0, 0, 0,
+            Runtime.Mv3Pose.Sample(mv3Mesh, 0, 0, 0,
                 _renderMeshComponents[index].MeshDataBuffer.VertexBuffer);
 
             Mesh renderMesh = meshRenderer.Render(
@@ -508,7 +508,7 @@ namespace Pal3.Game.Rendering.Renderer
                 }
 
                 Vector3[] vertices = meshComponent.MeshDataBuffer.VertexBuffer;
-                StaticMeshRenderer.SampleMv3Vertices(_meshes[i], currentFrame, nextFrame, influence, vertices);
+                Runtime.Mv3Pose.Sample(_meshes[i], currentFrame, nextFrame, influence, vertices);
                 meshComponent.Mesh.SetVertices(vertices);
                 meshComponent.Mesh.RecalculateBounds();
             }

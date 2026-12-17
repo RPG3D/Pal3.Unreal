@@ -19,8 +19,6 @@ namespace Pal3.Game.Scene.SceneObjects
 
     public sealed class WaterSurfaceObject : SceneObject
     {
-        private const float WATER_ANIMATION_DURATION = 3f;
-        private const float WATER_DESCEND_HEIGHT = 4f;
 
         public WaterSurfaceObject(ScnObjectInfo objectInfo, GameScene owner)
             : base(objectInfo, owner)
@@ -38,12 +36,9 @@ namespace Pal3.Game.Scene.SceneObjects
             PlaySfxIfAny();
 
             UETransform transform = GetGameEntity().Transform;
-            Vector3 finalPosition = transform.Position;
-            finalPosition += new Vector3(0f, -WATER_DESCEND_HEIGHT, 0f);
-
-            yield return transform.MoveAsync(finalPosition,
-                WATER_ANIMATION_DURATION,
-                AnimationCurveType.Sine);
+            var motion = MechanismRoutes.Water(ObjectInfo, transform.Position.Y);
+            yield return transform.MoveAsync(transform.Position with { Y = motion.Height },
+                motion.Seconds, AnimationCurveType.Sine);
 
             ChangeAndSaveActivationState(false);
         }
@@ -51,7 +46,6 @@ namespace Pal3.Game.Scene.SceneObjects
 
     public sealed class WaterSurfaceRoadBlockerObject : SceneObject
     {
-        private const float WATER_ANIMATION_DURATION = 4f;
 
 
         public WaterSurfaceRoadBlockerObject(ScnObjectInfo objectInfo, GameScene owner)
@@ -77,15 +71,11 @@ namespace Pal3.Game.Scene.SceneObjects
         {
             if (!IsInteractableBasedOnTimesCount()) yield break;
 
-            GameEntity waterSurfaceGameEntity = GetGameEntity();
-            Vector3 finalPosition = waterSurfaceGameEntity.Transform.Position;
-            finalPosition.Y = ((float)ObjectInfo.Parameters[0]).ToEngineYPosition();
-
+            var transform = GetGameEntity().Transform;
+            var motion = MechanismRoutes.Water(ObjectInfo, transform.Position.Y);
             PlaySfx("wc007");
-
-            yield return waterSurfaceGameEntity.Transform.MoveAsync(finalPosition,
-                WATER_ANIMATION_DURATION,
-                AnimationCurveType.Sine);
+            yield return transform.MoveAsync(transform.Position with { Y = motion.Height },
+                motion.Seconds, AnimationCurveType.Sine);
 
             ChangeAndSaveActivationState(false);
         }

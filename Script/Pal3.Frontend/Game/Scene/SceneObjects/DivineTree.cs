@@ -30,36 +30,20 @@ namespace Pal3.Game.Scene.SceneObjects
     {
         private StandingPlatformController _platformController;
 
-        private readonly SceneStateManager _sceneStateManager;
 
         public DivineTreeFlowerObject(ScnObjectInfo objectInfo, GameScene owner)
             : base(objectInfo, owner)
         {
-            _sceneStateManager = Owner.Story.SceneState;
         }
 
         public override GameEntity Activate(GameResourceProvider resourceProvider, Color tintColor)
         {
             if (IsActivated) return GetGameEntity();
 
-            bool isFlowerInOpenState;
-
-            // The flower object state is controlled by the master flower located
-            // in the scene m16 4
-            if (_sceneStateManager.TryGetSceneObjectStateOverride(
-                    "m16", "4", 22, out SceneObjectStateOverride state) &&
-                state.SwitchState == 1)
-            {
-                isFlowerInOpenState = false;
-                ModelFileVirtualPath = ModelFileVirtualPath.Replace("1.pol", "2.pol",
-                    StringComparison.OrdinalIgnoreCase);
-            }
-            else
-            {
-                isFlowerInOpenState = true;
-                ModelFileVirtualPath = ModelFileVirtualPath.Replace("2.pol", "1.pol",
-                    StringComparison.OrdinalIgnoreCase);
-            }
+            bool isFlowerInOpenState = Owner.Story.FlowersOpen;
+            ModelFileVirtualPath = isFlowerInOpenState
+                ? ModelFileVirtualPath.Replace("2.pol", "1.pol", StringComparison.OrdinalIgnoreCase)
+                : ModelFileVirtualPath.Replace("1.pol", "2.pol", StringComparison.OrdinalIgnoreCase);
 
             GameEntity sceneObjectGameEntity = base.Activate(resourceProvider, tintColor);
 
@@ -172,30 +156,8 @@ namespace Pal3.Game.Scene.SceneObjects
 
         public override IEnumerator InteractAsync(InteractionContext ctx)
         {
-            int upperLevelScriptId = ObjectInfo.Parameters[0];
-            int lowerLevelScriptId = ObjectInfo.Parameters[1];
-            bool? shouldGoUp;
-            if (ActivePal3.IsPal3A) shouldGoUp = upperLevelScriptId == 1;
-            else
-            {
-                shouldGoUp = null;
-
-                if (upperLevelScriptId == ScriptConstants.InvalidScriptId)
-                {
-                    shouldGoUp = false;
-                }
-                if (lowerLevelScriptId == ScriptConstants.InvalidScriptId)
-                {
-                    shouldGoUp = true;
-                }
-
-                if (!shouldGoUp.HasValue)
-                {
-                    shouldGoUp = (PlayerActorId) ctx.PlayerActorGameEntity.GetComponent<ActorController>().GetActor().Id is
-                        PlayerActorId.JingTian or PlayerActorId.XueJian;
-                }
-            }
-
+            var actor = (PlayerActorId)ctx.PlayerActorGameEntity.GetComponent<ActorController>().GetActor().Id;
+            var portal = Owner.Story.DivinePortal(ObjectInfo, actor);
             GameEntity portalEntity = GetGameEntity();
             Vector3 platformPosition = _platformController.Transform.Position;
             Vector3 actorStandingPosition = new(
@@ -208,7 +170,7 @@ namespace Pal3.Game.Scene.SceneObjects
             yield return actorMovementController.MoveDirectlyToAsync(actorStandingPosition, 0, true);
 
             Vector3 finalPosition = portalEntity.Transform.Position;
-            finalPosition.Y += shouldGoUp.Value ? 10f : -10f;
+            finalPosition.Y += portal.Rise;
 
             yield return portalEntity.Transform.MoveAsync(finalPosition,
                 MOVEMENT_ANIMATION_DURATION,
@@ -216,15 +178,8 @@ namespace Pal3.Game.Scene.SceneObjects
 
             yield return null;
 
-            if (!ActivePal3.IsPal3A)
-            {
-                Owner.Story.Execute(new ScriptExecuteCommand(shouldGoUp.Value ? upperLevelScriptId : lowerLevelScriptId));
-            }
-            else
-            {
-                ExecuteScriptIfAny();
-            }
-
+            if (portal.Script != ScriptConstants.InvalidScriptId)
+                Owner.Story.Execute(new ScriptExecuteCommand(portal.Script));
             _isInteractionInProgress = false;
         }
 

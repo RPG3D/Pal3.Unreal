@@ -258,7 +258,8 @@ internal sealed class Pal5ActorView : IDisposable
         Vector2 facing = actor.Facing;
         if (_facing != facing)
         {
-            _owner.SetActorRotation(new FRotator(0, Pal5SceneView.Pal5Yaw(facing.X, facing.Y), 0));
+            _owner.SetActorRotation(new FRotator(0, Pal5SceneView.Pal5Yaw(facing.X, facing.Y)
+                - Pal5ActorModel.YawOffsetDegrees(_model.Path), 0));
             _facing = facing;
         }
     }

@@ -106,44 +106,12 @@ namespace Pal3.Game.GamePlay
 
         private string GetMovementSfxName(ActorActionType movementAction)
         {
-            if (movementAction is not (ActorActionType.Walk or ActorActionType.Run)) return string.Empty;
-
-            if (!ActivePal3.IsPal3A)
-            {
-                string sfxPrefix = movementAction == ActorActionType.Walk ?
-                    AudioConstants.MainActorWalkSfxNamePrefix : AudioConstants.MainActorRunSfxNamePrefix;
-
-                Tilemap tileMap = _sceneManager.GetCurrentScene().GetTilemap();
-                if ((_story.Player.LastKnownPosition.HasValue &&
-                     _story.Player.LastKnownLayerIndex.HasValue) &&
-                    tileMap.TryGetTile(_story.Player.LastKnownPosition.Value,
-                        _story.Player.LastKnownLayerIndex.Value, out NavTile tile))
-                {
-                    return tile.FloorType switch
-                    {
-                        FloorType.Grass => sfxPrefix + 'b',
-                        FloorType.Snow => sfxPrefix + 'c',
-                        FloorType.Sand => sfxPrefix + 'd',
-                        _ => sfxPrefix + 'a'
-                    };
-                }
-                else
-                {
-                    return sfxPrefix + 'a';
-                }
-            }
-            else
-            {
-                if (movementAction == ActorActionType.Walk)
-                {
-                    return AudioConstants.MainActorWalkSfxName;
-                }
-                else
-                {
-                    return _playerActor.Id == (int)PlayerActorId.WangPengXu ?
-                        AudioConstants.WangPengXuFlySfxName : AudioConstants.MainActorRunSfxName;
-                }
-            }
+            FloorType floor = default;
+            if (!ActivePal3.IsPal3A && _story.Player.LastKnownPosition is { } position &&
+                _story.Player.LastKnownLayerIndex is int layer &&
+                _sceneManager.GetCurrentScene().GetTilemap().TryGetTile(position, layer, out NavTile tile))
+                floor = tile.FloorType;
+            return Pal3Traversal.MovementSound(ActivePal3.Profile, _playerActor.Id, movementAction, floor);
         }
 
         private void UpdatePlayerActorMovementSfx(string playerActorAction)

@@ -40,118 +40,42 @@ namespace Pal3.Game.GamePlay
                 return;
             }
 
-            Vector3 climbableObjectPosition = climbableEntity.Transform.Position;
-            Vector3 climbableObjectFacing = new GameBoxVector3(0f, climbableSceneObject.ObjectInfo.GameBoxYRotation, 0f)
+            var facing = new GameBoxVector3(0, climbableSceneObject.ObjectInfo.GameBoxYRotation, 0)
                 .ToEngineQuaternion() * Vector3.UnitZ;
-
-            Vector3 lowerPosition = climbableObjectFacing.UnitOrZero() * 0.5f + climbableObjectPosition;
-            Vector3 lowerStandingPosition = climbableObjectFacing.UnitOrZero() * 1.5f + climbableObjectPosition;
-            Vector3 upperPosition = -climbableObjectFacing.UnitOrZero() * 0.5f + climbableObjectPosition;
-            Vector3 upperStandingPosition = -climbableObjectFacing.UnitOrZero() * 1.5f + climbableObjectPosition;
-
-            int currentPlayerLayer = _playerActorMovementController.GetCurrentLayerIndex();
-
-            bool climbUp = (command.ClimbUp == 1);
-            float climbableHeight = climbableEntity.GetComponentInChildren<StaticMeshRenderer>()
-                                      .GetRendererBounds().max.Y / 2f; // Half is enough for the animation
-
-            Vector3 playerCurrentPosition = _playerActorGameEntity.Transform.Position;
-            if (command.ClimbUp == 1)
-            {
-                lowerPosition.Y = playerCurrentPosition.Y;
-                lowerStandingPosition.Y = playerCurrentPosition.Y;
-                upperPosition.Y = playerCurrentPosition.Y + climbableHeight;
-                upperStandingPosition.Y = playerCurrentPosition.Y + climbableHeight;
-            }
-            else
-            {
-                lowerPosition.Y = playerCurrentPosition.Y - climbableHeight;
-                lowerStandingPosition.Y = playerCurrentPosition.Y - climbableHeight;
-                upperPosition.Y = playerCurrentPosition.Y;
-                upperStandingPosition.Y = playerCurrentPosition.Y;
-            }
+            float height = climbableEntity.GetComponentInChildren<StaticMeshRenderer>().GetRendererBounds().max.Y / 2f;
+            var route = MechanismRoutes.ScriptClimb(climbableEntity.Transform.Position, facing,
+                _playerActorGameEntity.Transform.Position.Y, _playerActorMovementController.GetCurrentLayerIndex(),
+                height, command.ClimbUp == 1);
 
             WaitUntilCanceled waiter = new();
             _story.Execute(new ScriptRunnerAddWaiterRequest(waiter));
 
-            bool climbAnimationOnly = command.ClimbUp != -1;
-            CoroutineScheduler.Run(PlayerActorMoveToClimbableObjectAndClimbAsync(climbableEntity,
-                climbUp,
-                climbAnimationOnly,
-                climbableHeight,
-                lowerPosition,
-                lowerStandingPosition,
-                upperPosition,
-                upperStandingPosition,
-                currentPlayerLayer,
-                currentPlayerLayer,
-                () => waiter.CancelWait()));
+            CoroutineScheduler.Run(ClimbAsync(climbableEntity, route, command.ClimbUp != -1, waiter.CancelWait));
         }
 
-        public IEnumerator PlayerActorMoveToClimbableObjectAndClimbAsync(
-            GameEntity climbableGameEntity,
-            bool climbUp,
-            bool climbOnly,
-            float climbableHeight,
-            Vector3 lowerPosition,
-            Vector3 lowerStandingPosition,
-            Vector3 upperPosition,
-            Vector3 upperStandingPosition,
-            int lowerLayer,
-            int upperLayer,
-            Action onFinished = null)
+        internal IEnumerator ClimbAsync(GameEntity entity, ClimbRoute route, bool climbOnly, Action? onFinished = null)
         {
-            yield return _playerActorMovementController
-                .MoveDirectlyToAsync(climbUp ? lowerPosition : upperPosition, 0, true);
-
-            _playerActorActionController.PerformAction(climbUp ? ActorActionType.Climb : ActorActionType.ClimbDown);
-
-            Vector3 newPosition = new Vector3(lowerPosition.X, _playerActorGameEntity.Transform.Position.Y, lowerPosition.Z);
-            float objectRotationY = climbableGameEntity.Transform.EulerAngles.Y;
-            Quaternion newRotation = Quaternion.Euler(0f, objectRotationY + 180f, 0f);
-
-            _playerActorGameEntity.Transform.SetPositionAndRotation(newPosition, newRotation);
-
-            if (climbUp)
+            try
             {
-                float currentHeight = 0f;
-                while (currentHeight < climbableHeight)
+                yield return _playerActorMovementController.MoveDirectlyToAsync(route.Entry, 0, true);
+                _playerActorActionController.PerformAction(route.Up ? ActorActionType.Climb : ActorActionType.ClimbDown);
+                var transform = _playerActorGameEntity.Transform;
+                var start = route.Lower with { Y = transform.Position.Y };
+                transform.SetPositionAndRotation(start, Quaternion.Euler(0, entity.Transform.EulerAngles.Y + 180, 0));
+                for (float elapsed = 0; elapsed * ActorConstants.PlayerActorClimbSpeed < route.Height;)
                 {
-                    float deltaHeight = GameClock.DeltaTime * ActorConstants.PlayerActorClimbSpeed;
-                    currentHeight += deltaHeight;
-                    _playerActorGameEntity.Transform.Position += new Vector3(0f, deltaHeight, 0f);
+                    elapsed += GameClock.DeltaTime;
+                    transform.Position = start + Vector3.UnitY * route.HeightAt(elapsed);
                     yield return null;
                 }
-
                 if (!climbOnly)
                 {
-                    _playerActorMovementController.SetNavLayer(upperLayer);
-                    yield return _playerActorMovementController
-                        .MoveDirectlyToAsync(upperStandingPosition, MovementMode.Walk, ignoreObstacle: true);
-                    _playerActorGameEntity.Transform.Position = upperStandingPosition;
+                    _playerActorMovementController.SetNavLayer(route.ExitLayer);
+                    yield return _playerActorMovementController.MoveDirectlyToAsync(route.Exit, MovementMode.Walk, ignoreObstacle: true);
+                    transform.Position = route.Exit;
                 }
             }
-            else
-            {
-                float currentHeight = climbableHeight;
-                while (currentHeight > 0f)
-                {
-                    float deltaHeight = GameClock.DeltaTime * ActorConstants.PlayerActorClimbSpeed;
-                    currentHeight -= deltaHeight;
-                    _playerActorGameEntity.Transform.Position -= new Vector3(0f, deltaHeight, 0f);
-                    yield return null;
-                }
-
-                if (!climbOnly)
-                {
-                    _playerActorMovementController.SetNavLayer(lowerLayer);
-                    yield return _playerActorMovementController
-                        .MoveDirectlyToAsync(lowerStandingPosition, MovementMode.Walk, ignoreObstacle: true);
-                    _playerActorGameEntity.Transform.Position = lowerStandingPosition;
-                }
-            }
-
-            onFinished?.Invoke();
+            finally { onFinished?.Invoke(); }
         }
     }
 }

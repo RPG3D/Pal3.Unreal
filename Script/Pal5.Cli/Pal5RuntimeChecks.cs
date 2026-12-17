@@ -29,6 +29,45 @@ internal static class Pal5RuntimeChecks
 
         var files = new MemoryFiles();
         using var story = new Pal5StoryController(data, files);
+        if (data.Profile == Pal5Profile.Original)
+        {
+            var point = data.StorySnapshots[48].Snapshot!;
+            var old = point with
+            {
+                Players = point.Players.Select(p => p with
+                {
+                    Position = p.Id == 8 ? p.Formation : p.Position with { Y = 0 }
+                }).ToArray(),
+                Npcs = point.Npcs.Select((p, i) => i == 0 ? p with
+                    { Position = p.Position with { Y = 4567 } } : p).ToArray()
+            };
+            string original = old.Serialize();
+            void Validate(bool allowMigration) => Program.ValidateSnapshot(data, 49, old.Map, old.Progress,
+                old.Quest, "legacy deck", old, allowMigration);
+            Validate(true);
+            bool strictRejected = false;
+            try { Validate(false); }
+            catch (InvalidDataException) { strictRejected = true; }
+            Check(strictRejected, "embedded snapshots must already contain corrected positions");
+            story.Restore(old);
+            var restored = story.Context;
+            var migrated = old.NormalizePositions(restored.Scene!);
+            Check(ReferenceEquals(migrated, migrated.NormalizePositions(restored.Scene!)) &&
+                ReferenceEquals(point, point.NormalizePositions(restored.Scene!)), "stable snapshot normalization");
+            var leader = restored.Players[restored.MainPlayerId];
+            Check(leader.Position.Y > 2300 && Vector3.Distance(leader.Position, restored.Players[8].Position) < 100,
+                "legacy elevated deck and stranded member");
+            Check(restored.Npcs[old.Npcs[0].Id].Position.Y == 4567 && restored.CameraEye == old.Eye &&
+                restored.CameraLook == old.Look && original == old.Serialize(), "explicit placements and saved camera");
+            restored.SnapFollowCamera();
+            Check(restored.CameraLook.Y > leader.Position.Y, "follow camera on deck");
+            var swap = data.StorySnapshots[119].Snapshot!;
+            story.Restore(swap with { Players = swap.Players.Select(p => p with
+                { Position = p.Id == 1 ? new Vector3(7782, 0, 1952) : p.Formation }).ToArray() });
+            Check(story.Context.Players.Values.All(p => p.Position.Y > 2100) &&
+                story.Context.Players.Values.Select(p => p.Position).Distinct().Count() == swap.Players.Length,
+                "leader changed while party was at origin");
+        }
         var first = data.StorySnapshots[0].Snapshot!;
         story.Restore(first);
         var context = story.Context;

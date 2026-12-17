@@ -52,9 +52,7 @@ namespace Pal3.Game.Scene.SceneObjects
 
         public override IEnumerator InteractAsync(InteractionContext ctx)
         {
-            if (ObjectInfo.SwitchState == 1) yield break;
-
-            FlipAndSaveSwitchState();
+            if (!Owner.Story.TryOpenOnce(SceneInfo, ref ObjectInfo)) yield break;
 
             PlaySfxIfAny();
 

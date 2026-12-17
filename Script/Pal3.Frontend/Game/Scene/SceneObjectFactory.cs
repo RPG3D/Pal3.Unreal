@@ -62,7 +62,7 @@ namespace Pal3.Game.Scene
                 SceneObjectType.WaterSurfaceRoadBlocker when !sideStory => new WaterSurfaceRoadBlockerObject(obj, scene),
                 SceneObjectType.WishPool when !sideStory => new DisabledSceneObject(obj, scene),
 
-                SceneObjectType.ElementSwitch when sideStory => new ElementSwitchObject(obj, scene),
+                SceneObjectType.ElementSwitch when sideStory => new SwitchObject(obj, scene),
                 SceneObjectType.MushroomBridge when sideStory => new MushroomBridgeObject(obj, scene),
                 SceneObjectType.Paperweight when sideStory => new PaperweightObject(obj, scene),
                 SceneObjectType.PaperweightDesk when sideStory => new PaperweightDeskObject(obj, scene),
@@ -73,7 +73,7 @@ namespace Pal3.Game.Scene
                 SceneObjectType.Teapot when sideStory => new TeapotObject(obj, scene),
                 SceneObjectType.ThreePhaseBridge when sideStory => new ThreePhaseBridgeObject(obj, scene),
                 SceneObjectType.ThreePhaseSwitch when sideStory => new ThreePhaseSwitchObject(obj, scene),
-                SceneObjectType.ToggleSwitch when sideStory => new ToggleSwitchObject(obj, scene),
+                SceneObjectType.ToggleSwitch when sideStory => new SwitchObject(obj, scene),
                 SceneObjectType.WaterSurface when sideStory => new WaterSurfaceObject(obj, scene),
                 _ => null
             };

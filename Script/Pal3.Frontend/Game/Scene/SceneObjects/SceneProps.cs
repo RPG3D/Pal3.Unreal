@@ -48,54 +48,10 @@ namespace Pal3.Game.Scene.SceneObjects
                 }
             }
 
-            if (!ActivePal3.IsPal3A)
+            if (MechanismRoutes.PropCollider(ActivePal3.Profile, SceneInfo, ObjectInfo) is { } sizeOffset)
             {
-                // The general object 18 in M10-5 scene should block player
-                if (ObjectInfo is { Id: 18 } &&
-                    SceneInfo.Is("m10", "5"))
-                {
-                    _meshCollider = sceneObjectGameEntity.Attach(new SceneObjectMeshCollider());
-                }
-                // The general object 15 in M15-2 scene should block player
-                if (ObjectInfo is { Id: 15 } &&
-                    SceneInfo.Is("m15", "2"))
-                {
-                    _meshCollider = sceneObjectGameEntity.Attach(new SceneObjectMeshCollider());
-                }
-                // All general objects (except indicators or object 45 in M22-3)
-                // in M22 scene should block player
-                if (SceneInfo.IsCity("m22") &&
-                    ObjectInfo.Parameters[0] == 0 &&
-                    !(SceneInfo.IsScene("3") && ObjectInfo is { Id: 45 }))
-                {
-                    _meshCollider = sceneObjectGameEntity.Attach(new SceneObjectMeshCollider());
-                }
-                // All general objects (except indicators) in M24 scene should block player
-                if (SceneInfo.IsCity("m24") &&
-                    ObjectInfo.Parameters[0] == 0)
-                {
-                    _meshCollider = sceneObjectGameEntity.Attach(new SceneObjectMeshCollider());
-                }
-            }
-            else
-            {
-                // Object 46 in scene M03-1 should block player
-                if (SceneInfo.Is("m03", "1") && ObjectInfo.Id == 46)
-                {
-                    _meshCollider = sceneObjectGameEntity.Attach(new SceneObjectMeshCollider());
-                }
-                // Object 15 in scene M12-1 should block player
-                if (SceneInfo.Is("m12", "1") && ObjectInfo.Id == 15)
-                {
-                    _meshCollider = sceneObjectGameEntity.Attach(new SceneObjectMeshCollider());
-                    _meshCollider.Init(new Vector3(2.5f, 0f, 0f));
-                }
-                // Object 11 in scene M18-4 should block player
-                if (SceneInfo.Is("m18", "4") && ObjectInfo.Id == 11)
-                {
-                    _meshCollider = sceneObjectGameEntity.Attach(new SceneObjectMeshCollider());
-                    _meshCollider.Init(new Vector3(1f, 0f, 1f));
-                }
+                _meshCollider = sceneObjectGameEntity.Attach(new SceneObjectMeshCollider());
+                if (sizeOffset != Vector3.Zero) _meshCollider.Init(sizeOffset);
             }
 
             return sceneObjectGameEntity;

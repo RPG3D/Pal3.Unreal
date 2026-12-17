@@ -57,11 +57,8 @@ namespace Pal3.Game.Scene.SceneObjects
         {
             GameEntity playerActorGameEntity = ctx.PlayerActorGameEntity;
 
-            Vector3[] waypoints = new Vector3[ObjectInfo.Path.NumberOfWaypoints];
-            for (int i = 0; i < ObjectInfo.Path.NumberOfWaypoints; i++)
-            {
-                waypoints[i] = ObjectInfo.Path.GameBoxWaypoints[i].ToEnginePosition();
-            }
+            Vector3[] waypoints = MechanismRoutes.Path(ObjectInfo.Path);
+            if (waypoints.Length == 0) { _isInteractionInProgress = false; yield break; }
 
             ActorMovementController movementController = playerActorGameEntity.GetComponent<ActorMovementController>();
             movementController.CancelMovement();

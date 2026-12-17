@@ -3,6 +3,7 @@ namespace ManagedSharpDemo;
 using System.Diagnostics;
 using UnrealSharp;
 using Pal5.Core.Game;
+using Pal.UI;
 using UnrealSharp.SharpDemo;
 
 /// <summary>PAL5 BGM and one-shot SFX through the existing UE audio helper.</summary>
@@ -24,11 +25,7 @@ internal sealed class Pal5AudioPlayback : IDisposable
     private float _voiceTail;
     private double _voiceReadMs, _voicePlayMs;
     private int _tick;
-    private float _musicVolume = MusicVolume;
-    private float _musicBase = MusicVolume;
-    private float _musicCurrent;
-    private float _musicRate;
-    private bool _musicStopping;
+    private readonly MusicEnvelope _musicFade = new();
 
     public Pal5AudioPlayback(Pal5GameData data) => _data = data;
 
@@ -40,12 +37,7 @@ internal sealed class Pal5AudioPlayback : IDisposable
         gain = Math.Clamp(gain, 0f, 1f);
         MusicGain = gain;
         if (_loop != 0) UPal3AudioHelper.SetAudioVolume(_loop, _loopGain * gain);
-        _musicVolume = _musicBase * gain;
-        if (_music != 0 && _musicRate <= 0f)
-        {
-            _musicCurrent = _musicVolume;
-            UPal3AudioHelper.SetAudioVolume(_music, _musicCurrent);
-        }
+        if (_music != 0) UPal3AudioHelper.SetAudioVolume(_music, _musicFade.Volume(gain));
     }
 
     public void SetVoiceGain(float gain)
@@ -74,12 +66,8 @@ internal sealed class Pal5AudioPlayback : IDisposable
                    path.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)
             ? WavAudioType
             : MpegAudioType;
-        _musicBase = volume > 0f ? Math.Clamp(volume / 100f, 0f, 1f) : MusicVolume;
-        _musicVolume = _musicBase * MusicGain;
-        _musicCurrent = _musicVolume;
-        _musicRate = 0f;
-        _musicStopping = false;
-        _music = UPal3AudioHelper.PlayAudio(bytes, type, _musicVolume, -1);
+        _musicFade.Start(volume > 0 ? volume / 100 : MusicVolume);
+        _music = UPal3AudioHelper.PlayAudio(bytes, type, _musicFade.Volume(MusicGain), MusicEnvelope.LoopForever);
         UnrealSharp.Log.UnrealLogger.Log("Pal5",
             $"[pal5] music id={id} type={(type == WavAudioType ? "wav" : "mp3")} bytes={bytes.Length} handle={_music}");
     }
@@ -125,17 +113,14 @@ internal sealed class Pal5AudioPlayback : IDisposable
     public void FadeIn(double milliseconds)
     {
         if (_music == 0) return;
-        _musicCurrent = 0f;
-        _musicStopping = false;
-        _musicRate = _musicVolume / MathF.Max((float)milliseconds / 1000f, 0.05f);
+        _musicFade.Fade(true, milliseconds);
         UPal3AudioHelper.SetAudioVolume(_music, 0f);
     }
 
     public void FadeOut(double milliseconds)
     {
         if (_music == 0) return;
-        _musicStopping = true;
-        _musicRate = _musicVolume / MathF.Max((float)milliseconds / 1000f, 0.05f);
+        _musicFade.Fade(false, milliseconds);
     }
 
     public string VoiceStats =>
@@ -210,18 +195,14 @@ internal sealed class Pal5AudioPlayback : IDisposable
 
     public void Tick(float deltaSeconds)
     {
-        if (_musicRate > 0f && _music != 0)
+        if (_music != 0 && _musicFade.Fading)
         {
-            float step = _musicRate * MathF.Min(deltaSeconds, 0.1f);
-            _musicCurrent = _musicStopping
-                ? MathF.Max(0f, _musicCurrent - step)
-                : MathF.Min(_musicVolume, _musicCurrent + step);
-            UPal3AudioHelper.SetAudioVolume(_music, _musicCurrent);
-            if (_musicStopping && _musicCurrent <= 0f)
+            _musicFade.Advance(deltaSeconds);
+            UPal3AudioHelper.SetAudioVolume(_music, _musicFade.Volume(MusicGain));
+            if (_musicFade.Stopped)
             {
                 UPal3AudioHelper.StopAudio(_music);
                 _music = 0;
-                _musicRate = 0f;
             }
         }
 

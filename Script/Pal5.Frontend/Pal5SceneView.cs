@@ -426,7 +426,7 @@ internal sealed partial class Pal5SceneView : IDisposable
                 BuildButterflies(_buildData!);
                 BuildAnimatedProps(_buildData!);
                 _placements.Clear();
-                FinishCameraIndex();
+                _follow.BuildIndex();
                 _buildPhase = BuildPhase.Trees;
             }
             return false;
@@ -772,7 +772,7 @@ internal sealed partial class Pal5SceneView : IDisposable
         if (item == null || !item.FilePath.EndsWith(".dff", StringComparison.OrdinalIgnoreCase)) return true;
         // Butterflies are rebuilt at the end of the object phase as animated
         // deforming meshes; skipping them here avoids a frozen static copy.
-        if (ButterflyFlapPath(item.NormalizedPath) != null) return true;
+        if (Pal5ButterflyGroup.FlapPath(item.NormalizedPath) != null) return true;
         StaticModel? model = LoadModel(data, node.AssetId, item.NormalizedPath);
         if (model == null) return true;
 
@@ -810,7 +810,7 @@ internal sealed partial class Pal5SceneView : IDisposable
         while (_meshPartCursor < model.Sections.Count)
         {
             if (_meshPartCursor > 0 && BudgetSpent(start)) return false;
-            StaticSection source = model.Sections[_meshPartCursor++];
+            Pal5StaticSection source = model.Sections[_meshPartCursor++];
             if (source.Triangles.Length == 0) continue;
             // Beam quads are scaled along their own axes before the DFF frame.
             // Keep their frame until instancing instead of baking it into the mesh.
@@ -948,7 +948,7 @@ internal sealed partial class Pal5SceneView : IDisposable
             ? Vector3.UnitY * (skyHeight ?? 0) - (skyMin + skyMax) * 0.5f
             : Vector3.Zero;
         var sky = new MeshBatch();
-        foreach (StaticSection source in model.Sections)
+        foreach (Pal5StaticSection source in model.Sections)
         {
             var vertices = new List<FVector>(source.Positions.Length);
             var normals = new List<FVector>(source.Positions.Length);
@@ -994,7 +994,7 @@ internal sealed partial class Pal5SceneView : IDisposable
             Matrix4x4 transform = plane.Transform(model.Root);
             UMaterialInterface? material = Pal5SurfaceMaterial.CreateWaterPlane(plane, waves);
             if (material == null) continue;
-            foreach (StaticSection source in model.Sections)
+            foreach (Pal5StaticSection source in model.Sections)
             {
                 var vertices = new List<FVector>(source.Positions.Length);
                 var uv = new List<FVector2D>(source.Positions.Length);
@@ -1068,7 +1068,7 @@ internal sealed partial class Pal5SceneView : IDisposable
                 uv.Add(new FVector2D(section.Uv[i].X, section.Uv[i].Y));
             }
             var tangents = BuildTangents(vertices, normals, uv, section.Triangles);
-            var material = Material(data, path, new StaticSection { Material = section.Material, NormalMap = section.Surface.NormalMap }, rigid: true).Material;
+            var material = Material(data, path, new Pal5StaticSection { Material = section.Material, NormalMap = section.Surface.NormalMap }, rigid: true).Material;
             batch.Add(material, vertices, section.Triangles, uv, normals, tangents);
         }
         if (batch.Sections == 0) return;
@@ -1092,35 +1092,23 @@ internal sealed partial class Pal5SceneView : IDisposable
         var sizes = new List<FVector2D>();
         var motion = new List<FVector2D>();
         var colors = new List<FLinearColor>();
-        var rng = new Random((int)node.Id);
-        float RandomSigned() => 2f * rng.NextSingle() - 1f;
-        float scale = MathF.Abs(node.Scale.Y);
-        foreach (Pal5Spray emitter in emitters)
+        foreach (var drop in Pal5Spray.Sample(node, emitters, transform))
         {
-            Matrix4x4 frame = emitter.Frame * transform;
-            for (int i = 0; i < emitter.Count; i++)
+            int first = vertices.Count;
+            var p = drop.Position;
+            for (int corner = 0; corner < 4; corner++)
             {
-                var offset = new Vector3(RandomSigned(), RandomSigned(), RandomSigned()) * emitter.Box * 0.5f;
-                Vector3 p = Vector3.Transform(offset, frame);
-                float lifetime = emitter.Life + emitter.LifeSpread * RandomSigned();
-                float speed = emitter.Velocity + emitter.Spread * RandomSigned();
-                float phase = rng.NextSingle();
-                int first = vertices.Count;
-                for (int corner = 0; corner < 4; corner++)
-                {
-                    int x = corner & 1, y = corner >> 1;
-                    vertices.Add(new FVector(p.Z, -p.X + x - 0.5f, p.Y + 0.5f - y));
-                    uv.Add(new FVector2D(x, y));
-                    cycle.Add(new FVector2D(phase, lifetime));
-                    // Particle widths stay in world units even on scaled NOD instances.
-                    sizes.Add(new FVector2D(emitter.StartSize, emitter.EndSize));
-                    motion.Add(new FVector2D(speed * scale, emitter.Gravity));
-                    colors.Add(new FLinearColor(1, 1, 1, emitter.Alpha));
-                }
-                indices.AddRange([first, first + 1, first + 2, first + 2, first + 1, first + 3]);
+                int x = corner & 1, y = corner >> 1;
+                vertices.Add(new FVector(p.Z, -p.X + x - 0.5f, p.Y + 0.5f - y));
+                uv.Add(new FVector2D(x, y));
+                cycle.Add(new FVector2D(drop.Phase, drop.Lifetime));
+                sizes.Add(new FVector2D(drop.StartSize, drop.EndSize));
+                motion.Add(new FVector2D(drop.Speed, drop.Gravity));
+                colors.Add(new FLinearColor(1, 1, 1, drop.Alpha));
             }
+            indices.AddRange([first, first + 1, first + 2, first + 2, first + 1, first + 3]);
         }
-        var section = new StaticSection
+        var section = new Pal5StaticSection
         {
             Material = new DffMaterial(uint.MaxValue, emitters[0].Texture, "", "", Array.Empty<RwbsChunk>()),
         };
@@ -1378,7 +1366,7 @@ internal sealed partial class Pal5SceneView : IDisposable
 
             float half = card.HalfSize(node);
             Vector3 center = card.WorldCenter(node, rotation);
-            if (!_titleBuild) _canopy.Add(new Vector4(center, half));
+            if (!_titleBuild) _follow.AddCanopy(center, half);
             Vector3 outward = center - crown + Vector3.UnitY * 20f;
             // Retail VB 11837622 quantizes the two card weights to hundredths.
             uint seed = Hash((uint)(int)center.X, (uint)(int)center.Z, node.Id);
@@ -1456,9 +1444,9 @@ internal sealed partial class Pal5SceneView : IDisposable
         try
         {
             IReadOnlyList<DffClump> clumps = DffReader.Read(bytes);
-            var sections = new List<StaticSection>();
+            var sections = new List<Pal5StaticSection>();
             var cards = new List<Pal5TreeCard>();
-            var beams = new List<StaticSection>();
+            var beams = new List<Pal5StaticSection>();
             var spray = new List<Pal5Spray>();
             Pal5AssetItem item = data.FindAsset(assetId)!;
             Vector3 root = clumps.Count == 1 && clumps[0].Frames.Count > 0
@@ -1507,52 +1495,18 @@ internal sealed partial class Pal5SceneView : IDisposable
                     }
                     if (geometry.TexCoords.Count == 0)
                     {
-                        StaticSection? foliage = BuildFoliageSection(data, geometry, frame);
+                        Pal5StaticSection? foliage = Pal5StaticGeometry.BuildFoliageSection(data, geometry, frame);
                         if (foliage != null) sections.Add(foliage);
                         continue;
                     }
 
-                    var builders = new Dictionary<ushort, SectionBuilder>();
-                    foreach ((ushort a, ushort b, ushort c, ushort materialIndex) in geometry.Triangles)
-                    {
-                        if (materialIndex >= geometry.Materials.Count) continue;
-                        DffMaterial material = geometry.Materials[materialIndex];
-                        if (!builders.TryGetValue(materialIndex, out SectionBuilder? builder))
-                        {
-                            string? normal = Pal5DffSurface.Read(bytes, material, skinned: false).NormalMap;
-                            builder = new SectionBuilder(material, normal);
-                            builders.Add(materialIndex, builder);
-                        }
-
-                        builder.Add(a);
-                        builder.Add(b);
-                        builder.Add(c);
-                    }
-
-                    foreach (SectionBuilder builder in builders.Values)
-                    {
-                        // Confirmed additive light shafts. Do not infer blending from
-                        // low alpha alone: many other tagged meshes are cutouts.
-                        if (builder.Material.TextureName.Equals("zs_guang_01", StringComparison.OrdinalIgnoreCase))
-                            beams.Add(builder.Build(geometry, Matrix4x4.Identity, null, frame));
-                        else
-                            sections.Add(builder.Build(geometry, frame, Pal5UvAnimation.Speed(bytes, builder.Material, tracks),
-                                titleFx: _titleBuild && assetId is 8000 or 7007));
-                    }
-
+                    foreach (var section in Pal5StaticGeometry.BuildSections(bytes, geometry, frame, tracks,
+                                 titleFx: _titleBuild && assetId is 8000 or 7007))
+                        (section.BeamFrame.HasValue ? beams : sections).Add(section);
                 }
             }
 
-            var merged = new Dictionary<(string Texture, string Mask, uint Color, Vector2? Flow, string? Normal), StaticSection>();
-            foreach (StaticSection section in sections)
-            {
-                if (section.Material.TextureName.Length == 0) continue;
-                var key = (section.Material.TextureName, section.Material.AlphaTextureName, section.Material.Color, section.Flow, section.NormalMap);
-                merged[key] = merged.TryGetValue(key, out StaticSection? existing)
-                    ? Merge(existing, section) : section;
-            }
-
-            var model = new StaticModel([.. merged.Values, .. beams], cards, spray, rotor, animated, root);
+            var model = new StaticModel(Pal5StaticGeometry.Combine(sections, beams), cards, spray, rotor, animated, root);
             _models[assetId] = model;
             return model;
 
@@ -1564,89 +1518,6 @@ internal sealed partial class Pal5SceneView : IDisposable
             _models[assetId] = null!;
             return null;
         }
-    }
-
-    private static StaticSection? BuildFoliageSection(Pal5GameData data, DffGeometry geometry, Matrix4x4 frame)
-    {
-        uint? tag = null;
-        float scale = 1f;
-        foreach (DffUserDataArray userData in geometry.UserData)
-        {
-            foreach (string value in userData.Strings)
-            {
-                int at = value.IndexOf("{t", StringComparison.Ordinal);
-                if (at >= 0)
-                {
-                    int end = value.IndexOf('}', at + 2);
-                    if (end > at + 2 && uint.TryParse(value[(at + 2)..end], out uint id)) tag = id;
-                }
-
-                int scaleAt = value.IndexOf("{s", StringComparison.Ordinal);
-                if (scaleAt >= 0)
-                {
-                    int end = value.IndexOf('}', scaleAt + 2);
-                    if (end > scaleAt + 2 && float.TryParse(value[(scaleAt + 2)..end],
-                            System.Globalization.NumberStyles.Float,
-                            System.Globalization.CultureInfo.InvariantCulture, out float pct))
-                    {
-                        scale = Math.Clamp(pct / 100f, 0.05f, 4f);
-                    }
-                }
-            }
-        }
-
-        if (tag is not uint cardId) return null;
-        Pal5UvFrame? card = data.UvList.ResolveCard(cardId);
-        if (card == null) return null;
-
-        int count = geometry.Vertices.Count;
-        var positions = new Vector3[count];
-        var normals = new Vector3[count];
-        var uv = new Vector2[count];
-        Vector3 min = new(float.MaxValue), max = new(float.MinValue);
-        foreach (var vertex in geometry.Vertices)
-        {
-            var p = new Vector3(vertex.X, vertex.Y, vertex.Z);
-            min = Vector3.Min(min, p);
-            max = Vector3.Max(max, p);
-        }
-
-        Vector3 extent = max - min;
-        int uAxis = extent.X >= extent.Y && extent.X >= extent.Z ? 0 : extent.Y >= extent.Z ? 1 : 2;
-        int vAxis = uAxis == 0 ? (extent.Y >= extent.Z ? 1 : 2) : uAxis == 1 ? (extent.X >= extent.Z ? 0 : 2) : (extent.X >= extent.Y ? 0 : 1);
-        Vector3 center = (min + max) * 0.5f;
-        for (int i = 0; i < count; i++)
-        {
-            var p = new Vector3(geometry.Vertices[i].X, geometry.Vertices[i].Y, geometry.Vertices[i].Z);
-            Vector3 relative = (p - center) * scale;
-            p = center + relative;
-            Vector3 n = i < geometry.Normals.Count
-                ? new Vector3(geometry.Normals[i].X, geometry.Normals[i].Y, geometry.Normals[i].Z)
-                : Vector3.UnitY;
-            positions[i] = Vector3.Transform(p, frame);
-            n = Vector3.TransformNormal(n, frame);
-            normals[i] = n.LengthSquared() > 1e-8f ? Vector3.Normalize(n) : Vector3.UnitY;
-            float u = (p[uAxis] - min[uAxis]) / MathF.Max(0.0001f, max[uAxis] - min[uAxis]);
-            float v = (p[vAxis] - min[vAxis]) / MathF.Max(0.0001f, max[vAxis] - min[vAxis]);
-            uv[i] = new Vector2(card.U0 + (card.U1 - card.U0) * u, card.V0 + (card.V1 - card.V0) * v);
-        }
-
-        var triangles = new int[geometry.Triangles.Count * 3];
-        for (int i = 0; i < geometry.Triangles.Count; i++)
-        {
-            triangles[i * 3] = geometry.Triangles[i].A;
-            triangles[i * 3 + 1] = geometry.Triangles[i].B;
-            triangles[i * 3 + 2] = geometry.Triangles[i].C;
-        }
-
-        return new StaticSection
-        {
-            Material = new DffMaterial(0xff888888, card.Atlas, string.Empty, string.Empty, Array.Empty<RwbsChunk>()),
-            Positions = positions,
-            Normals = normals,
-            Uv = uv,
-            Triangles = triangles,
-        };
     }
 
     private UTexture2D? LoadNormalTexture(Pal5GameData data, string modelPath, string textureName, string? declared)
@@ -1705,7 +1576,7 @@ internal sealed partial class Pal5SceneView : IDisposable
         _textures.Get(data, SurfacePath(data, modelPath, textureName));
 
     private (UMaterialInterface Material, bool Scroll, bool Opaque) Material(Pal5GameData data, string modelPath,
-        StaticSection section, string? forceVariant = null, bool wood = false, bool rigid = false)
+        Pal5StaticSection section, string? forceVariant = null, bool wood = false, bool rigid = false)
     {
         using var measure = Pal5LoadProfile.Measure("Pal5.Load.Material", modelPath);
         string textureName = section.Material.TextureName;
@@ -1757,11 +1628,7 @@ internal sealed partial class Pal5SceneView : IDisposable
     public void Clear()
     {
         ClearStaticMeshes();
-        _plants.Clear();
-        _plantIndex = null;
-        _canopy.Clear();
-        _canopyIndex = null;
-        ResetCameraArm();
+        _follow.Clear();
         _objectMeshes.Clear();
         _terrainMeshes.Clear();
         _tileCount = 0;
@@ -1816,148 +1683,20 @@ internal sealed partial class Pal5SceneView : IDisposable
 
     public void Dispose() => Clear();
 
-    private static StaticSection Merge(StaticSection a, StaticSection b)
-    {
-        if (a.Positions.Length == 0) return b;
-        if (b.Positions.Length == 0) return a;
-        var positions = new Vector3[a.Positions.Length + b.Positions.Length];
-        var normals = new Vector3[positions.Length];
-        var uv = new Vector2[positions.Length];
-        a.Positions.CopyTo(positions, 0);
-        b.Positions.CopyTo(positions, a.Positions.Length);
-        a.Normals.CopyTo(normals, 0);
-        b.Normals.CopyTo(normals, a.Normals.Length);
-        a.Uv.CopyTo(uv, 0);
-        b.Uv.CopyTo(uv, a.Uv.Length);
-        var triangles = new int[a.Triangles.Length + b.Triangles.Length];
-        a.Triangles.CopyTo(triangles, 0);
-        for (int i = 0; i < b.Triangles.Length; i++) triangles[a.Triangles.Length + i] = b.Triangles[i] + a.Positions.Length;
-        return new StaticSection
-        {
-            Material = a.Material,
-            NormalMap = a.NormalMap,
-            Flow = a.Flow,
-            Alpha = [.. a.Alpha, .. b.Alpha],
-            ScanUv = [.. a.ScanUv, .. b.ScanUv],
-            Tint = [.. a.Tint, .. b.Tint],
-            Positions = positions,
-            Normals = normals,
-            Uv = uv,
-            Triangles = triangles,
-        };
-    }
-
     // PAL5 is Y-up and faces +Z; reflect the horizontal axis for UE's Z-up basis.
     internal static FVector Pal5ToUnreal(float x, float y, float z) => new(z, -x, y);
 
     internal static float Pal5Yaw(float x, float z) => -MathF.Atan2(x, z) * (180f / MathF.PI);
 
-    private sealed class StaticModel(List<StaticSection> sections, List<Pal5TreeCard> cards,
+    private sealed class StaticModel(List<Pal5StaticSection> sections, List<Pal5TreeCard> cards,
         List<Pal5Spray> spray, Rotor? rotor, AnimatedProp? animated, Vector3 root)
     {
-        public Plant? CameraPlant { get; set; }
+        public Pal5FollowCamera.Plant? CameraPlant { get; set; }
         public Vector3 Root { get; } = root;
-        public List<StaticSection> Sections { get; } = sections;
+        public List<Pal5StaticSection> Sections { get; } = sections;
         public List<Pal5TreeCard> Cards { get; } = cards;
         public List<Pal5Spray> Spray { get; } = spray;
         public Rotor? Rotor { get; } = rotor;
         public AnimatedProp? AnimatedProp { get; } = animated;
     }
-
-    private sealed class StaticSection
-    {
-        public DffMaterial Material { get; init; } = null!;
-        public string? NormalMap { get; init; }
-        public Vector3[] Positions { get; init; } = [];
-        public Vector3[] Normals { get; init; } = [];
-        public Vector2[] Uv { get; init; } = [];
-        public int[] Triangles { get; init; } = [];
-        public byte[] Alpha { get; init; } = [];
-        public Vector2? Flow { get; init; }
-        public Vector2[] ScanUv { get; init; } = [];
-        public Vector3[] Tint { get; init; } = [];
-        public Matrix4x4? BeamFrame { get; init; }
-    }
-
-    private sealed class SectionBuilder(DffMaterial material, string? normalMap)
-    {
-        public DffMaterial Material { get; } = material;
-        public Dictionary<ushort, int> Offsets { get; } = new();
-        public List<ushort> Ordered { get; } = new();
-        public List<int> Indices { get; } = new();
-
-        public void Add(ushort index)
-        {
-            if (!Offsets.TryGetValue(index, out int offset))
-            {
-                offset = Ordered.Count;
-                Offsets.Add(index, offset);
-                Ordered.Add(index);
-            }
-
-            Indices.Add(offset);
-        }
-
-        public StaticSection Build(DffGeometry geometry, Matrix4x4 frame, Vector2? flow,
-            Matrix4x4? beamFrame = null, bool titleFx = false)
-        {
-            int count = Ordered.Count;
-            bool scan = titleFx && geometry.TexCoords.Count > 1 &&
-                Material.TextureName.Equals("saomiaoguang", StringComparison.OrdinalIgnoreCase);
-            Vector2[] scanUv = scan ? new Vector2[count] : [];
-            Vector3[] tint = titleFx && flow.HasValue ? new Vector3[count] : [];
-            byte[] alpha = flow.HasValue || beamFrame.HasValue ? new byte[count] : [];
-            var positions = new Vector3[count];
-            var normals = new Vector3[count];
-            var uv = new Vector2[count];
-            for (int offset = 0; offset < count; offset++)
-            {
-                ushort vertexIndex = Ordered[offset];
-                if (alpha.Length > 0)
-                    alpha[offset] = vertexIndex < geometry.VertexColors.Count
-                        ? (byte)(geometry.VertexColors[vertexIndex] >> 24) : (byte)255;
-                Vector3 p = new(geometry.Vertices[vertexIndex].X, geometry.Vertices[vertexIndex].Y, geometry.Vertices[vertexIndex].Z);
-                Vector3 n = vertexIndex < geometry.Normals.Count
-                    ? new Vector3(geometry.Normals[vertexIndex].X, geometry.Normals[vertexIndex].Y, geometry.Normals[vertexIndex].Z)
-                    : Vector3.UnitY;
-                p = Vector3.Transform(p, frame);
-                n = Vector3.TransformNormal(n, frame);
-                if (n.LengthSquared() > 1e-8f) n = Vector3.Normalize(n);
-                if (scan) scanUv[offset] = geometry.TexCoords[1][vertexIndex];
-                if (tint.Length > 0)
-                {
-                    // D3D9 fixed-function cards modulate by prelight. The dual-UV
-                    // disc uses the retail light constants from call 7543 instead.
-                    uint rgba = vertexIndex < geometry.VertexColors.Count ? geometry.VertexColors[vertexIndex] : uint.MaxValue;
-                    Vector3 rgb = new(rgba & 255, (rgba >> 8) & 255, (rgba >> 16) & 255);
-                    rgb /= 255f;
-                    if (scan)
-                    {
-                        float sun = Math.Max(0, Vector3.Dot(n, new Vector3(0.1660457f, 0.601815f, 0.7811835f)));
-                        rgb = Vector3.Min(Vector3.One, new Vector3(0.4705882f) + sun * new Vector3(0.729412f, 0.694118f, 0.717647f));
-                    }
-                    tint[offset] = rgb * rgb;
-                }
-                positions[offset] = p;
-                normals[offset] = n;
-                uv[offset] = geometry.TexCoords[0][vertexIndex];
-            }
-
-            return new StaticSection
-            {
-                Material = Material,
-                NormalMap = normalMap,
-                Alpha = alpha,
-                Flow = flow,
-                BeamFrame = beamFrame,
-                ScanUv = scanUv,
-                Tint = tint,
-                Positions = positions,
-                Normals = normals,
-                Uv = uv,
-                Triangles = Indices.ToArray(),
-            };
-        }
-    }
-
 }

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using Pal4.Core.Formats;
 using Pal.SceneRuntime;
 using Pal5.Core.Formats;
 using Pal5.Core.Game;
@@ -26,9 +27,27 @@ internal static class Pal5SpatialChecks
     public static int Run(string path)
     {
         CheckIndex();
+        CheckFollowCamera();
+        CheckEffectSampling();
         CheckWallSlide();
         Pal5GameData data = Pal5GameData.Load(path);
-        if (data.Profile == Pal5Profile.Original) CheckQinghe(data);
+        if (data.Profile == Pal5Profile.Original)
+        {
+            CheckQinghe(data);
+            CheckDecks(data);
+            CheckPalaceMesh(data);
+            var butterflies = Pal5ButterflyGroup.Build(data, Pal5Scene.Load(data, 14).Nod.Nodes);
+            var group = butterflies.First(g => g.GuideCount > 0);
+            bool animated = false;
+            for (int i = 0; i < group.Count; ++i)
+            {
+                var start = group.Sample(i, 0);
+                var later = group.Sample(i, .35f);
+                Check(start.WorldVertex(0) == group.Sample(i, 0).WorldVertex(0), "deterministic wing pose");
+                animated |= start.Guided && start.Offset != later.Offset && start.WorldVertex(0) != later.WorldVertex(0);
+            }
+            Check(animated, "Cangmu butterfly guide motion");
+        }
         int blocks = 0, old = 0, records = 0, samples = 0;
         int singleMaterial = 0, matching = 0;
         foreach (string file in Directory.EnumerateFiles(Path.Combine(data.Vfs.Root, "Map"), "*",
@@ -165,7 +184,8 @@ internal static class Pal5SpatialChecks
         var elder = actors.Npcs[62];
         Check(Math.Abs(elder.Position.Y - 244.4f) < 0.2f, "bridge vs riverbed");
         actors.NpcMoveTo(62, 5205, 5098, run: false);
-        for (int i = 0; i < 90 && !actors.NpcAt(62, 5205, null, 5098); i++)
+        // The 142-unit route takes 3.55 s at the retail walk speed of 40.
+        for (int i = 0; i < 120 && !actors.NpcAt(62, 5205, null, 5098); i++)
         {
             actors.Update(1f / 30);
             Check(elder.Position.Y >= 209.9f, "bridge crossing");
@@ -189,6 +209,125 @@ internal static class Pal5SpatialChecks
         // Upper bound stored in the original ENV record, independent of this transform.
         Check(Vector3.Distance(vertices.Aggregate(Vector3.Max), new(2248.51f, 75.65f, 2089.24f)) < 0.05f,
             "Tang water extent and slope");
+    }
+
+    private static void CheckEffectSampling()
+    {
+        var root = new Pal5EffectDefinition { Duration = 3 };
+        var child = new Pal5EffectDefinition();
+        root.Components.Add(new() { Kind = 3, Id = 2, Delay = .25f, Offset = Vector3.UnitZ });
+        root.Components.Add(root.Components[0]);
+        child.Components.Add(new() { Kind = 3, Id = 1 });
+        child.Components.Add(new()
+        {
+            Kind = 1, Id = 99, Delay = .25f, Life = 5, InitialColor = Vector4.One,
+            InitialScale = Vector3.One, ScaleStatic = true,
+            FinalKeyframe = new() { Time = 2, Position = new(0, 2, 0) },
+            Keyframes = { new() { Time = 1, Color = Vector4.Zero, Position = Vector3.UnitY } }
+        });
+        var effect = new Pal5EffectTimeline(1, id => id == 1 ? root : child);
+        Check(effect.Entries.Count == 2 && effect.End == 3, "repeated siblings, cycle and parent lifetime");
+        Check(!effect.TrySample(0, default, 0, 1, out _), "nested delay");
+        effect.Advance(1);
+        Check(effect.TrySample(0, new(10, 0, 0), 90, 2, out var pose) &&
+              Vector3.Distance(pose.Position, new(12, 1, 0)) < .001f && pose.Tint == new Vector4(.5f) &&
+              pose.Scale == new Vector3(2) && pose.Rotation.Z == 90, "keyframe and parent pose");
+        Check(!effect.Advance(2) && !effect.TrySample(1, default, 0, 1, out _), "effect expires");
+        var weather = new Pal5Weather();
+        weather.Reset(1, 999);
+        Check(weather.Count == 800 && weather.Advance(0, 1) && weather[0].Y == 900 &&
+              !weather.Advance(.01f, 1), "rain recycling and cadence");
+        weather.Reset(2, 1);
+        Check(weather.Advance(0, 1) && weather[0].Y == -306, "snow restart");
+        weather.Reset(0, 1);
+        Check(weather.Count == 0 && !weather.Advance(1, 1), "clear weather");
+        var node = new Pal5Node { Id = 100, Scale = new(2) };
+        var spray = new Pal5Spray(Matrix4x4.Identity, Vector3.One, 2, 3, 1, 5, 0, 1, 4, 8, 1, "spray");
+        var batch = Pal5Spray.Sample(node, [spray], Matrix4x4.Identity).ToArray();
+        Check(batch.Length == 2 && batch[0].Speed == 10 && batch[0] != batch[1] &&
+              batch.SequenceEqual(Pal5Spray.Sample(node, [spray], Matrix4x4.Identity)), "seeded spray");
+    }
+
+    private static void CheckFollowCamera()
+    {
+        var camera = new Pal5FollowCamera();
+        var scene = new Pal5Scene();
+        camera.AddCanopy(new(0, 24, 50), 8);
+        camera.BuildIndex();
+        Vector3 Resolve(float x)
+        {
+            Vector3 eye = new(x, 24, 100), look = new(x, 24, 0);
+            camera.ResolveCamera(new(x, 0, 0), scene, 0.1f, ref eye, ref look);
+            return eye;
+        }
+        var near = Resolve(0);
+        Check(Math.Abs(camera.ClearArm - 0.34f) < 0.001f && near.Z is > 34 and < 100, "canopy retract");
+        Check(Resolve(100).Z == near.Z, "obstruction hold");
+        for (int i = 0; i < 10; i++) Resolve(100);
+        Check(camera.CameraArm > near.Z / 100 && camera.CameraArm < 1, "slow camera return");
+        camera.Clear();
+        Check(Resolve(0).Z == 100, "clear camera on scene change");
+    }
+
+    private static void CheckPalaceMesh(Pal5GameData data)
+    {
+        byte[] bytes = data.LoadModel(3029, out string path) ?? throw new InvalidDataException("Missing ruined palace");
+        int triangles = 0;
+        foreach (var clump in DffReader.Read(bytes))
+        foreach (var atomic in clump.Atomics)
+        {
+            var geometry = clump.Geometries[atomic.Geometry];
+            if (geometry.TexCoords.Count == 0) continue;
+            var transform = Pal5DffUtil.FrameWorld(clump.Frames, atomic.Frame);
+            int expected = geometry.Triangles.Count(t => t.Material < geometry.Materials.Count);
+            var parts = Pal5StaticGeometry.BuildSections(bytes, geometry, transform, new()).ToList();
+            Check(parts.Sum(p => p.Triangles.Length) == 3 * expected, $"triangle coverage {path}");
+            foreach (var part in parts)
+            {
+                Check(part.Positions.Length == part.Normals.Length && part.Normals.All(n => float.IsFinite(n.LengthSquared())),
+                    $"nonfinite normal {path} geometry {atomic.Geometry}");
+                triangles += part.Triangles.Length / 3;
+            }
+        }
+        Check(triangles >= 34254, "ruined palace geometry missing");
+    }
+
+    private static void CheckDecks(Pal5GameData data)
+    {
+        (int Map, float X, float Z, float Y)[] probes =
+        [
+            (47, 3425, 510, 2824.95f), (50, 4855, 983, 3383.8f),
+            (41, 2931, 1595, 682.41f), (45, 2522, 2773, 53.54f),
+            (23, 4390, 565, 657.58f), (13, 3090, 1653, 1323.08f),
+            (17, 2988, 2761, 731.68f), (17, 2823, 2022, 1925.53f)
+        ];
+        foreach (var (map, x, z, y) in probes)
+        {
+            var scene = Pal5Scene.Load(data, map);
+            float actual = scene.ActorHeightAt(x, z);
+            Check(scene.WalkGrid == null && Math.Abs(actual - y) < 1, $"CTR deck {map}: {actual}");
+            Check(scene.ActorHeightAt(x, z, scene.HeightAt(x, z)) < y - 10, $"step jumped onto deck {map}");
+        }
+        Check(Pal5ActorModel.YawOffsetDegrees(data.RoleIndex.Find(510)!.NormalizedPath) == 180 &&
+              Pal5ActorModel.YawOffsetDegrees("other/010.dff") == 0, "guard model orientation");
+        // m002_6: presentation offsets must never leak into Lua facing vectors.
+        var actors = new Pal5ScriptContext(data);
+        actors.NpcCreate(3010, 64, 3720, 2761);
+        actors.NpcCreate(3013, 65, 3675, 2757);
+        actors.NpcCreate(3014, 66, 3726, 2726);
+        actors.NpcCreate(3010, 74, 3749, 2746);
+        actors.NpcCreate(3010, 76, 3689, 2728);
+        actors.NpcCreate(3010, 77, 3666, 2732);
+        foreach (var (a, b) in new[] { (64, 65), (66, 77), (74, 76) })
+        {
+            actors.NpcTurnToNpc(a, b);
+            actors.NpcTurnToNpc(b, a);
+            for (int i = 0; i < 31; i++) actors.Update(1f / 30);
+            var delta = actors.Npcs[b].Position - actors.Npcs[a].Position;
+            var axis = Vector2.Normalize(new(delta.X, delta.Z));
+            Check(Vector2.Dot(axis, actors.Npcs[a].Facing) > 0.999f &&
+                  Vector2.Dot(axis, actors.Npcs[b].Facing) < -0.999f, $"guard turn {a}/{b}");
+        }
     }
 
     private static void CheckStreet(Pal5Scene scene)

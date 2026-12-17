@@ -55,10 +55,8 @@ namespace Pal3.Game.Scene.SceneObjects
 
             if (ObjectInfo.SwitchState == 1)
             {
-                TileCoord centerTile = new TileCoord(ObjectInfo.Parameters[0], ObjectInfo.Parameters[1]);
-                Vector3 centerPoint = _tilemap.GetWorldPosition(centerTile, ObjectInfo.LayerIndex);
-                float toDegrees = ObjectInfo.Parameters[2];
-                sceneObjectGameEntity.Transform.RotateAround(centerPoint, Vector3.UnitY, toDegrees);
+                var turn = MechanismRoutes.Mushroom(_tilemap, ObjectInfo);
+                sceneObjectGameEntity.Transform.RotateAround(turn.Center, Vector3.UnitY, turn.Degrees);
             }
 
             return sceneObjectGameEntity;
@@ -74,14 +72,10 @@ namespace Pal3.Game.Scene.SceneObjects
 
             PlaySfxIfAny();
 
-            TileCoord centerTile = new TileCoord(ObjectInfo.Parameters[0], ObjectInfo.Parameters[1]);
-            Vector3 centerPoint = ctx.CurrentScene.GetTilemap().GetWorldPosition(centerTile, ObjectInfo.LayerIndex);
-
-            float toDegrees = ObjectInfo.Parameters[2];
-            float currentDegrees = 0f;
-
-            float direction = ObjectInfo.SwitchState == 1 ? MathF.Sign(toDegrees) : -MathF.Sign(toDegrees);
-            toDegrees = MathF.Abs(toDegrees);
+            var (centerPoint, degrees) = MechanismRoutes.Mushroom(_tilemap, ObjectInfo);
+            float direction = MathF.Sign(degrees);
+            float toDegrees = MathF.Abs(degrees);
+            float currentDegrees = 0;
 
             UETransform entityTransform = GetGameEntity().Transform;
 
@@ -145,56 +139,19 @@ namespace Pal3.Game.Scene.SceneObjects
 
         public override IEnumerator InteractAsync(InteractionContext ctx)
         {
-            if (!ActivePal3.IsPal3A)
+            if (Owner.Story.BeginFlowerTransfer(ObjectInfo) is int target)
             {
-                Owner.Story.Execute(new ActorStopActionAndStandCommand(ActorConstants.PlayerActorVirtualID));
-                Owner.Story.Execute(new ActorActivateCommand(ActorConstants.PlayerActorVirtualID, 0));
-                Owner.Story.Execute(new CameraFocusOnSceneObjectCommand(ObjectInfo.Id));
-
-                PlaySfx("wg008");
-
                 yield return GetCvdModelRenderer().PlayAnimationAsync(2f, 1, 0.5f, true);
-
-                int portalToFlowerObjectId = ObjectInfo.Parameters[2];
-
-                Owner.Story.Execute(new CameraFocusOnSceneObjectCommand(portalToFlowerObjectId));
-
-                SceneObject portalToFlowerObject = ctx.CurrentScene.GetSceneObject(portalToFlowerObjectId);
-
-                CvdModelRenderer portalToFlowerObjectCvdModelRenderer = portalToFlowerObject.GetCvdModelRenderer();
-
-                // Skip part of the animation, start from 80% of the animation
-                portalToFlowerObjectCvdModelRenderer.SetCurrentTime(
-                    portalToFlowerObjectCvdModelRenderer.GetDefaultAnimationDuration() * 0.80f);
-
-                // Play reverse animation on portal to flower object
-                yield return portalToFlowerObjectCvdModelRenderer.PlayAnimationAsync(-2f, 1, 1f, false);
-
-                Owner.Story.Execute(new ActorActivateCommand(ActorConstants.PlayerActorVirtualID, 1));
-                Owner.Story.Execute(new ActorSetTilePositionCommand(ActorConstants.PlayerActorVirtualID,
-                        ObjectInfo.Parameters[0],
-                        ObjectInfo.Parameters[1]));
-                Owner.Story.Execute(new CameraFollowPlayerCommand(1));
+                Owner.Story.Execute(new CameraFocusOnSceneObjectCommand(target));
+                var renderer = ctx.CurrentScene.GetSceneObject(target)?.GetCvdModelRenderer();
+                if (renderer != null)
+                {
+                    renderer.SetCurrentTime(renderer.GetDefaultAnimationDuration() * 0.80f);
+                    yield return renderer.PlayAnimationAsync(-2f, 1, 1f, false);
+                }
             }
-            else
-            {
-                Owner.Story.Execute(new ActorStopActionAndStandCommand(ActorConstants.PlayerActorVirtualID));
-                Owner.Story.Execute(new ActorActivateCommand(ActorConstants.PlayerActorVirtualID, 0));
-                Owner.Story.Execute(new CameraFocusOnSceneObjectCommand(ObjectInfo.Id));
-
-                PlaySfx("wg008");
-
-                yield return GetCvdModelRenderer().PlayAnimationAsync(1.9f, 1, 1f, true);
-
-                Vector3 worldPosition = new GameBoxVector3(
-                        ObjectInfo.Parameters[0],
-                        0f,
-                        ObjectInfo.Parameters[1]).ToEnginePosition();
-
-                Owner.Story.Execute(new ActorActivateCommand(ActorConstants.PlayerActorVirtualID, 1));
-                Owner.Story.Execute(new ActorSetWorldPositionCommand(ActorConstants.PlayerActorVirtualID, worldPosition.X, worldPosition.Z));
-                Owner.Story.Execute(new CameraFollowPlayerCommand(1));
-            }
+            else yield return GetCvdModelRenderer().PlayAnimationAsync(1.9f, 1, 1f, true);
+            Owner.Story.EndFlowerTransfer(ObjectInfo);
         }
 
         public override void Deactivate()

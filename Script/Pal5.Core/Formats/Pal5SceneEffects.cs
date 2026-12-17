@@ -56,6 +56,31 @@ public static class Pal5UvAnimation
 public sealed record Pal5Spray(Matrix4x4 Frame, Vector3 Box, int Count, float Life, float LifeSpread,
     float Velocity, float Spread, float Gravity, float StartSize, float EndSize, float Alpha, string Texture)
 {
+    public readonly record struct Drop(Vector3 Position, float Phase, float Lifetime,
+        float StartSize, float EndSize, float Speed, float Gravity, float Alpha);
+
+    // The host uploads these initial conditions once. Time evolution stays on the GPU.
+    public static IEnumerable<Drop> Sample(Pal5Node node, IEnumerable<Pal5Spray> emitters, Matrix4x4 transform)
+    {
+        var rng = new Random((int)node.Id);
+        float RandomSigned() => 2f * rng.NextSingle() - 1f;
+        float scale = MathF.Abs(node.Scale.Y);
+        foreach (Pal5Spray emitter in emitters)
+        {
+            Matrix4x4 frame = emitter.Frame * transform;
+            for (int i = 0; i < emitter.Count; i++)
+            {
+                var offset = new Vector3(RandomSigned(), RandomSigned(), RandomSigned()) * emitter.Box * 0.5f;
+                Vector3 p = Vector3.Transform(offset, frame);
+                float lifetime = emitter.Life + emitter.LifeSpread * RandomSigned();
+                float speed = emitter.Velocity + emitter.Spread * RandomSigned();
+                float phase = rng.NextSingle();
+                yield return new(p, phase, lifetime, emitter.StartSize, emitter.EndSize,
+                    speed * scale, emitter.Gravity, emitter.Alpha);
+            }
+        }
+    }
+
     public static Pal5Spray? Read(byte[] data, RwbsChunk chunk, Matrix4x4 frame)
     {
         if (chunk.Type != 0x130 || chunk.PayloadLength is not (637 or 681)) return null;

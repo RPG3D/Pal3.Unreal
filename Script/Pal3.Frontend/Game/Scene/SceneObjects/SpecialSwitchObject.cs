@@ -70,32 +70,8 @@ namespace Pal3.Game.Scene.SceneObjects
             PlayerActorId actorId = (PlayerActorId)ctx.PlayerActorGameEntity
                 .GetComponent<ActorController>().GetActor().Id;
 
-            if (!Enum.IsDefined(typeof(PlayerActorId), actorId)) yield break;
-
-            // Only specified actor can interact with this object
-            if ((int) actorId != ObjectInfo.Parameters[0])
-            {
-                Owner.Story.Execute(new UIDisplayNoteCommand("我不能打开这个机关..."));
-                yield break;
-            }
-
-            Owner.Story.Execute(new ActorStopActionAndStandCommand(ActorConstants.PlayerActorVirtualID));
-            Owner.Story.Execute(new PlayerActorLookAtSceneObjectCommand(ObjectInfo.Id));
-            Owner.Story.Execute(new ActorPerformActionCommand(ActorConstants.PlayerActorVirtualID,
-                    ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.Skill], 1));
-
-            yield return CoroutineYieldInstruction.WaitForSeconds(1.2f); // Wait for actor animation to finish
-
-            string sfxName = actorId switch
-            {
-                PlayerActorId.JingTian => "we026",
-                PlayerActorId.XueJian => "we027",
-                PlayerActorId.LongKui => "we028",
-                PlayerActorId.ZiXuan => "we029",
-                PlayerActorId.ChangQing => "we030",
-                _ => string.Empty
-            };
-
+            if (!Owner.Story.BeginSkillSwitch(ObjectInfo, actorId, out string sfxName)) yield break;
+            yield return CoroutineYieldInstruction.WaitForSeconds(1.2f);
             if (!string.IsNullOrEmpty(sfxName))
             {
                 PlaySfx(sfxName);

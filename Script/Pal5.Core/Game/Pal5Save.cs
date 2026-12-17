@@ -43,6 +43,75 @@ public sealed record Pal5Save(
             throw new InvalidDataException("存档损坏、版本不兼容或游戏不匹配。");
         return value;
     }
+
+    /// <summary>Both old and current snapshots can be v2. Derive corrections from
+    /// the input and map alone, leaving the caller's actors and script camera intact.</summary>
+    public Pal5Save NormalizePositions(Pal5Scene scene)
+    {
+        if (scene.MapId != Map) throw new ArgumentException("Snapshot map mismatch", nameof(scene));
+        bool deck = !scene.Name.StartsWith("sn_", StringComparison.OrdinalIgnoreCase) &&
+            scene.IndoorFloor == null && scene.WalkGrid == null;
+        var leader = Players.FirstOrDefault(p => p.Id == MainPlayer) ?? Players.MinBy(p => p.Id)!;
+        static float DistanceXZ(Vector3 a, Vector3 b) =>
+            (a.X - b.X) * (a.X - b.X) + (a.Z - b.Z) * (a.Z - b.Z);
+
+        // A handoff may change the controlled slot before Lua positions the new
+        // party. Require a unique former leader confirmed by the saved look target.
+        Actor? previous = null;
+        if (leader.Position == Vector3.Zero && DistanceXZ(Look, default) > 260 * 260)
+        {
+            foreach (var p in Players)
+            {
+                if (DistanceXZ(p.Position, p.Formation) < 0.01f) continue;
+                if (previous != null || !p.Visible || p.Formation != default ||
+                    DistanceXZ(p.Position, Look) > 100 * 100) { previous = null; break; }
+                previous = p;
+            }
+        }
+        if (!deck && previous == null) return this;
+
+        Vector3 Ground(Vector3 p)
+        {
+            if (!deck || MathF.Abs(p.Y - scene.HeightAt(p.X, p.Z)) > 1.5f) return p;
+            float floor = scene.ActorHeightAt(p.X, p.Z);
+            return floor > p.Y + 2f ? p with { Y = floor } : p;
+        }
+
+        Vector3 anchor = Ground(previous?.Position ?? leader.Position);
+        Vector3 PartyPosition(Actor member)
+        {
+            if (member.Id == leader.Id) return anchor;
+            var p = member.Position;
+            bool stranded = member.Formation.LengthSquared() > 0.01f &&
+                DistanceXZ(p, member.Formation) < 0.01f && DistanceXZ(p, anchor) > 200 * 200;
+            if (member != previous && !stranded) return Ground(p);
+            var offset = member == previous
+                ? Pal5ScriptContext.FreeFormationOffset(v => Players.Any(a => a.Id != leader.Id && a.Formation == v))
+                : member.Formation;
+            var target = anchor + offset;
+            float floor = scene.ActorHeightAt(target.X, target.Z);
+            target.Y = !deck || floor > scene.HeightAt(target.X, target.Z) + 2f ? floor : anchor.Y;
+            return target;
+        }
+
+        Actor[] Normalize(Actor[] actors, bool party)
+        {
+            Actor[]? changed = null;
+            for (int i = 0; i < actors.Length; i++)
+            {
+                var actor = actors[i];
+                var position = party ? PartyPosition(actor) : Ground(actor.Position);
+                if (position == actor.Position) continue;
+                changed ??= (Actor[])actors.Clone();
+                changed[i] = actor with { Position = position };
+            }
+            return changed ?? actors;
+        }
+
+        var players = Normalize(Players, true);
+        var npcs = Normalize(Npcs, false);
+        return players == Players && npcs == Npcs ? this : this with { Players = players, Npcs = npcs };
+    }
 }
 
 public sealed partial class Pal5ScriptContext
@@ -100,6 +169,7 @@ public sealed partial class Pal5ScriptContext
         foreach (var pair in save.Flags) _flags.Add(pair.Key, pair.Value);
         foreach (var pair in save.Items) _items.Add(pair.Key, pair.Value);
         LoadScene(save.Map);
+        save = save.NormalizePositions(Scene!);
         // Capture the effective event list, including conditional registrations.
         // Re-running the map entry could also repeat one-shot quest effects.
         foreach (var g in save.Events) MapAddEvent(g.Center.X, g.Center.Y, g.Radius, g.Script, g.Arguments);

@@ -119,69 +119,12 @@ namespace Pal3.Game.Scene.SceneObjects
                 yield break;
             }
 
-            TileCoord fromTilePosition = new (ObjectInfo.Parameters[0], ObjectInfo.Parameters[1]);
-            TileCoord toTilePosition = new (ObjectInfo.Parameters[2], ObjectInfo.Parameters[3]);
-            bool crossLayer = ObjectInfo.Parameters[4] == 1;
-
-            ActorMovementController actorMovementController = ctx.PlayerActorGameEntity.GetComponent<ActorMovementController>();
-            GameEntity climbableGameEntity = GetGameEntity();
-
-            Vector3 climbableObjectPosition = climbableGameEntity.Transform.Position;
-            Vector3 climbableObjectFacing = new GameBoxVector3(0f, ObjectInfo.GameBoxYRotation, 0f)
-                .ToEngineQuaternion() * Vector3.UnitZ;
-
-            Tilemap tileMap = ctx.CurrentScene.GetTilemap();
-
-            int upperLayer, lowerLayer;
-
-            if (crossLayer)
-            {
-                upperLayer = 1;
-                lowerLayer = 0;
-            }
-            else
-            {
-                int playerCurrentLayer = actorMovementController.GetCurrentLayerIndex();
-                upperLayer = playerCurrentLayer;
-                lowerLayer = playerCurrentLayer;
-            }
-
-            Vector3 fromPosition = tileMap.GetWorldPosition(fromTilePosition, lowerLayer);
-            Vector3 toPosition = tileMap.GetWorldPosition(toTilePosition, upperLayer);
-
-            Vector3 upperStandingPosition, lowerStandingPosition;
-            if (fromPosition.Y > toPosition.Y)
-            {
-                upperStandingPosition = fromPosition;
-                lowerStandingPosition = toPosition;
-            }
-            else
-            {
-                upperStandingPosition = toPosition;
-                lowerStandingPosition = fromPosition;
-            }
-
-            Vector3 upperPosition = -climbableObjectFacing.UnitOrZero() * 1f + climbableObjectPosition;
-            Vector3 lowerPosition = climbableObjectFacing.UnitOrZero() * 1f + climbableObjectPosition;
-            upperPosition.Y = upperStandingPosition.Y;
-            lowerPosition.Y = lowerStandingPosition.Y;
-
-            Vector3 playerActorPosition = actorMovementController.GetWorldPosition();
-            bool climbUp = MathF.Abs(playerActorPosition.Y - lowerPosition.Y) <
-                              MathF.Abs(playerActorPosition.Y - upperPosition.Y);
-
-            float climbableHeight = upperPosition.Y - lowerPosition.Y;
-
-            yield return _playerGamePlayManager.PlayerActorMoveToClimbableObjectAndClimbAsync(climbableGameEntity,
-                climbUp,
-                false,
-                climbableHeight,
-                lowerPosition,
-                lowerStandingPosition,
-                upperPosition,
-                upperStandingPosition,
-                lowerLayer,
-                upperLayer);
+            var movement = ctx.PlayerActorGameEntity.GetComponent<ActorMovementController>();
+            var entity = GetGameEntity();
+            var facing = new GameBoxVector3(0, ObjectInfo.GameBoxYRotation, 0).ToEngineQuaternion() * Vector3.UnitZ;
+            var route = MechanismRoutes.Climb(ctx.CurrentScene.GetTilemap(), ObjectInfo, entity.Transform.Position,
+                facing, movement.GetWorldPosition().Y, movement.GetCurrentLayerIndex());
+            yield return _playerGamePlayManager.ClimbAsync(entity, route, false);
         }
 
         public override void Deactivate()

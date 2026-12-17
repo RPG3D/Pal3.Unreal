@@ -21,7 +21,6 @@ namespace Pal3.Game.Scene.SceneObjects
 
     public sealed class ElevatorObject : SceneObject
     {
-        private const float ELEVATOR_SPEED = 9f;
 
         private TilemapTriggerController _triggerController;
 
@@ -60,41 +59,13 @@ namespace Pal3.Game.Scene.SceneObjects
 
         public override IEnumerator InteractAsync(InteractionContext ctx)
         {
-            GameBoxRect tileRect = ObjectInfo.TileMapTriggerRect;
-            TileCoord fromCenterTilePosition = new TileCoord(
-                (tileRect.Left + tileRect.Right) / 2,
-                (tileRect.Top + tileRect.Bottom) / 2);
-            byte fromNavLayer = ObjectInfo.LayerIndex;
-            int toNavLayer = ObjectInfo.Parameters[0];
-
-            Tilemap tilemap = ctx.CurrentScene.GetTilemap();
-
-            Vector3 fromCenterPosition = tilemap.GetWorldPosition(fromCenterTilePosition, fromNavLayer);
-            TileCoord toCenterTilePosition = tilemap.GetTilePosition(fromCenterPosition, toNavLayer);
-            Vector3 toCenterPosition = tilemap.GetWorldPosition(toCenterTilePosition, toNavLayer);
-
-            ActorMovementController actorMovementController = ctx.PlayerActorGameEntity.GetComponent<ActorMovementController>();
-
-            // Move the player to the center of the elevator
-            yield return actorMovementController.MoveDirectlyToAsync(fromCenterPosition, 0, true);
-
-            float duration = Vector3.Distance(fromCenterPosition, toCenterPosition) / ELEVATOR_SPEED;
-
+            var route = MechanismRoutes.Elevator(ctx.CurrentScene.GetTilemap(), ObjectInfo);
+            var movement = ctx.PlayerActorGameEntity.GetComponent<ActorMovementController>();
+            yield return movement.MoveDirectlyToAsync(route.Entry, 0, true);
             PlaySfx("wc014");
-
-            // Lifting up/down
-            yield return ctx.PlayerActorGameEntity.Transform.MoveAsync(toCenterPosition,
-                duration, AnimationCurveType.Sine);
-
-            actorMovementController.SetNavLayer(toNavLayer);
-
-            const float zOffset = 5f; // Move player actor outside the elevator tilemap rect
-            Vector3 finalPosition = new (toCenterPosition.X, toCenterPosition.Y, toCenterPosition.Z + zOffset);
-            finalPosition.Y = tilemap.TryGetTile(finalPosition, toNavLayer, out var tile)
-                ? tile.GameBoxYPosition.ToEngineYPosition()
-                : finalPosition.Y;
-
-            yield return actorMovementController.MoveDirectlyToAsync(finalPosition, 0, true);
+            yield return ctx.PlayerActorGameEntity.Transform.MoveAsync(route.End, route.Seconds, AnimationCurveType.Sine);
+            movement.SetNavLayer(route.Layer);
+            yield return movement.MoveDirectlyToAsync(route.Exit, 0, true);
         }
 
         public override void Deactivate()
@@ -163,7 +134,6 @@ namespace Pal3.Game.Scene.SceneObjects
 
     public sealed class ElevatorPedalObject : SceneObject
     {
-        private const float ELEVATOR_SPPED = 3f;
 
         private StandingPlatformController _platformController;
 
@@ -188,22 +158,9 @@ namespace Pal3.Game.Scene.SceneObjects
             _platformController.OnPlayerActorEntered += OnPlayerActorEntered;
 
             Tilemap tilemap = Owner.GetTilemap();
-            // Set to init position based on layer index
-            if (ObjectInfo.LayerIndex == 0)
-            {
-                TileCoord tilePosition = new(ObjectInfo.Parameters[0], ObjectInfo.Parameters[1]);
-                Vector3 position = sceneObjectGameEntity.Transform.Position;
-                position.Y = tilemap.GetWorldPosition(tilePosition, 0).Y + bounds.size.Y / 2f;
-                sceneObjectGameEntity.Transform.Position = position;
-            }
-            else
-            {
-                TileCoord tilePosition = new(ObjectInfo.Parameters[2], ObjectInfo.Parameters[3]);
-                Vector3 position = sceneObjectGameEntity.Transform.Position;
-                position.Y = tilemap.GetWorldPosition(tilePosition, 1).Y + bounds.size.Y / 2f;
-                sceneObjectGameEntity.Transform.Position = position;
-            }
-
+            var stop = MechanismRoutes.PedalStop(tilemap, ObjectInfo, ObjectInfo.LayerIndex);
+            sceneObjectGameEntity.Transform.Position = sceneObjectGameEntity.Transform.Position with
+                { Y = stop.Y + bounds.size.Y / 2f };
             return sceneObjectGameEntity;
         }
 
@@ -227,37 +184,14 @@ namespace Pal3.Game.Scene.SceneObjects
         {
             Tilemap tilemap = ctx.CurrentScene.GetTilemap();
 
-            byte fromLayer = ObjectInfo.LayerIndex;
-            byte toLayer = (byte) ((fromLayer + 1) % 2);
-
-            TileCoord[] tilePositions = new TileCoord[2];
-            Vector3[] positions = new Vector3[2];
-
-            tilePositions[0] = new TileCoord(ObjectInfo.Parameters[0], ObjectInfo.Parameters[1]);
-            tilePositions[1] = new TileCoord(ObjectInfo.Parameters[2], ObjectInfo.Parameters[3]);
-
-            positions[0] = tilemap.GetWorldPosition(tilePositions[0], 0);
-            positions[1] = tilemap.GetWorldPosition(tilePositions[1], 1);
-
-            ActorMovementController actorMovementController = ctx.PlayerActorGameEntity.GetComponent<ActorMovementController>();
-
-            GameEntity elevatorEntity = GetGameEntity();
-            Vector3 platformCenterPosition = _platformController.GetCollider().bounds.center;
-            float platformHeight = _platformController.GetCollider().bounds.size.Y / 2f;
-
-            Vector3 actorStandingPosition = new(platformCenterPosition.X, positions[fromLayer].Y, platformCenterPosition.Z);
-            Vector3 platformFinalPosition = new(platformCenterPosition.X, positions[toLayer].Y + platformHeight, platformCenterPosition.Z);
-
-            yield return actorMovementController.MoveDirectlyToAsync(actorStandingPosition, 0, true);
-
-            float duration = Vector3.Distance(positions[fromLayer], positions[toLayer]) / ELEVATOR_SPPED;
-            yield return elevatorEntity.Transform.MoveAsync(platformFinalPosition,
-                duration, AnimationCurveType.Sine);
-
-            ChangeAndSaveNavLayerIndex(toLayer);
-            actorMovementController.SetNavLayer(toLayer);
-
-            yield return actorMovementController.MoveDirectlyToAsync(positions[toLayer], 0, true);
+            var bounds = _platformController.GetCollider().bounds;
+            var route = MechanismRoutes.Pedal(tilemap, ObjectInfo, bounds.center, bounds.size.Y / 2f);
+            var movement = ctx.PlayerActorGameEntity.GetComponent<ActorMovementController>();
+            yield return movement.MoveDirectlyToAsync(route.Entry, 0, true);
+            yield return GetGameEntity().Transform.MoveAsync(route.End, route.Seconds, AnimationCurveType.Sine);
+            ChangeAndSaveNavLayerIndex(route.Layer);
+            movement.SetNavLayer(route.Layer);
+            yield return movement.MoveDirectlyToAsync(route.Exit, 0, true);
         }
 
         public override void Deactivate()

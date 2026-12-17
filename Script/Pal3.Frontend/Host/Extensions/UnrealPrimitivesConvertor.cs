@@ -8,7 +8,7 @@ namespace Engine.Extensions
     public static class UnrealPrimitivesConvertor
     {
         public const float GameBoxUnitToEngineUnit = Pal3.Runtime.Navigation.SceneUnits.UnitsPerMetre;
-        public const float GameBoxMv3UnitToEngineUnit = 1270f;
+        public const float GameBoxMv3UnitToEngineUnit = Pal3.Runtime.Mv3Pose.UnitsPerMetre;
         public const uint GameBoxTicksPerSecond = 4800;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

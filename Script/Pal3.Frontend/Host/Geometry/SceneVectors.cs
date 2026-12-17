@@ -33,8 +33,6 @@ public static class SceneVectors
 
     private static float MoveTowards(float value, float target, float step)
         => MathF.Abs(target - value) <= step ? target : value + MathF.Sign(target - value) * step;
-    private static Vector3 ClampMagnitude(Vector3 value, float max)
-        => value.LengthSquared() > max * max ? value.UnitOrZero() * max : value;
 
     /// <summary>
     /// Rotates current towards target by at most maxRadiansDelta (radians), while
@@ -72,34 +70,4 @@ public static class SceneVectors
         float step = MathF.Max(maxRadiansDelta, angle - MathF.PI);
         return (Quaternion.AngleAxis(step * (180f / MathF.PI), axis) * currentDir) * newMag;
     }
-
-    /// <summary>
-    /// Smoothly damps current towards target with critical damping (Unity
-    /// SmoothDamp behavior). Uses default 0.02s fixed-timestep deltaTime.
-    /// </summary>
-    public static Vector3 SmoothDamp(Vector3 current, Vector3 target, ref Vector3 currentVelocity,
-        float smoothTime, float maxSpeed = float.PositiveInfinity, float deltaTime = 0.02f)
-    {
-        float omega = 2f / MathF.Max(smoothTime, 0.0001f);
-        float x = omega * deltaTime;
-        float exp = 1f / (1f + x + 0.48f * x * x + 0.235f * x * x * x);
-        Vector3 change = current - target;
-        Vector3 originalTo = target;
-
-        float maxChange = maxSpeed * smoothTime;
-        change = ClampMagnitude(change, maxChange);
-        target = current - change;
-
-        Vector3 temp = (currentVelocity + omega * change) * deltaTime;
-        currentVelocity = (currentVelocity - omega * temp) * exp;
-        Vector3 output = target + (change + temp) * exp;
-
-        if (Vector3.Dot(originalTo - current, output - originalTo) > 0f)
-        {
-            output = originalTo;
-            currentVelocity = (output - originalTo) / deltaTime;
-        }
-        return output;
-    }
-
 }

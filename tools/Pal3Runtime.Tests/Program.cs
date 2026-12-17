@@ -23,6 +23,7 @@ static void Check(bool ok, string name)
 }
 
 LightmapTest.Run(Check);
+PolicyTests.Run(Check);
 
 // This obstacle has two equal-cost routes. Keep the original FIFO tie break.
 var path = LazyThetaStarPathFinder.FindPath((0, 5), (10, 5), (11, 11),
@@ -91,6 +92,32 @@ foreach (var session in new[] {original, sideStory})
     }
     var dispatch = new CommandDispatcher<ICommand>(session.Executors);
     var host = new Host();
+    using (var rules = session.StartStory(host, empty, empty, items, side ? definitions : null))
+    {
+        var scene = new ScnSceneInfo { CityName = "town", SceneName = "hall" };
+        PolicyTests.Mechanisms(Check, rules, scene, side);
+        var gate = new ScnObjectInfo { Id = 3, Type = SceneObjectType.Door, Parameters = [0, 1, 1, 0, 0, 0] };
+        Check(rules.TryEnterTrigger(scene, ref gate) == !side, "only the side story locks this door");
+        if (side)
+        {
+            Check(rules.DoorBehavior(gate) == DoorAction.Unlock, "locked door");
+            rules.ToggleSwitch(scene, ref gate);
+            Check(rules.DoorBehavior(gate) == DoorAction.AlreadyOpen &&
+                  rules.SceneState.TryGetSceneObjectStateOverride("town", "hall", 3, out var state) &&
+                  state.SwitchState == 1, "unlocked door persists");
+        }
+        var chest = new ScnObjectInfo { Id = 4, Type = SceneObjectType.Chest, Times = 1,
+            Parameters = [42, 0, 0, 0, 0, 25] };
+        Check(rules.TryConsumeUse(scene, ref chest) && !rules.TryConsumeUse(scene, ref chest),
+            "single-use chest cannot repeat");
+        rules.GrantObjectContents(chest);
+        Check(rules.Inventory.HaveItem(42) && rules.Inventory.GetTotalMoney() == (side ? 25 : 0),
+            "chest money follows edition");
+        rules.GrantObjectContents(new ScnObjectInfo { Type = SceneObjectType.Collectable,
+            Parameters = [0, 1, 20, 0, 0, 0] });
+        Check(rules.Inventory.GetTotalMoney() == (side ? 45 : 20), "collectable money fallback");
+    }
+    host = new Host();
     using (var game = session.StartStory(host, empty, empty, items, side ? definitions : null))
     {
         void Send(ICommand cmd) => game.Execute(cmd);

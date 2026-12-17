@@ -3,7 +3,6 @@ namespace ManagedSharpDemo;
 using Pal.UI;
 using Pal5.Core.Game;
 using Pal5.Runtime;
-using System.Text.Json;
 using UnrealSharp.SharpDemo;
 
 internal sealed class Pal5SaveStore(Pal5GameData data) : IPal5SaveFiles
@@ -25,21 +24,9 @@ internal sealed class Pal5SaveStore(Pal5GameData data) : IPal5SaveFiles
 
     private string SettingsFile => Path.Combine(_directory, "audio.json");
 
-    public AudioLevels ReadAudio()
-    {
-        try
-        {
-            if (UProjectFileLibrary.ReadText(SettingsFile, out var json) &&
-                JsonSerializer.Deserialize<AudioLevels>(json) is { } settings)
-            {
-                settings.Clamp();
-                return settings;
-            }
-        }
-        catch (JsonException) { }
-        return new();
-    }
+    public AudioLevels ReadAudio() =>
+        AudioLevels.Parse<AudioLevels>(UProjectFileLibrary.ReadText(SettingsFile, out var json) ? json : null);
 
     public bool WriteAudio(AudioLevels settings) =>
-        UProjectFileLibrary.WriteTextAtomic(SettingsFile, JsonSerializer.Serialize(settings));
+        UProjectFileLibrary.WriteTextAtomic(SettingsFile, settings.Serialize());
 }

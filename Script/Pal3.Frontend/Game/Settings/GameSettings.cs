@@ -11,29 +11,12 @@ namespace Pal3.Game.Settings
     using Constants;
 
     // UE owns graphics preferences. These values live for one game session.
-    public sealed class GameSettings(string gameDataFolderPath)
+    public sealed class GameSettings(string gameDataFolderPath) : Runtime.Pal3Preferences
     {
         public string GameDataFolderPath { get; internal set; } = gameDataFolderPath;
         public Language Language { get; } = Language.SimplifiedChinese;
         public bool IsRealtimeLightingAndShadowsEnabled { get; } = true;
         public bool IsTurnBasedCombatEnabled { get; } = false;
-        public float MusicVolume { get; private set; } = 0.5f;
-        public float SfxVolume { get; private set; } = 0.5f;
-        internal event Action<float>? MusicVolumeChanged;
-
-        public void SetMusicVolume(float value)
-        {
-            if (float.IsNaN(value)) return;
-            value = Math.Clamp(value, 0f, 1f);
-            if (value == MusicVolume) return;
-            MusicVolume = value;
-            MusicVolumeChanged?.Invoke(value);
-        }
-
-        public void SetSfxVolume(float value)
-        {
-            if (!float.IsNaN(value)) SfxVolume = Math.Clamp(value, 0f, 1f);
-        }
 
         private static bool IsMobile => UnrealSharp.Engine.UGameplayStatics.PlatformName is "Android" or "IOS";
 
@@ -50,7 +33,7 @@ namespace Pal3.Game.Settings
             // Try current executable directory on Windows and Linux
             if (!IsMobile)
             {
-                DirectoryInfo directoryInfo = new DirectoryInfo(Environment.CurrentDirectory).Parent;
+                DirectoryInfo? directoryInfo = new DirectoryInfo(Environment.CurrentDirectory).Parent;
                 if (directoryInfo != null)
                 {
                     yield return directoryInfo.FullName + Path.DirectorySeparatorChar;

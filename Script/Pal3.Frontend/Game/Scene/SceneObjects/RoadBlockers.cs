@@ -89,8 +89,7 @@ namespace Pal3.Game.Scene.SceneObjects
             bounds.size += new Vector3(0.6f, 0.2f, 0.6f); // Extend the bounds a little bit
 
             // This is a blocker object
-            if (ObjectInfo.Parameters[4] == 1 &&
-                ObjectInfo.Parameters[5] == 1)
+            if (MechanismRoutes.IsBlocker(ObjectInfo))
             {
                 if (ObjectInfo.SwitchState == 1 && ModelType == SceneObjectModelType.CvdModel)
                 {
@@ -124,61 +123,20 @@ namespace Pal3.Game.Scene.SceneObjects
             GameEntity floorEntity = GetGameEntity();
 
             // This is a blocker object
-            if (ObjectInfo.Parameters[4] == 1 &&
-                ObjectInfo.Parameters[5] == 1)
+            bool blocker = MechanismRoutes.IsBlocker(ObjectInfo);
+            if (blocker)
             {
                 FlipAndSaveSwitchState();
-
                 yield return GetCvdModelRenderer().PlayOneTimeAnimationAsync(true);
-
-                if (ObjectInfo.Parameters[2] != 0)
-                {
-                    UETransform transform = floorEntity.Transform;
-                    float yOffset = ((float)ObjectInfo.Parameters[2]).ToEngineDistance();
-                    Vector3 finalPosition = transform.Position + new Vector3(0f, -yOffset, 0f);
-                    yield return transform.MoveAsync(finalPosition, 0.5f);
-                    SaveCurrentPosition();
-                }
-
-                if (_meshCollider == null)
-                {
-                    _meshCollider = floorEntity.Attach(new SceneObjectMeshCollider());
-                }
             }
-            else // This is an elevator floor object
+            var start = floorEntity.Transform.Position;
+            var motion = MechanismRoutes.RoadLift(SceneInfo, ObjectInfo, start.Y);
+            if (!blocker || motion.Height != start.Y)
             {
-                Vector3 currentPosition = floorEntity.Transform.Position;
-
-                float lowerYPosition =
-                    ((float)ObjectInfo.Parameters[0] * ObjectInfo.Parameters[4]).ToEngineYPosition();
-                float upperYPosition =
-                    ((float)ObjectInfo.Parameters[2] * ObjectInfo.Parameters[5]).ToEngineYPosition();
-
-                if (SceneInfo.Is("m05", "3"))
-                {
-                    lowerYPosition = 0f;
-                }
-
-                float finalYPosition = lowerYPosition;
-
-                if (MathF.Abs(currentPosition.Y - lowerYPosition) < MathF.Abs(currentPosition.Y - upperYPosition))
-                {
-                    finalYPosition = upperYPosition;
-                }
-
-                Vector3 toPosition = new Vector3(currentPosition.X, finalYPosition, currentPosition.Z);
-
-                float duration = 2f;
-
-                if (SceneInfo.Is("m06", "2"))
-                {
-                    duration = 0.3f;
-                }
-
-                yield return floorEntity.Transform.MoveAsync(toPosition, duration);
-
+                yield return floorEntity.Transform.MoveAsync(start with { Y = motion.Height }, motion.Seconds);
                 SaveCurrentPosition();
             }
+            if (blocker) _meshCollider ??= floorEntity.Attach(new SceneObjectMeshCollider());
         }
 
         public override void Deactivate()

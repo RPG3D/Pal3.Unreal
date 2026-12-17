@@ -634,7 +634,7 @@ namespace Pal5.Cli
                 int quest = element.GetProperty("Quest").GetInt32();
                 string label = element.GetProperty("Label").GetString() ?? string.Empty;
                 var save = Pal5Save.Parse(data, element.GetProperty("Save").GetRawText());
-                ValidateSnapshot(data, index, map, progress, quest, label, save);
+                ValidateSnapshot(data, index, map, progress, quest, label, save, allowPlacementMigration: true);
                 if ((i + 1) % 25 == 0 || i + 1 == points.Length)
                     Console.WriteLine($"restored {i + 1}/{points.Length} snapshots ({timer.Elapsed.TotalSeconds:0.0}s)");
             }
@@ -712,8 +712,8 @@ namespace Pal5.Cli
         /// state. Also keeps the legacy save-format regressions on the matching
         /// collected points (party recovery, v1 map-event conversion).
         /// </summary>
-        private static void ValidateSnapshot(Pal5GameData data, int index, int map, int progress,
-            int quest, string label, Pal5Save save)
+        internal static void ValidateSnapshot(Pal5GameData data, int index, int map, int progress,
+            int quest, string label, Pal5Save save, bool allowPlacementMigration = false)
         {
             static string RefItemsKey(Dictionary<int, int>? items) =>
                 items == null ? "-" : string.Join(",", items.OrderBy(pair => pair.Key)
@@ -773,6 +773,9 @@ namespace Pal5.Cli
 
             using var loaded = Pal5LuaDirector.FromSave(data, save);
             var context = loaded.Context;
+            // External recordings may predate CTR placement. Compare against the
+            // migrated input, never the live actors. Embedded fixtures stay strict.
+            if (allowPlacementMigration) save = save.NormalizePositions(context.Scene!);
             var roundtrip = Pal5Save.Parse(data, loaded.CaptureSave().Serialize());
             if (!context.CanSave || context.Scene?.MapId != map || context.StoryProgress != progress ||
                 context.QuestId != quest ||
@@ -1170,7 +1173,7 @@ namespace Pal5.Cli
                     {
                         lastQuestUpdate = context.QuestUpdateCount;
                         int snapMap = context.Scene!.MapId;
-                        var snapSave = director.CaptureSave() with { SavedUtc = DateTime.UnixEpoch };
+                        var snapSave = director.CaptureSave().NormalizePositions(context.Scene) with { SavedUtc = DateTime.UnixEpoch };
                         string snapQuest = data.Config.QuestName(context.QuestId) ?? string.Empty;
                         string snapMapName = data.Config.MapName(snapMap) ?? context.Scene.Info?.DisplayName ?? context.Scene.Name;
                         snapshots.Add(new StorySnapshotPoint(snapshots.Count + 1, snapMap, snapMapName,

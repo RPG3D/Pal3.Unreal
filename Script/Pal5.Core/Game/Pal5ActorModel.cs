@@ -33,6 +33,11 @@ namespace Pal5.Core.Game
     /// </summary>
     public sealed partial class Pal5ActorModel
     {
+        // Tang manor guard (retail model 510) faces -Z in bind space.
+        // Resolve the asset rather than assuming IDs agree between editions.
+        public static float YawOffsetDegrees(string path) =>
+            path.EndsWith("NpcP5/tangjiazhen/010.dff", StringComparison.OrdinalIgnoreCase) ? 180f : 0f;
+
         private readonly DffFrame[] _frames;
         private readonly int[] _trackFrames;
         private readonly int[] _indexToFrame;

@@ -110,7 +110,7 @@ internal sealed partial class Pal5SceneView
                     uv.AddRange(sectionUv);
                 }
 
-                var material = Material(data, item.NormalizedPath, new StaticSection
+                var material = Material(data, item.NormalizedPath, new Pal5StaticSection
                 {
                     Material = section.Material,
                     NormalMap = section.Surface.NormalMap,

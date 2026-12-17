@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Text.Json;
 
 namespace Pal4.Core.Game;
 
@@ -12,25 +11,15 @@ namespace Pal4.Core.Game;
 /// </summary>
 public sealed class Pal4AudioSettings : Pal.UI.AudioLevels
 {
-    private static readonly JsonSerializerOptions Options = new()
-    {
-        WriteIndented = true,
-    };
-
     /// <summary>Reads the settings file; missing/corrupt input yields defaults.</summary>
     public static Pal4AudioSettings Load(string path)
     {
         try
         {
-            if (!File.Exists(path)) return new Pal4AudioSettings();
-            Pal4AudioSettings settings =
-                JsonSerializer.Deserialize<Pal4AudioSettings>(File.ReadAllText(path), Options)
-                ?? new Pal4AudioSettings();
-            settings.Clamp();
-            return settings;
+            return File.Exists(path) ? Parse<Pal4AudioSettings>(File.ReadAllText(path)) : new();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException
-            or JsonException or NotSupportedException)
+            or NotSupportedException)
         {
             return new Pal4AudioSettings();
         }
@@ -41,11 +30,10 @@ public sealed class Pal4AudioSettings : Pal.UI.AudioLevels
     {
         try
         {
-            Clamp();
             string? directory = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
             string temporary = path + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(this, Options));
+            File.WriteAllText(temporary, Serialize());
             File.Move(temporary, path, overwrite: true);
             return true;
         }

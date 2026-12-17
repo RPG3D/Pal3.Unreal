@@ -6,20 +6,11 @@ using Pal5.Core.Game;
 
 internal sealed partial class Pal5SceneView
 {
-    // CTR deliberately excludes canopy cards. Index their unbent centers
-    // during scene upload; the view-facing quads rotate with the camera.
-    private readonly List<Vector4> _canopy = new();
-    private StaticBvh? _canopyIndex;
-    // Willow branches and trunks are ordinary mesh sections. Keep one
-    // local-space query mesh per asset and transform rays, not triangles.
-    private sealed record Plant(TriangleMesh Mesh, Bounds3 Bounds);
-    private readonly record struct Placement(Plant Plant, Matrix4x4 Inverse, Bounds3 World);
-    private readonly List<Placement> _plants = new();
-    private StaticBvh? _plantIndex;
+    private readonly Pal5FollowCamera _follow = new();
 
     private void AddCameraPlant(StaticModel model, Matrix4x4 transform)
     {
-        if (model.Sections.Count == 0 || !Matrix4x4.Invert(transform, out var inverse)) return;
+        if (model.Sections.Count == 0) return;
         if (model.CameraPlant == null)
         {
             var faces = new List<Triangle3>();
@@ -36,140 +27,13 @@ internal sealed partial class Pal5SceneView
             if (faces.Count == 0) return;
             model.CameraPlant = new(new TriangleMesh(faces), bounds);
         }
-        var plant = model.CameraPlant;
-        var box = plant.Bounds;
-        Vector3 center = Vector3.Transform((box.Max + box.Min) * 0.5f, transform);
-        Vector3 size = (box.Max - box.Min) * 0.5f;
-        Vector3 extent = Vector3.Abs(Vector3.TransformNormal(Vector3.UnitX, transform)) * size.X +
-            Vector3.Abs(Vector3.TransformNormal(Vector3.UnitY, transform)) * size.Y +
-            Vector3.Abs(Vector3.TransformNormal(Vector3.UnitZ, transform)) * size.Z;
-        _plants.Add(new(plant, inverse, new(center - extent, center + extent)));
+        _follow.AddPlant(model.CameraPlant, transform);
     }
 
-    private float _cameraArm = 1;
-    private float _returnDelay;
-    private Vector3 _previousTarget;
-    private Vector3 _previousEye, _previousLook;
-    private float _clearArm = 1;
+    public void ResolveCamera(Vector3 player, Pal5Scene scene, float dt, ref Vector3 eye, ref Vector3 look) =>
+        _follow.ResolveCamera(player, scene, dt, ref eye, ref look);
 
-    // Both boom directions are eased like PAL4's free-follow camera: the
-    // retraction stays faster so a wall is not visible for long, the
-    // extension is slower to avoid pumping when an occluder flickers, and a
-    // short hold after an occlusion keeps nearby trunks from pulsing.
-    private const float ArmRetractRate = 4.5f;
-    private const float ArmExtendRate = 1.6f;
-    private const float ArmOcclusionDrop = 0.04f;
-    private const float ArmOcclusionHold = 0.4f;
-
-    private void FinishCameraIndex()
-    {
-        if (_plants.Count != 0) _plantIndex = new StaticBvh(_plants.Select(p => p.World).ToArray());
-        if (_canopy.Count == 0) return;
-        var bounds = new Bounds3[_canopy.Count];
-        for (int i = 0; i < bounds.Length; i++)
-        {
-            Vector4 card = _canopy[i];
-            Vector3 p = new(card.X, card.Y, card.Z);
-            var extents = new Vector3(card.W * 1.42f);
-            bounds[i] = new(p - extents, p + extents);
-        }
-        _canopyIndex = new StaticBvh(bounds);
-    }
-
-    private float ClearCameraArm(Vector3 target, Vector3 eye, Vector3 look, TriangleMesh collision)
-    {
-        Vector3 ray = eye - target;
-        float distance = ray.Length();
-        if (distance < 1) return 1;
-        Vector3 view = Vector3.Normalize(eye - look);
-        Vector3 right = Vector3.Normalize(Vector3.Cross(view, Vector3.UnitY));
-        Vector3 up = Vector3.Cross(right, view);
-        float clear = 1;
-        // Only trace the visual camera; invisible map barriers never block it.
-        if (collision.Trace(target, eye, out var hit, static f => (f.Surface & 0xffff) == 2))
-            clear = Math.Min(clear, hit.Fraction - 12 / distance);
-
-        var span = Bounds3.Between(target, eye);
-        if (_plantIndex != null)
-        {
-            foreach (int index in _plantIndex.Query(span))
-            {
-                var placement = _plants[index];
-                if (!placement.World.Overlaps(span)) continue;
-                var from = Vector3.Transform(target, placement.Inverse);
-                var to = Vector3.Transform(eye, placement.Inverse);
-                if (placement.Plant.Mesh.Trace(from, to, out var branch))
-                    clear = Math.Min(clear, branch.Fraction - 10 / distance);
-            }
-        }
-        if (_canopyIndex != null)
-        {
-            var padding = new Vector3(16);
-            float depth = Vector3.Dot(ray, view);
-            foreach (int index in _canopyIndex.Query(new(span.Min - padding, span.Max + padding)))
-            {
-                Vector4 card = _canopy[index];
-                var delta = new Vector3(card.X, card.Y, card.Z) - target;
-                float t = Vector3.Dot(delta, view) / depth;
-                if (t <= 0 || t > 1 + 12 / distance) continue;
-                Vector3 offset = delta - t * ray;
-                // Cover the torso at the player's end and leave a margin for wind.
-                if (Math.Abs(Vector3.Dot(right, offset)) > card.W + 8 ||
-                    Math.Abs(Vector3.Dot(up, offset)) > card.W + 14) continue;
-                clear = Math.Min(clear, t - 16 / distance);
-            }
-        }
-        return Math.Clamp(clear, 0.24f, 1f);
-    }
-
-    public void ResolveCamera(Vector3 player, Pal5Scene scene, float dt, ref Vector3 eye, ref Vector3 look)
-    {
-        Vector3 target = player + Vector3.UnitY * 24;
-        if (target != _previousTarget || eye != _previousEye || look != _previousLook)
-        {
-            _clearArm = ClearCameraArm(target, eye, look, scene.CollisionMesh);
-            _previousTarget = target;
-            _previousEye = eye;
-            _previousLook = look;
-        }
-
-        if (_clearArm < _cameraArm - ArmOcclusionDrop)
-        {
-            // Only a real occlusion restarts the hold; the probe jitter while
-            // walking must not keep the boom pinned at the short distance.
-            _returnDelay = ArmOcclusionHold;
-        }
-        else
-        {
-            _returnDelay = Math.Max(0f, _returnDelay - Math.Clamp(dt, 0f, 0.1f));
-        }
-
-        // Retract immediately (but eased) toward the obstacle; extend only
-        // after the hold, and never feed the shortened arm back into the probe.
-        float goal = _clearArm < _cameraArm || _returnDelay <= 0f ? _clearArm : _cameraArm;
-        if (goal != _cameraArm)
-        {
-            float rate = goal < _cameraArm ? ArmRetractRate : ArmExtendRate;
-            float alpha = 1f - MathF.Exp(-rate * Math.Clamp(dt, 0f, 0.1f));
-            _cameraArm += (goal - _cameraArm) * alpha;
-            if (Math.Abs(_cameraArm - goal) < 0.002f) _cameraArm = goal;
-        }
-        _cameraArm = Math.Clamp(_cameraArm, 0.24f, 1f);
-        // Keep the player's screen position and authored heading. Never
-        // feed the shortened arm back into movement, Lua or save games.
-        if (_cameraArm >= 1f) return;
-        eye = Vector3.Lerp(target, eye, _cameraArm);
-        look = Vector3.Lerp(target, look, _cameraArm);
-    }
-
-    public void ResetCameraArm()
-    {
-        _previousTarget = _previousEye = _previousLook = default;
-        _cameraArm = _clearArm = 1;
-        _returnDelay = 0;
-    }
-
-    public float CameraArm => _cameraArm;
-    /// <summary>Collision-safe arm before easing, for camera diagnostics.</summary>
-    public float ClearArm => _clearArm;
+    public void ResetCameraArm() => _follow.ResetCameraArm();
+    public float CameraArm => _follow.CameraArm;
+    public float ClearArm => _follow.ClearArm;
 }

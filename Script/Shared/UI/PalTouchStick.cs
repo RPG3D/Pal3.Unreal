@@ -1,4 +1,5 @@
 using System.Numerics;
+using Pal.UI;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
 using UnrealSharp.InputCore;
@@ -13,7 +14,7 @@ namespace ManagedSharpDemo;
 /// </summary>
 internal sealed class PalTouchStick(string layoutPath = "Script/Pal4.Frontend/Layouts/Pal4TouchStick.json") : IDisposable
 {
-    private const float BaseDiameter = 320f; // Layout units in Pal4TouchStick.json
+    private const float BaseDiameter = TouchStickState.Diameter; // Layout units in Pal4TouchStick.json
     private readonly Stick _movement = new("stick_base", "stick_float", "stick_thumb");
     private readonly Stick _camera = new("camera_base", "camera_float", "camera_thumb");
     private URuntimeJsonWidget? _widget;
@@ -113,27 +114,20 @@ internal sealed class PalTouchStick(string layoutPath = "Script/Pal4.Frontend/La
     /// </summary>
     private sealed class Stick(string zoneId, string floatId, string thumbId)
     {
-        private const float MovementRange = BaseDiameter * (90f / 160f);
-        // The visible base is 320 units, but thumb travel on phones works best
-        // with a wider activation band: allow a horizontal 480-unit rectangle.
-        private const float ActivationHalfWidth = BaseDiameter * 0.75f;
+        private readonly TouchStickState _state = new();
         private FVector2D _zoneOrigin;
         private FVector2D _zoneSize;
         private Vector2 _float;
         private Vector2 _thumb;
         private bool _canDrag;
         private bool _shown = true;
-        private int? _pointer;
-        private Vector2 _center;
-
-        public Vector2 Value { get; private set; }
-
-        private Vector2 Displacement { get; set; }
+        public Vector2 Value => _state.Value;
 
         public void ReadGeometry(URuntimeJsonWidget? widget, bool enabled)
         {
             _canDrag = enabled && widget != null &&
-                widget.TryGetElementViewportRect(zoneId, out _zoneOrigin, out _zoneSize);
+                widget.TryGetElementViewportRect(zoneId, out _zoneOrigin, out _zoneSize) &&
+                _zoneSize.X > 0 && _zoneSize.Y > 0;
             if (!_canDrag) CancelInteraction();
         }
 
@@ -145,45 +139,11 @@ internal sealed class PalTouchStick(string layoutPath = "Script/Pal4.Frontend/La
             var point = new Vector2(
                 (float)((x - _zoneOrigin.X) / _zoneSize.X - 0.5) * BaseDiameter,
                 (float)(0.5 - (y - _zoneOrigin.Y) / _zoneSize.Y) * BaseDiameter);
-            bool startsHere = justPressed &&
-                MathF.Abs(point.X) <= ActivationHalfWidth &&
-                MathF.Abs(point.Y) <= BaseDiameter * 0.5f;
-            if (startsHere) Begin(finger, point);
-            Move(finger, point);
-            return startsHere;
+            return _state.Poll(finger, point, justPressed);
         }
 
-        private void Begin(int finger, Vector2 point)
-        {
-            if (_pointer != null) return;
-            _pointer = finger;
-            // The press point becomes the new center of the ring.
-            _center = point;
-        }
-
-        private void Move(int finger, Vector2 point)
-        {
-            if (_pointer != finger) return;
-
-            Vector2 delta = point - _center;
-            float length = delta.Length();
-            if (length > MovementRange) delta *= MovementRange / length;
-            Displacement = delta;
-            Value = delta / MovementRange;
-        }
-
-        public void EndInteraction(int finger)
-        {
-            if (_pointer == finger) CancelInteraction();
-        }
-
-        public void CancelInteraction()
-        {
-            _pointer = null;
-            Displacement = Vector2.Zero;
-            Value = Vector2.Zero;
-            _center = Vector2.Zero;
-        }
+        public void EndInteraction(int finger) => _state.Release(finger);
+        public void CancelInteraction() => _state.Cancel();
 
         public void ResetVisualState()
         {
@@ -196,7 +156,7 @@ internal sealed class PalTouchStick(string layoutPath = "Script/Pal4.Frontend/La
         {
             if (widget == null) return;
 
-            bool active = _pointer != null;
+            bool active = _state.Active;
             if (active != _shown)
             {
                 widget.SetElementVisible(floatId, active);
@@ -212,13 +172,13 @@ internal sealed class PalTouchStick(string layoutPath = "Script/Pal4.Frontend/La
 
             if (!active) return;
 
-            if (_center != _float)
+            if (_state.Center != _float)
             {
-                widget.SetElementRenderTranslation(floatId, new FVector2D(_center.X, -_center.Y));
-                _float = _center;
+                widget.SetElementRenderTranslation(floatId, new FVector2D(_state.Center.X, -_state.Center.Y));
+                _float = _state.Center;
             }
 
-            Vector2 thumb = _center + Displacement;
+            Vector2 thumb = _state.Center + _state.Displacement;
             if (thumb != _thumb)
             {
                 widget.SetElementRenderTranslation(thumbId, new FVector2D(thumb.X, -thumb.Y));

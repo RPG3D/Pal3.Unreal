@@ -177,6 +177,13 @@ namespace Pal3.Game.Scene
         internal IReadOnlyDictionary<int, ActorController> Controllers => _controllers;
         public GameEntity GetActorGameEntity(int id) => _controllers.GetValueOrDefault(id)?.GameEntity;
 
+        internal IEnumerable<ScnObjectInfo> ActiveJumpAreas()
+        {
+            foreach (int id in _activatedSceneObjects)
+                if (SceneObjects[id].ObjectInfo.Type == SceneObjectType.JumpableArea)
+                    yield return SceneObjects[id].ObjectInfo;
+        }
+
         public bool IsPositionInsideJumpableArea(int layerIndex, TileCoord tilePosition)
         {
             foreach (int objectId in _activatedSceneObjects)

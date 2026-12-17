@@ -70,11 +70,7 @@ namespace Pal3.Game.Scene.SceneObjects
         {
             if (ctx.StartedByPlayer && ctx.InitObjectId == ObjectInfo.Id)
             {
-                Owner.Story.Execute(new ActorStopActionAndStandCommand(ActorConstants.PlayerActorVirtualID));
-                Owner.Story.Execute(new PlayerActorLookAtSceneObjectCommand(ObjectInfo.Id));
-                Owner.Story.Execute(new ActorPerformActionCommand(ActorConstants.PlayerActorVirtualID,
-                        ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.Check], 1));
-
+                Owner.Story.BeginInspection(ObjectInfo);
                 _phase = Owner.Story.AdvanceSwitch(ObjectInfo, _phase);
                 PlaySfxIfAny();
             }
@@ -86,9 +82,7 @@ namespace Pal3.Game.Scene.SceneObjects
 
             yield return objectTransform.RotateAsync(targetRotation, SWITCH_ANIMATION_DURATION, AnimationCurveType.Sine);
 
-            // Save my state
-            Owner.Story.Execute(new SceneSaveGlobalThreePhaseSwitchStateCommand(
-                SceneInfo.CityName, SceneInfo.SceneName, ObjectInfo.Id, _phase.Previous, _phase.Current));
+            Owner.Story.SaveSwitchPhase(SceneInfo, ObjectInfo, _phase);
         }
 
         public void Execute(ThreePhaseSwitchStateChangedNotification notification)

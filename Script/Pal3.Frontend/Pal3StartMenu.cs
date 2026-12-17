@@ -34,21 +34,8 @@ namespace ManagedSharpDemo
         internal static string[] Stories => ActivePal3.Session.Stories.Labels;
         // These shortcuts belong to the current edition, independently of the
         // full data-driven travel/world-map menus.
-        internal static (string Label, string City, string Scene, int X, int Y)[] Scenes =>
-            ActivePal3.IsPal3A ? SideScenes : OriginalScenes;
-        private static readonly (string Label, string City, string Scene, int X, int Y)[] SideScenes =
-        [
-            ("唐家堡 · 登云麓", "Q01", "Q01", 190, 20),
-            ("蜀山 · 回家", "q02", "qH", 91, 114),
-            ("蜀山 · 绿萝嶂", "Q02", "HH", 342, 137),
-        ];
-        private static readonly (string Label, string City, string Scene, int X, int Y)[] OriginalScenes =
-        [
-            ("渝州 · 唐家堡方向", "q01", "b", 195, 212),
-            ("渝州西南 · 客栈", "q01", "xa", 215, 47),
-            ("宾化", "q02", "q02", 70, 209),
-            ("镇江", "q03", "q03", 325, 165),
-        ];
+        internal static IReadOnlyList<(string Label, string City, string Scene, int X, int Y)> Scenes =>
+            ActivePal3.Session.Stories.SceneEntries;
 
         private URuntimeJsonWidget? _widget;
         private PresentationMenu? _presentation;

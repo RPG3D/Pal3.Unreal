@@ -45,15 +45,12 @@ namespace Pal3.Game.State
         ICommandExecutor<GameStateChangedNotification>,
         ICommandExecutor<GameSwitchToMainMenuCommand>
     {
-        public const int AutoSaveSlotIndex = 0;
-        public const int ManualSlotCount = 99;
-        public bool IsAutoSaveEnabled { get; set; } = false;
+        public const int AutoSaveSlotIndex = Runtime.Pal3SaveSlots.Auto;
+        public const int ManualSlotCount = Runtime.Pal3SaveSlots.ManualCount;
+        private readonly Runtime.Pal3SaveSlots _slots;
+        public bool IsAutoSaveEnabled { get => _slots.AutoEnabled; set => _slots.AutoEnabled = value; }
         public bool IsRestoring => _game.IsRestoring;
         public string? LastLoadError { get; private set; }
-
-        private const string SAVE_FILE_FORMAT = "slot_{0}_v1.txt";
-        private const string SAVE_FOLDER_NAME = "Saves";
-        private const float AUTO_SAVE_MIN_DURATION = 120f; // 2 minutes
 
         private readonly SceneManager _sceneManager;
         private readonly Runtime.Pal3StoryController _game;
@@ -62,8 +59,6 @@ namespace Pal3.Game.State
         private readonly AudioManager _audioManager;
         private readonly PostProcessManager _postProcessManager;
 
-        private double _lastAutoSaveTime = -AUTO_SAVE_MIN_DURATION;
-        private readonly string _saveFolder;
         public SaveManager(SceneManager sceneManager,
             Runtime.Pal3StoryController game,
             CameraManager cameraManager,
@@ -79,10 +74,11 @@ namespace Pal3.Game.State
 
             // UnrealSharp hosts both games in one application. Preserve PAL3's existing
             // slots while giving PAL3A its own auto-save and 99 manual slots.
-            _saveFolder = Path.Combine(UnrealSharp.SharpDemo.UProjectStorageLibrary.ResolveWritableSavedDirectory(),
+            string folder = Path.Combine(UnrealSharp.SharpDemo.UProjectStorageLibrary.ResolveWritableSavedDirectory(),
                 Constants.GameConstants.IsPal3A ? Constants.GameConstants.AppName : string.Empty,
-                SAVE_FOLDER_NAME);
-            Directory.CreateDirectory(_saveFolder);
+                "Saves");
+            Directory.CreateDirectory(folder);
+            _slots = new(ActivePal3.Session, new SaveFiles(folder));
 
             ActivePal3.Session.Executors.Register(this);
         }
@@ -92,52 +88,37 @@ namespace Pal3.Game.State
             ActivePal3.Session.Executors.UnRegister(this);
         }
 
-        private string GetSaveFilePath(int slotIndex)
+        private sealed class SaveFiles(string folder) : Runtime.IPal3SaveFiles
         {
-            if (slotIndex < AutoSaveSlotIndex || slotIndex > ManualSlotCount)
+            public bool Exists(string name) => File.Exists(Path.Combine(folder, name));
+            public DateTime LastWriteTime(string name) => File.GetLastWriteTime(Path.Combine(folder, name));
+            public string Read(string name) => File.ReadAllText(Path.Combine(folder, name));
+            public void WriteAtomic(string name, string text)
             {
-                throw new ArgumentOutOfRangeException(nameof(slotIndex));
+                string path = Path.Combine(folder, name);
+                string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    File.WriteAllText(temporary, text);
+                    File.Move(temporary, path, overwrite: true);
+                }
+                finally
+                {
+                    try { File.Delete(temporary); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
             }
-            return Path.Combine(_saveFolder, string.Format(SAVE_FILE_FORMAT, slotIndex));
         }
 
-        public bool SaveSlotExists(int slotIndex)
-        {
-            return File.Exists(GetSaveFilePath(slotIndex));
-        }
-
-        public DateTime GetSaveSlotLastWriteTime(int slotIndex)
-        {
-            return File.GetLastWriteTime(GetSaveFilePath(slotIndex));
-        }
+        public bool SaveSlotExists(int slotIndex) => _slots.Exists(slotIndex);
+        public DateTime GetSaveSlotLastWriteTime(int slotIndex) => _slots.LastWriteTime(slotIndex);
+        public string? LoadFromSaveSlot(int slotIndex) => _slots.Read(slotIndex);
 
         public bool SaveGameStateToSlot(int slotIndex, IList<ICommand> stateCommands)
         {
-            string saveFilePath = GetSaveFilePath(slotIndex);
-            string temporaryPath = saveFilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                File.WriteAllText(temporaryPath, string.Join('\n', stateCommands.Select(ActivePal3.Session.Commands.Format)));
-                File.Move(temporaryPath, saveFilePath, overwrite: true);
-                EngineLogger.Log($"Game state saved to: {saveFilePath}");
-                return true;
-            }
-            catch (Exception ex)
-            {
-                EngineLogger.LogException(ex);
-                return false;
-            }
-            finally
-            {
-                try { File.Delete(temporaryPath); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
-        }
-
-        public string LoadFromSaveSlot(int slotIndex)
-        {
-            return SaveSlotExists(slotIndex) ? File.ReadAllText(GetSaveFilePath(slotIndex)) : null;
+            try { _slots.Write(slotIndex, stateCommands); return true; }
+            catch (Exception ex) { EngineLogger.LogException(ex); return false; }
         }
 
         public void Restore(string content, Action beforeRestore)
@@ -291,21 +272,13 @@ namespace Pal3.Game.State
 
         public void Execute(GameStateChangedNotification command)
         {
-            if (!IsAutoSaveEnabled || IsRestoring) return;
-
-            // Auto save game state in auto-save slot when entering gameplay state
-            // and no script is running
-            if (command.NewState == GameState.Gameplay && _game.CanSave &&
-                GameClock.RealSeconds - _lastAutoSaveTime > AUTO_SAVE_MIN_DURATION)
+            if (command.NewState != GameState.Gameplay || IsRestoring) return;
+            try
             {
-                IList<ICommand> gameStateCommands = ConvertCurrentGameStateToCommands(SaveLevel.Full);
-
-                if (SaveGameStateToSlot(AutoSaveSlotIndex, gameStateCommands))
-                {
-                    _lastAutoSaveTime = GameClock.RealSeconds;
-                    EngineLogger.LogWarning($"Game state auto-saved to slot {AutoSaveSlotIndex}");
-                }
+                _slots.TryAutoSave(GameClock.RealSeconds, _game.CanSave,
+                    () => ConvertCurrentGameStateToCommands(SaveLevel.Full));
             }
+            catch (Exception ex) { EngineLogger.LogException(ex); }
         }
 
         public void Execute(GameSwitchToMainMenuCommand command)

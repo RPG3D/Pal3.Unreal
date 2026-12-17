@@ -45,8 +45,7 @@ static class SwitchTest
                         host.Messages.Last() is not ThreePhaseSwitchStateChangedNotification notice ||
                         notice.ObjectId != obj.Id || notice.CurrentState != next.Current)
                         throw new Exception($"Incorrect phase for {path}/{obj.Id}");
-                    story.Execute(new SceneSaveGlobalThreePhaseSwitchStateCommand(info.CityName, info.SceneName,
-                        obj.Id, next.Previous, next.Current));
+                    story.SaveSwitchPhase(info, obj, next);
                     var commands = string.Join('\n', story.SaveWorldCommands().Select(session.Commands.Format));
                     story.Execute(new ResetGameStateCommand());
                     foreach (var command in session.Commands.Parse(commands)) story.Execute(command);

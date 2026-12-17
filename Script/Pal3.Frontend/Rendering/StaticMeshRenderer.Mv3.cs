@@ -111,26 +111,6 @@ public partial class StaticMeshRenderer
         return true;
     }
 
-    internal static void SampleMv3Vertices(in Mv3Mesh mesh, int frameA, int frameB, float alpha, Vector3[] destination)
-    {
-        int offsetA = frameA * mesh.SourceVertexCount;
-        int offsetB = frameB * mesh.SourceVertexCount;
-        for (int i = 0; i < destination.Length; ++i)
-            destination[i] = SampleVertex(mesh.FrameVertices, mesh.VertexIndices[i], offsetA, offsetB, alpha);
-    }
-
-    private static Vector3 SampleVertex(Mv3Vert[] frames, int sourceIndex, int offsetA, int offsetB, float alpha)
-    {
-        return Vector3.Lerp(ToEnginePosition(frames[offsetA + sourceIndex]), ToEnginePosition(frames[offsetB + sourceIndex]), alpha);
-    }
-
-    private static Vector3 ToEnginePosition(Mv3Vert vertex)
-    {
-        const float Scale = UnrealPrimitivesConvertor.GameBoxMv3UnitToEngineUnit;
-        // Match the CPU renderer's coordinate conversion and interpolation order.
-        return new Vector3(-(float)vertex.X / Scale, (float)vertex.Y / Scale, (float)vertex.Z / Scale);
-    }
-
     private Bounds GetMv3LocalBounds()
     {
         // Gameplay queries need the exact pose. The scene proxy uses a broader
@@ -139,11 +119,11 @@ public partial class StaticMeshRenderer
         int offsetA = frameA * _mv3Mesh.SourceVertexCount;
         int offsetB = frameB * _mv3Mesh.SourceVertexCount;
         int[] indices = _mv3Mesh.UsedSourceIndices;
-        Vector3 min = SampleVertex(_mv3Mesh.FrameVertices, indices[0], offsetA, offsetB, alpha);
+        Vector3 min = Pal3.Runtime.Mv3Pose.SampleVertex(_mv3Mesh.FrameVertices, indices[0], offsetA, offsetB, alpha);
         Vector3 max = min;
         for (int i = 1; i < indices.Length; ++i)
         {
-            Vector3 p = SampleVertex(_mv3Mesh.FrameVertices, indices[i], offsetA, offsetB, alpha);
+            Vector3 p = Pal3.Runtime.Mv3Pose.SampleVertex(_mv3Mesh.FrameVertices, indices[i], offsetA, offsetB, alpha);
             min = new Vector3(MathF.Min(min.X, p.X), MathF.Min(min.Y, p.Y), MathF.Min(min.Z, p.Z));
             max = new Vector3(MathF.Max(max.X, p.X), MathF.Max(max.Y, p.Y), MathF.Max(max.Z, p.Z));
         }

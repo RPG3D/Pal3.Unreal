@@ -1,10 +1,12 @@
 using Pal4.Core.Archive;
+using System.Numerics;
 using Pal4.Core.Formats;
 
 internal static class Pal4EffectChecks
 {
     public static void Run(Action<bool, string> check)
     {
+        CheckEmitter(check);
         string? root = Environment.GetEnvironmentVariable("PAL4_DATA_PATH");
         if (string.IsNullOrEmpty(root)) return;
         if (Directory.Exists(Path.Combine(root, "gamedata"))) root = Path.Combine(root, "gamedata");
@@ -150,5 +152,40 @@ internal static class Pal4EffectChecks
         check(soundChecked, "A shipped effect carries Sound3DObject");
         check(soundLoopChecked, "A shipped effect exercises PlaySound3DTask loop");
         check(soundDelayChecked, "A shipped effect delays PlaySound3DTask");
+    }
+
+    private static void CheckEmitter(Action<bool, string> check)
+    {
+        var definition = new Pal4EffectObject
+        {
+            EmitGap = .1f, EmitCount = 4, Life = 1, StartSizeX = 2, EndSizeX = 6,
+            StartSizeY = 8, EndSizeY = 4, EndRotation = 180, InitVelocity = 2,
+            Force = new(0, -2, 0), PreRenderTime = .1f
+        };
+        var pose = new Pal4EffectPose(default, default, Vector3.One, Vector4.One, true, .5f);
+        var emitter = new Pal4ParticleEmitter(definition, 6, new Random(17));
+        emitter.Advance(pose, .5f);
+        var sample = emitter[0];
+        check(emitter.Count == 3 && sample.Size == new Vector2(4, 6) &&
+              sample.Position == new Vector3(0, .5f, 0) && Math.Abs(sample.Radians - MathF.PI / 2) < .001f &&
+              sample.Color == definition.ParticleColor(.5f), "EFT count, semi-implicit motion, size, spin and tint");
+        emitter.ShiftOrigin(new(10, 0, 0));
+        emitter.Advance(pose with { EmissionLimit = 0 }, .1f);
+        check(emitter.Count == 3 && emitter[0].Position.X == -10, "weather shift and emission gate preserve live drops");
+        emitter.Advance(pose with { Visible = false }, .5f);
+        check(emitter.Count == 0, "invisible particles expire");
+        emitter.Prewarm(pose);
+        check(emitter.Count == 3, "prewarm honours capacity");
+        var spray = new Pal4EffectObject { EmitCount = 2, EmitGap = .1f, Life = .3f,
+            EmitBox = new(1, 2, 3), BoxEmitter = true, InitVelocity = 0, Force = default };
+        var a = new Pal4ParticleEmitter(spray, 5, new Random(7));
+        var b = new Pal4ParticleEmitter(spray, 5, new Random(7));
+        var partial = pose with { EmissionLimit = .65f };
+        for (int i = 0; i < 2; ++i) { a.Advance(partial, .1f); b.Advance(partial, .1f); }
+        check(a[0] == b[0] && a[1] == b[1] && a[0] != a[1], "seeded EFT replay");
+        // 2 spawns + 1 limited spawn + 2 spawns - 2 expired. The second wave now leads the strip.
+        var survivor = a[2].Position;
+        a.Advance(pose with { EmissionLimit = 1 }, .1f);
+        check(a.Count == 3 && a[0].Position == survivor, "particle expiration preserves strip order");
     }
 }
