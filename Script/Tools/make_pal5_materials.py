@@ -794,9 +794,16 @@ return billboard * size - float3(0, corner.x, -corner.y)
         speed = node(material, unreal.MaterialExpressionMultiply, -930, -190)
         mel.connect_material_expressions(time, "", speed, "A")
         mel.connect_material_expressions(uv[1], "", speed, "B")
+        offset = speed
+        if not title:
+            # The flow vector is constant per water card. Wrap only the
+            # translation so base UV derivatives stay continuous.
+            material.set_editor_property("float_precision_mode", unreal.MaterialFloatPrecisionMode.MFPM_FULL)
+            offset = node(material, unreal.MaterialExpressionFrac, -790, -120)
+            mel.connect_material_expressions(speed, "", offset, "")
         scroll = node(material, unreal.MaterialExpressionAdd, -670, -200)
         mel.connect_material_expressions(uv[0], "", scroll, "A")
-        mel.connect_material_expressions(speed, "", scroll, "B")
+        mel.connect_material_expressions(offset, "", scroll, "B")
         mel.connect_material_expressions(scroll, "", texture, "UVs")
     if scan:
         # duluv: the moving radial sheet masks a stationary second UV set.
@@ -824,6 +831,9 @@ return billboard * size - float3(0, corner.x, -corner.y)
 
 def water_material(name):
     material = get_or_create(name)
+    # A half-precision clock steps by 0.25 s after 512 s. Keep the wave
+    # clock and sampled UVs at full precision on mobile.
+    material.set_editor_property("float_precision_mode", unreal.MaterialFloatPrecisionMode.MFPM_FULL)
     mel = unreal.MaterialEditingLibrary
     material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
     material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
@@ -856,11 +866,13 @@ def water_material(name):
         "Waves": (waves, ""), "UV": (uv, ""), "Seconds": (time, ""),
         "Tint": (water, "RGB"), "Foam": (wave, "RGB"), "Settings": (params, "RGB"),
     }, """
-float phase = frac(Seconds * 0.01) * Settings.x;
-float3 n = Texture2DSample(Waves, WavesSampler, UV + float2(phase * 200, 0)).rgb;
-n += Texture2DSample(Waves, WavesSampler, UV * 2 + float2(phase * 400, 0)).rgb;
-n += Texture2DSample(Waves, WavesSampler, UV * 4 + float2(phase * 200, 0)).rgb;
-n += Texture2DSample(Waves, WavesSampler, UV * 8 + float2(phase * 100, 0)).rgb;
+// Wrap by whole texture repeats, not elapsed seconds. A 100-second
+// reset jumps when the map's WaveScroll * 100 is not an integer.
+float phase = frac(Seconds * Settings.x);
+float3 n = Texture2DSample(Waves, WavesSampler, UV + float2(phase * 2, 0)).rgb;
+n += Texture2DSample(Waves, WavesSampler, UV * 2 + float2(phase * 4, 0)).rgb;
+n += Texture2DSample(Waves, WavesSampler, UV * 4 + float2(phase * 2, 0)).rgb;
+n += Texture2DSample(Waves, WavesSampler, UV * 8 + float2(phase, 0)).rgb;
 n = n * 0.5 - 1;
 float up = saturate(n.z * rsqrt(max(dot(n,n), 0.00001)));
 float crest = pow(up * up, 512) * (0.2 + 1.8 * Settings.y) * (1 + 25 * saturate(Settings.y - 0.05));
