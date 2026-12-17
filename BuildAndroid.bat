@@ -8,29 +8,13 @@ rem Usage:
 rem   BuildAndroid.bat [Config] [--skip-editor] [--clean]
 rem
 rem   Config        - Development (default), Test, Shipping, Debug
-rem   --skip-editor - Skip step 2.5 (Editor build), when flat Binaries already valid
-rem   --clean       - Force-delete UHT headers so BuildBindings re-runs
+rem   --skip-editor - Reuse an existing native Win64 Editor for Cook
+rem   --clean       - Force Game UHT and refresh Editor bindings
 rem
-rem Pipeline (three logical phases, each with a host-side prerequisite):
-rem   1.  Build.bat SharpDemo Win64 config    - PREREQ of phase A: only a Game-target
-rem                                             UBT build generates UHT/Game glue, which
-rem                                             the managed publish (phase A) consumes.
-rem   A.  RunUAT PackageProjectMobile  - compile managed DLLs -> Content/Managed/
-rem                                             Android/ (from the platform settings).
-rem   2.5 Build.bat SharpDemoEditor Win64     - PREREQ of phase B: cook runs
-rem                                             UnrealEditor-Cmd, whose UnrealSharp runtime
-rem                                             loads plugin managed assemblies from flat
-rem                                             Binaries/Managed/<tfm>/ (backfilled by the
-rem                                             editor-target [UnrealSharp] build step) and
-rem                                             guarantees editor binaries exist.
-rem   B.  Build.bat SharpDemo Android         - prebuild the Android target with the
-rem                                             system .NET (UBT rules need .NET 11).
-rem   C.  RunUAT BuildCookRun Android         - cook + pak + stage + archive + gradle
-rem                                             with -NoCompile (no -Build): UAT must
-rem                                             not spawn its bundled-.NET UBT.
-rem
-rem Steps 1 and 2.5 are idempotent/incremental (~40s when warm); neither is skippable
-rem on a cold tree (glue / flat managed would be missing or stale).
+rem   1. Build Android Game once for UHT/Game glue, the .so and the target receipt.
+rem   2. Publish Android assemblies and the selected runtime BCL.
+rem   3. Prepare the Win64 Editor and its separate managed output for Cook.
+rem   4. Cook, stage and package the existing Android build with UAT.
 rem
 rem Requires: Visual Studio, Android NDK r28 (UE 5.9 minimum), .NET 10 SDK
 rem ============================================================================
@@ -47,8 +31,8 @@ set "PLUGIN_DIR=%PROJ_DIR%\Plugins\UnrealSharp"
 
 rem Run Build.bat/RunUAT.bat on the system .NET. UAT's internal UBT launch
 rem ignores this variable and still uses the engine's bundled .NET 10, which
-rem cannot load this project's .NET 11 rules; Step 3 therefore prebuilds the
-rem target through Build.bat and runs UAT with -NoCompile (no -Build).
+rem cannot load this project's .NET 11 rules. Build through Build.bat and
+rem pass -SkipBuild to BuildCookRun.
 set "UE_USE_SYSTEM_DOTNET=1"
 
 rem mobile20261120 publishes application assemblies independently of the runtime.
@@ -103,19 +87,30 @@ set "UAT=%ENGINE%\Engine\Build\BatchFiles\RunUAT.bat"
 set "BUILD=%ENGINE%\Engine\Build\BatchFiles\Build.bat"
 
 rem ============================================================================
-rem Step 1 - Build native Game target (generates UHT/Game/ glue)
+rem Game glue is shared across platforms, but UBT tracks headers per target.
+rem Only force UHT on a switch or missing output. Forcing it on every run can
+rem invalidate native generated code and relink the entire Android library.
 rem ============================================================================
 echo.
 echo ==============================================================
-echo [Step 1/4] Building Game target (Win64, generates UHT/Game/ glue)...
+echo [Step 1/4] Building Android Game and generating UHT/Game glue...
 echo ==============================================================
-set "STEP1_ARGS=SharpDemo Win64 %BUILD_CONFIG% -Project="%PROJ_FILE%" -WaitMutex"
-call "%BUILD%" %STEP1_ARGS%
-set "GAME_BUILD_RESULT=%ERRORLEVEL%"
-if %GAME_BUILD_RESULT% neq 0 (
-    echo [FAIL] Step 1 - native Game build failed
+set "GAME_GLUE=%PROJ_DIR%\Intermediate\UnrealSharp\UHT\Game"
+set "GLUE_KEY=Android-arm64-%BUILD_CONFIG%"
+set "UHT_ARGS=-ForceHeaderGeneration"
+if "%CLEAN_UHT%"=="0" if exist "%GAME_GLUE%\SharpDemo\SharpDemo.csproj" (
+    findstr /i /x /l /c:"%GLUE_KEY%" "%GAME_GLUE%\LastBuildTarget.txt" >nul 2>nul && set "UHT_ARGS="
+)
+call "%BUILD%" SharpDemo Android %BUILD_CONFIG% -Project="%PROJ_FILE%" -WaitMutex -SkipDeploy %UHT_ARGS%
+if errorlevel 1 (
+    echo [FAIL] Step 1 - Android Game build failed
     exit /b 1
 )
+if not exist "%GAME_GLUE%\SharpDemo\SharpDemo.csproj" (
+    echo [FAIL] Android UHT did not generate SharpDemo glue.
+    exit /b 1
+)
+if defined UHT_ARGS >"%GAME_GLUE%\LastBuildTarget.txt" echo %GLUE_KEY%
 echo [ OK ] Step 1 complete.
 
 rem ============================================================================
@@ -133,10 +128,10 @@ if %ERRORLEVEL% neq 0 (
 echo [ OK ] Step 2 complete.
 
 rem ============================================================================
-rem Step 2.5 - Build Editor (fill flat Binaries/Managed/<tfm> for cook)
+rem Step 3 - Build Editor (fill flat Binaries/Managed/<tfm> for cook)
 rem ============================================================================
 if "%SKIP_EDITOR%"=="1" (
-    echo [SKIP] Step 2.5 - Editor build skipped via --skip-editor
+    echo [SKIP] Native Editor build skipped via --skip-editor
     goto :step3
 )
 
@@ -147,18 +142,16 @@ if "%CLEAN_UHT%"=="1" (
 
 echo.
 echo ==============================================================
-echo [Step 2.5/4] Building Editor (backfill flat Binaries for cook)...
+echo [Step 3/4] Building Win64 Editor for Cook...
 echo ==============================================================
-set "STEP25_ARGS=SharpDemoEditor Win64 Development -Project="%PROJ_FILE%" -WaitMutex"
-call "%BUILD%" %STEP25_ARGS%
+call "%BUILD%" SharpDemoEditor Win64 Development -Project="%PROJ_FILE%" -WaitMutex
 if %ERRORLEVEL% neq 0 (
-    echo [FAIL] Step 2.5 - Editor build failed
+    echo [FAIL] Step 3 - Editor build failed
     exit /b 1
 )
-echo [ OK ] Step 2.5 complete.
 
 rem ============================================================================
-rem Step 3 - Package APK (Cook + Pak + Stage + Archive)
+rem Prepare and verify both managed outputs before staging.
 rem ============================================================================
 :step3
 rem Prepare existing Editor bindings even when the native Editor build was skipped.
@@ -172,18 +165,10 @@ if %ERRORLEVEL% neq 0 (
 )
 echo.
 echo ==============================================================
-echo [Step 3/4] Verifying Editor and Android managed output...
+echo Verifying Editor and Android managed output...
 dotnet run --project "%PROJ_DIR%\tools\ManagedModules\Tests\ManagedModules.Tests.csproj" -c Release -- --verify Editor Android
 if errorlevel 1 exit /b 1
-echo Prebuilding Android target (system dotnet)...
-echo ==============================================================
-set "ANDROID_ARGS=SharpDemo Android %BUILD_CONFIG% -Project="%PROJ_FILE%" -WaitMutex"
-call "%BUILD%" %ANDROID_ARGS%
-if %ERRORLEVEL% neq 0 (
-    echo [FAIL] Step 3 - Android target build failed
-    exit /b 1
-)
-echo [ OK ] Android target complete.
+echo [ OK ] Step 3 complete.
 
 rem PackageProjectMobile already chose the BCL for the target backend.
 if not exist "%PROJ_DIR%\Content\Managed\Android\System.Private.CoreLib.dll" (
@@ -193,15 +178,14 @@ if not exist "%PROJ_DIR%\Content\Managed\Android\System.Private.CoreLib.dll" (
 
 echo.
 echo ==============================================================
-echo [Step 3/4] Packaging APK (BuildCookRun Android, -NoCompile)...
+echo [Step 4/4] Packaging APK using the existing Android Game build...
 echo ==============================================================
-set "STEP3_ARGS=BuildCookRun -project="%PROJ_FILE%" -NoCompile -Target=SharpDemo -TargetPlatform=Android -ClientConfig=%BUILD_CONFIG% -Cook -Pak -Stage -Archive -package -nocompileuat"
-call "%UAT%" %STEP3_ARGS%
+call "%UAT%" BuildCookRun -project="%PROJ_FILE%" -NoCompile -SkipBuild -Target=SharpDemo -TargetPlatform=Android -ClientConfig=%BUILD_CONFIG% -Cook -Pak -Stage -Archive -package -nocompileuat
 if %ERRORLEVEL% neq 0 (
-    echo [FAIL] Step 3 - BuildCookRun failed
+    echo [FAIL] Step 4 - BuildCookRun failed
     exit /b 1
 )
-echo [ OK ] Step 3 complete.
+echo [ OK ] Step 4 complete.
 
 rem ============================================================================
 rem Verify

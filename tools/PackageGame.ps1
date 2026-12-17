@@ -35,8 +35,23 @@ if (($Platform -eq 'Android' -and $managedArch -ne 'arm64') -or
     throw "Unsupported $Platform architecture $managedArch."
 }
 
-& $build $target $hostPlatform $Configuration "-Project=$project" -WaitMutex
-CheckExit 'Game glue build'
+# Refresh the shared UHT/<target type> output for the actual destination.
+# Build the native binary and receipt once, leaving deployment to BuildCookRun.
+$archArgs = @()
+if ($Architecture) { $archArgs += "-architecture=$Architecture" }
+$glue = Join-Path $projectRoot "Intermediate/UnrealSharp/UHT/$TargetType"
+$glueProject = Join-Path $glue 'SharpDemo/SharpDemo.csproj'
+$lastTarget = Join-Path $glue 'LastBuildTarget.txt'
+$glueKey = "$Platform-$managedArch-$Configuration"
+$uhtArgs = @()
+if (!(Test-Path -LiteralPath $glueProject) -or !(Test-Path -LiteralPath $lastTarget) -or
+    (Get-Content -LiteralPath $lastTarget -First 1) -ne $glueKey) {
+    $uhtArgs += '-ForceHeaderGeneration'
+}
+& $build $target $Platform $Configuration "-Project=$project" -WaitMutex -SkipDeploy @archArgs @uhtArgs
+CheckExit "$Platform native target and glue"
+if (!(Test-Path -LiteralPath $glueProject)) { throw "Missing $TargetType glue project: $glueProject" }
+if ($uhtArgs) { Set-Content -LiteralPath $lastTarget -Value $glueKey -Encoding ascii }
 $projectArgs = @("-ScriptsForProject=$project", "-Project=$project", "-ScriptDir=$projectRoot", '-NoCompile')
 $targetArgs = @("-TargetPlatform=$Platform", "-TargetArchitecture=$managedArch", "-UETargetType=$TargetType", "-UEBuildConfig=$Configuration")
 if ($mobile) {
@@ -61,8 +76,7 @@ CheckExit 'Editor managed solution'
 & dotnet run --project (Join-Path $projectRoot 'tools/ManagedModules/Tests/ManagedModules.Tests.csproj') -c Release -- --verify Editor $Platform
 CheckExit 'Managed delivery checks'
 if (!$ArchiveDirectory) { $ArchiveDirectory = Join-Path $projectRoot ("ArchivedBuilds/" + $Platform + '-' + $Configuration) }
-$package = @('BuildCookRun',"-project=$project",'-Build',"-Target=$target","-TargetPlatform=$Platform","-ClientConfig=$Configuration",'-Pak','-Stage','-Archive','-package','-nocompileuat',"-archivedirectory=$ArchiveDirectory")
+$package = @('BuildCookRun',"-project=$project",'-SkipBuild',"-Target=$target","-TargetPlatform=$Platform","-ClientConfig=$Configuration",'-Pak','-Stage','-Archive','-package','-nocompileuat',"-archivedirectory=$ArchiveDirectory")
 if ($SkipCook) { $package += '-skipcook' } else { $package += '-Cook' }
-if ($Architecture) { $package += "-architecture=$Architecture" }
-& $uat @package
+& $uat @package @archArgs
 CheckExit 'UE package'

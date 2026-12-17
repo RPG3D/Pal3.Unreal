@@ -72,3 +72,18 @@ PY
 cp "$editor_ini" "$ini_backup/editor.active"
 cp "$target_ini" "$ini_backup/target.active"
 touch -c "$sdk_rules"
+
+# UBT caches native headers per platform, but UnrealSharp shares UHT/Game.
+# Keep the key compatible with BuildAndroid.bat and tools/PackageGame.ps1.
+build_mobile_game() {
+  local platform="$1" config="$2"
+  local glue="$PROJ/Intermediate/UnrealSharp/UHT/Game"
+  local key="$platform-arm64-$config"
+  local args=(SharpDemo "$platform" "$config" -project="$UPROJECT" -architecture=arm64 -SkipDeploy)
+  if [[ ! -f "$glue/SharpDemo/SharpDemo.csproj" ]] || ! grep -Fqx "$key" "$glue/LastBuildTarget.txt" 2>/dev/null; then
+    args+=(-ForceHeaderGeneration)
+  fi
+  "$BUILD" "${args[@]}" || return 1
+  [[ -f "$glue/SharpDemo/SharpDemo.csproj" ]] || { echo "Missing $platform Game glue"; return 1; }
+  printf '%s\n' "$key" > "$glue/LastBuildTarget.txt"
+}

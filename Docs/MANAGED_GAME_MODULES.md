@@ -32,6 +32,10 @@ Mono 编辑器默认使用 JIT 和完整重载。启动编辑器时传入 `-DotN
 
 完整打包使用 [BuildAndroid.bat](../BuildAndroid.bat)、[PackageGame.ps1](../tools/PackageGame.ps1) 或 Mac 上的 [Android](../build-android-mac.sh) 和 [iOS](../build-ios-mac.sh) 脚本。它们直接调用插件的 UAT 命令。桌面用 `PackageProject`，移动端用 `PackageProjectMobile`。无需另编项目发布工具。
 
+1. UBT 按游戏的目标平台、架构和配置生成原生二进制和 `.target` 收据。各平台共用 `Intermediate/UnrealSharp/UHT/Game`。打包脚本在这个目录用 `LastBuildTarget.txt` 记录上次目标，首次运行、切换目标或缺少绑定工程时才强制执行 UHT。同一目标的增量构建由 UBT 检查头文件变化。`-SkipDeploy` 将封包留给最后一步。
+2. 用同一目标配置发布托管程序集。Cook 使用宿主机的 `SharpDemoEditor Development` 和独立的 Editor Glue，随后校验两套托管输出。
+3. `BuildCookRun -SkipBuild` 复用第一步的原生产物，执行 Cook、Stage、打包和归档。Mac 运行时矩阵在第一步前清理旧组合的产物，发布和打包之间须保留目标平台的 `Binaries`。
+
 已有对应目标的 UHT 绑定时，可在仓库根目录单独更新托管产物。以下为 Windows 示例，按需选用。
 
 ```powershell

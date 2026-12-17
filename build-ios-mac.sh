@@ -45,9 +45,12 @@ if [ -x "$PROJ/Plugins/UnrealSharp/Tools/verify-calli-abi.py" ]; then
   log "Step 1.5 OK"
 fi
 
-# ---- Step 2: Game-target UBT build -------------------------------------------
-log "Step 2: Game-target UBT build"
-"$BUILD" SharpDemo Mac Development -project="$UPROJECT" \
+# Drop the previous combo's frameworks before building the new binary and receipt.
+rm -rf "$PROJ/Binaries/IOS" "$PROJ/Saved/StagedBuilds/IOS"
+
+# ---- Step 2: iOS device Game UBT build --------------------------------------
+log "Step 2: iOS Game and UHT/Game glue"
+build_mobile_game IOS Development \
   > "$LOGS/ios-$EDITOR_RT-$TARGET_RT-game.log" 2>&1 || { echo "FAIL step 2"; tail -20 "$LOGS/ios-$EDITOR_RT-$TARGET_RT-game.log"; exit 1; }
 log "Step 2 OK"
 
@@ -74,16 +77,11 @@ dotnet run --project "$PROJ/tools/ManagedModules/Tests/ManagedModules.Tests.cspr
 log "Step 4.5 OK"
 
 # ---- Step 5: BuildCookRun -> .app ----------------------------------------------
-# UBT never prunes staged frameworks, so a previous run's Mono.framework (or
-# CoreCLR.framework) survives into the next bundle. Wipe the staging tree so the
-# packaged .app only contains the framework its backend actually needs.
-rm -rf "$PROJ/Binaries/IOS" "$PROJ/Saved/StagedBuilds/IOS"
-
 ARCHIVE="$PROJ/Packaged/IOS-$EDITOR_RT-$TARGET_RT"
 rm -rf "$ARCHIVE"; mkdir -p "$ARCHIVE"
 log "Step 5: BuildCookRun -> $ARCHIVE"
-"$UAT" BuildCookRun -project="$UPROJECT" -Build -Target=SharpDemo \
-  -TargetPlatform=IOS -ClientConfig=Development -Cook -Pak -Stage \
+"$UAT" BuildCookRun -project="$UPROJECT" -SkipBuild -Target=SharpDemo \
+  -TargetPlatform=IOS -architecture=arm64 -ClientConfig=Development -Cook -Pak -Stage \
   -Archive -package -nocompileuat -archivedirectory="$ARCHIVE" \
   > "$LOGS/ios-$EDITOR_RT-$TARGET_RT-cook.log" 2>&1 || { echo "FAIL step 5"; tail -30 "$LOGS/ios-$EDITOR_RT-$TARGET_RT-cook.log"; exit 1; }
 log "Step 5 OK"

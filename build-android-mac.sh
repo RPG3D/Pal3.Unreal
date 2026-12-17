@@ -12,7 +12,7 @@
 #
 # Per-combo flow (mirrors BuildAndroid.bat):
 #   1. write combo ini state (DotNetRuntimeEditor / Android DotNetRuntime)
-#   2. Game-target UBT build (Mac host; generates UHT/Game glue)
+#   2. Android Game UBT build (UHT/Game glue, native library and receipt)
 #   3. RunUAT PackageProjectMobile (publish managed -> Content/Managed/Android)
 #   4. Editor UBT build (cook prerequisite; backfills flat Binaries/Managed)
 #   5. RunUAT BuildCookRun (cook+pak+stage+archive -> APK)
@@ -61,9 +61,12 @@ if [ -x "$PROJ/Plugins/UnrealSharp/Tools/verify-calli-abi.py" ]; then
   log "Step 1.5 OK"
 fi
 
-# ---- Step 2: Game-target UBT build (UHT/Game glue) ---------------------------
-log "Step 2: Game-target UBT build"
-"$BUILD" SharpDemo Mac Development -project="$UPROJECT" \
+# Remove the previous runtime combo before building the receipt that UAT will use.
+rm -rf "$PROJ/Binaries/Android" "$PROJ/Saved/StagedBuilds/Android"
+
+# ---- Step 2: Android Game UBT build (UHT/Game glue) --------------------------
+log "Step 2: Android Game and UHT/Game glue"
+build_mobile_game Android Development \
   > "$LOGS/combo$COMBO-game.log" 2>&1 || { echo "FAIL step 2"; tail -20 "$LOGS/combo$COMBO-game.log"; exit 1; }
 log "Step 2 OK"
 
@@ -90,14 +93,10 @@ dotnet run --project "$PROJ/tools/ManagedModules/Tests/ManagedModules.Tests.cspr
 log "Step 4.5 OK"
 
 # ---- Step 5: BuildCookRun -> APK ---------------------------------------------
-# UBT never prunes stale staged/native outputs; wipe them so a package never
-# inherits the previous combo's binaries.
-rm -rf "$PROJ/Binaries/Android" "$PROJ/Saved/StagedBuilds/Android"
-
 ARCHIVE="$PROJ/Packaged/Android-$COMBO"
 rm -rf "$ARCHIVE"; mkdir -p "$ARCHIVE"
 log "Step 5: BuildCookRun -> $ARCHIVE"
-"$UAT" BuildCookRun -project="$UPROJECT" -Build -Target=SharpDemo \
+"$UAT" BuildCookRun -project="$UPROJECT" -SkipBuild -Target=SharpDemo \
   -TargetPlatform=Android -ClientConfig=Development -Cook -Pak -Stage \
   -Archive -package -nocompileuat -archivedirectory="$ARCHIVE" \
   > "$LOGS/combo$COMBO-cook.log" 2>&1 || { echo "FAIL step 5"; tail -30 "$LOGS/combo$COMBO-cook.log"; exit 1; }
