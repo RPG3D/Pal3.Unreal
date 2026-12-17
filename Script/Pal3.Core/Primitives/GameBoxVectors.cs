@@ -71,7 +71,7 @@ namespace Pal3.Core.Primitives
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static GameBoxVector3 Cross(GameBoxVector3 a, GameBoxVector3 b) => new (
-            (float) ((double) a.Y * (double) b.Z - (double) a.X * (double) b.Y),
+            (float) ((double) a.Y * (double) b.Z - (double) a.Z * (double) b.Y),
             (float) ((double) a.Z * (double) b.X - (double) a.X * (double) b.Z),
             (float) ((double) a.X * (double) b.Y - (double) a.Y * (double) b.X));
 
@@ -131,17 +131,7 @@ namespace Pal3.Core.Primitives
             new GameBoxVector3(a.X / d, a.Y / d, a.Z / d);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool operator ==(GameBoxVector3 a, GameBoxVector3 b)
-        {
-            float dx = a.X - b.X;
-            float dy = a.Y - b.Y;
-            float dz = a.Z - b.X;
-
-            return
-                (double) dx * (double) dx +
-                (double) dy * (double) dy +
-                (double) dz * (double) dz < 9.999999439624929E-11;
-        }
+        public static bool operator ==(GameBoxVector3 a, GameBoxVector3 b) => a.Equals(b);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool operator !=(GameBoxVector3 a, GameBoxVector3 b) => !(a == b);
@@ -157,7 +147,7 @@ namespace Pal3.Core.Primitives
         {
             float dx = X - other.X;
             float dy = Y - other.Y;
-            float dz = Z - other.X;
+            float dz = Z - other.Z;
 
             return
                 (double) dx * (double) dx +
