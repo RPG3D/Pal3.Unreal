@@ -17,21 +17,24 @@ internal sealed class Pal5ChoiceMenu : IDisposable
     private bool _touchReady;
     private int _pressed = -1;
 
-    private Pal5ChoiceMenu(URuntimeJsonWidget widget, int count)
+    private Pal5ChoiceMenu(URuntimeJsonWidget widget, Pal5ChoiceState choice)
     {
         Widget = widget;
-        _buttons = Enumerable.Range(0, count).Select(i => new FName(Pal5ChoiceLayout.ButtonId(i))).ToArray();
+        Choice = choice;
+        _buttons = Enumerable.Range(0, choice.Options.Count).Select(i => new FName(Pal5ChoiceLayout.ButtonId(i))).ToArray();
     }
 
     public URuntimeJsonWidget Widget { get; }
+    public Pal5ChoiceState Choice { get; }
 
-    public static Pal5ChoiceMenu? Create(Pal5ChoiceState choice, double viewportWidth)
+    public static Pal5ChoiceMenu? Create(Pal5ChoiceState choice)
     {
         double viewportScale = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
-        int count = Math.Min(Pal5ChoiceLayout.MaxOptions, choice.Options.Count);
-        string layout = Pal5ChoiceLayout.Build(choice.Prompt, choice.Options, viewportWidth / viewportScale);
+        var size = UWidgetLayoutLibrary.ViewportSize;
+        string layout = Pal5ChoiceLayout.Build(choice.Prompt, choice.Options,
+            size.X / viewportScale, size.Y / viewportScale);
         var widget = URuntimeJsonWidgetLibrary.CreateJsonWidget(layout, 130);
-        return widget == null ? null : new Pal5ChoiceMenu(widget, count);
+        return widget == null ? null : new Pal5ChoiceMenu(widget, choice);
     }
 
     public bool TryOption(FName id, out int index)

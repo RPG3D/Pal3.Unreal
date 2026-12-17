@@ -57,6 +57,7 @@ namespace Pal5.Core.Formats
             var tables = new Pal5ConfigTables();
             tables.LoadNpcData(vfs);
             tables.LoadStrings(vfs);
+            tables.LoadScriptStrings(vfs);
             tables.LoadMapNames(vfs);
             tables.LoadQuestHints(vfs);
             tables.LoadBattleEnds(vfs);
@@ -112,6 +113,22 @@ namespace Pal5.Core.Formats
                 string attrs = row.Groups["attrs"].Value;
                 if (!TryAttribute(IdRegex, attrs, out int id)) continue;
                 if (TryAttribute(StrRegex, attrs, out string value)) Strings[id] = WebUtility.HtmlDecode(value);
+            }
+        }
+
+        // Both games keep short prompts and options in a separate, GBK
+        // numeric table. Section names group the rows but are not part of the ID.
+        private void LoadScriptStrings(Pal5Vfs vfs)
+        {
+            const string path = "/Config/Data/stringlist.ini";
+            if (!vfs.Exists(path)) return;
+            foreach (string line in Pal5Gbk.Decode(vfs.ReadAllBytes(path)).Split('\n'))
+            {
+                int separator = line.IndexOf('=');
+                if (separator <= 0 || !int.TryParse(line.AsSpan(0, separator).Trim(),
+                        NumberStyles.None, CultureInfo.InvariantCulture, out int id)) continue;
+                // Keep any '=' in the text and prefer str.xml if a mod supplies both.
+                Strings.TryAdd(id, line[(separator + 1)..].Trim());
             }
         }
 

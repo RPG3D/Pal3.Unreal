@@ -244,6 +244,8 @@ namespace Pal5.Cli
             var data = Pal5GameData.Load(path);
             Check(Pal5ScriptContext.CleanDialogMarkup(@"甲\1\2cff9900|乙\1\2r|\n丙\n丁\q") ==
                 "甲乙\n丙\n丁\\q", "dialogue colour and line breaks");
+            Check(data.Config.String(1004) == "离开" && data.Config.String(20005)?.StartsWith("=") == true,
+                "PAL5 script string table and embedded equals");
             Check(data.TitleMusicId == 100 && data.LoadMusic(100) is { Length: > 0 }, "PAL5 title music");
             var context = new Pal5ScriptContext(data);
             using var director = new Pal5LuaDirector(context);
@@ -922,6 +924,12 @@ namespace Pal5.Cli
                     data.Flash.Group(944).Cues.Any(c => c.Id == 285), "prequel logo cues");
             }
             var staging = new Pal5ScriptContext(data);
+            staging.AutoChoose = false;
+            staging.UiPopoChoose([1004, 10205, 17105, 4, 1005, 1006, 2980, 1008]);
+            Check(staging.Choice?.Prompt == "您需要点什么？" &&
+                  staging.Choice.Options.SequenceEqual(["买", "卖", "算卦", "离开"]), "Mingzhou vendor choices");
+            staging.ResolveChoice(3);
+            Check(staging.FlagGet(10205) == 4, "fourth choice writes the retail Lua result");
             staging.NpcCreate(1, 51, 0, 0);
             staging.NpcSetAppear(51, 0);
             Check(staging.NpcGone(51), "prequel disappearance");

@@ -45,10 +45,16 @@ internal static class Pal4DecisionChecks
         var rows = page["root"]!["children"]![0]!["child"]!["children"]!.AsArray();
         check(size == 3 && rows[0]!["id"]!.GetValue<string>() == "3" &&
               rows[^1]!["id"]!.GetValue<string>() == "previous", "PAL3 choices keep global IDs");
-        var strip = JsonNode.Parse(Pal5ChoiceLayout.Build("请选择", choices, 1280))!;
-        rows = strip["root"]!["children"]![0]!["child"]!["children"]!.AsArray();
-        check(rows.Count == 4 && rows[3]!["id"]!.GetValue<string>() == "pal5_dialog_option_2",
-            "PAL5 choice strip keeps retail option limit and action IDs");
+        string[] options = [.. choices, "六", "离开"];
+        foreach (int count in new[] { 3, 4, 7 })
+        {
+            var strip = JsonNode.Parse(Pal5ChoiceLayout.Build("请选择", options[..count], 2400, 1080))!;
+            var choicePanel = strip["root"]!["children"]![0]!;
+            rows = choicePanel["child"]!["children"]!.AsArray();
+            check(rows.Count == count + 1 && rows[^1]!["id"]!.GetValue<string>() == $"pal5_dialog_option_{count - 1}" &&
+                  rows[^1]!["text"]!.GetValue<string>() == options[count - 1] &&
+                  (double)choicePanel["size"]![1]! <= 1080, $"PAL5 fits all {count} choices on a wide phone");
+        }
 
         var dialogs = new Pal4ScriptDialogs();
         dialogs.AddChoice("继续"); dialogs.AddChoice("离开"); dialogs.SetDefaultIndex(1);

@@ -1471,15 +1471,14 @@ public partial class APal5Driver : AActor
 
     private void SyncChoiceMenu()
     {
-        if (_context?.Choice is not { } choice)
+        // A choice callback can open the next prompt in the same Lua resume.
+        var choice = _context?.Choice;
+        if (!ReferenceEquals(_choiceMenu?.Choice, choice))
         {
             _choiceMenu?.Dispose();
-            _choiceMenu = null;
-            return;
+            _choiceMenu = choice == null ? null : Pal5ChoiceMenu.Create(choice);
         }
-
-        _choiceMenu ??= Pal5ChoiceMenu.Create(choice, UWidgetLayoutLibrary.ViewportSize.X);
-        if (_choiceMenu != null && _choiceMenu.ConsumeClicked(out int index))
+        if (_context != null && _choiceMenu != null && _choiceMenu.ConsumeClicked(out int index))
             _context.ResolveChoice(index);
     }
 

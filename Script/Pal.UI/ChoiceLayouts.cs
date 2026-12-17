@@ -80,12 +80,18 @@ public static class Pal3ChoiceLayout
 public static class Pal5ChoiceLayout
 {
     private const float LogicalWidth = 1280f;
-    public const int MaxOptions = 3;
     public static string ButtonId(int i) => $"pal5_dialog_option_{i}";
 
-    public static string Build(string prompt, IReadOnlyList<string> options, double width)
+    public static string Build(string prompt, IReadOnlyList<string> options, double width) =>
+        Build(prompt, options, width, 0);
+
+    public static string Build(string prompt, IReadOnlyList<string> options, double width, double height)
     {
+        // PopoChoose can supply up to seven rows in the retail scripts.
+        // Keep every original index and fit the strip on wide phone screens.
+        float panelHeight = 68f + 76f * options.Count;
         float scale = Math.Clamp((float)width / LogicalWidth, 0.5f, 2f);
+        if (height > 0) scale = Math.Min(scale, (float)height / panelHeight);
         var children = new JsonArray
         {
             new JsonObject
@@ -102,8 +108,7 @@ public static class Pal5ChoiceLayout
             },
         };
 
-        int count = Math.Min(MaxOptions, options.Count);
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < options.Count; i++)
         {
             children.Add(new JsonObject
             {
@@ -135,7 +140,7 @@ public static class Pal5ChoiceLayout
                         ["id"] = "choice_panel",
                         ["anchor"] = "bottom_center",
                         ["position"] = new JsonArray(0, 0),
-                        ["size"] = new JsonArray(LogicalWidth * scale, (68f + 76f * count) * scale),
+                        ["size"] = new JsonArray(LogicalWidth * scale, panelHeight * scale),
                         ["color"] = new JsonArray(0.04f, 0.05f, 0.045f, 0.93f),
                         ["child"] = new JsonObject
                         {
