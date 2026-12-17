@@ -12,9 +12,9 @@ namespace ManagedSharpDemo;
 /// Shared on-screen movement/camera sticks. Touch devices get them automatically;
 /// desktop builds can preview them with <c>PAL4_TOUCH_STICK=1</c>.
 /// </summary>
-internal sealed class PalTouchStick(string layoutPath = "Script/Pal4.Frontend/Layouts/Pal4TouchStick.json") : IDisposable
+internal sealed class PalTouchStick : IDisposable
 {
-    private const float BaseDiameter = TouchStickState.Diameter; // Layout units in Pal4TouchStick.json
+    private const float BaseDiameter = TouchStickState.Diameter; // Layout units in TouchStick.json
     private readonly Stick _movement = new("stick_base", "stick_float", "stick_thumb");
     private readonly Stick _camera = new("camera_base", "camera_float", "camera_thumb");
     private URuntimeJsonWidget? _widget;
@@ -48,7 +48,7 @@ internal sealed class PalTouchStick(string layoutPath = "Script/Pal4.Frontend/La
 
         if (enabled && _widget == null)
         {
-            _widget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(layoutPath, 60, false);
+            _widget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(MenuLayouts.LayoutFolder + "TouchStick.json", 60, false);
             if (_widget == null) return default;
             _movement.ResetVisualState();
             _camera.ResetVisualState();

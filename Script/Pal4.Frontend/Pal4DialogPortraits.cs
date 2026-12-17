@@ -4,22 +4,17 @@ using Pal4.Core.Archive;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
 using UnrealSharp.Log;
-using UnrealSharp.RuntimeWidgetLayout;
-using UnrealSharp.UMG;
 
 namespace ManagedSharpDemo;
 
 internal sealed class Pal4DialogPortraits : IDisposable
 {
-    private readonly string _layoutPath;
     private readonly Pal4CpkArchive _archive;
     private readonly Dictionary<string, Portrait> _portraits = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, UTexture2D> _atlases = new(StringComparer.OrdinalIgnoreCase);
-    private URuntimeJsonWidget? _widget;
 
-    public Pal4DialogPortraits(string path, string layoutPath)
+    public Pal4DialogPortraits(string path)
     {
-        _layoutPath = layoutPath;
         _archive = Pal4CpkArchive.Open(path);
         try
         {
@@ -55,66 +50,34 @@ internal sealed class Pal4DialogPortraits : IDisposable
         }
     }
 
-    public bool Show(string? name, bool left)
+    public DialogPortrait? Resolve(string? name, bool left)
     {
-        if (_widget != null) ClearSlots(_widget);
-        if (name == null || !_portraits.TryGetValue(name, out Portrait portrait)) return false;
+        if (name == null || !_portraits.TryGetValue(name, out Portrait portrait)) return null;
 
         try
         {
             if (!_atlases.TryGetValue(portrait.Atlas, out UTexture2D? texture) || !texture.IsValid())
             {
-                if (_archive.FindByPath(portrait.Atlas) is not { } entry) return false;
+                if (_archive.FindByPath(portrait.Atlas) is not { } entry) return null;
                 texture = RenderingLibrary.ImportBufferAsTexture2D(_archive.ReadAllBytes(entry));
-                if (texture == null) return false;
+                if (texture == null) return null;
                 _atlases[portrait.Atlas] = texture;
             }
 
             float width = texture.SizeX;
             float height = texture.SizeY;
-            if (portrait.X + (long)portrait.Width > width || portrait.Y + (long)portrait.Height > height) return false;
-            if (_widget == null)
-            {
-                _widget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(_layoutPath, 81, false);
-                if (_widget == null) return false;
-                _widget.Visibility = ESlateVisibility.HitTestInvisible;
-                ClearSlots(_widget);
-            }
-
-            string id = left ? "portrait_left" : "portrait_right";
-            return _widget.SetElementImage(id, texture, portrait.X / width, portrait.Y / height,
-                    (portrait.X + portrait.Width) / width, (portrait.Y + portrait.Height) / height) &&
-                _widget.SetElementVisible(id, true);
+            if (portrait.X + (long)portrait.Width > width || portrait.Y + (long)portrait.Height > height) return null;
+            return new DialogPortrait(texture, !left, portrait.X / width, portrait.Y / height,
+                (portrait.X + portrait.Width) / width, (portrait.Y + portrait.Height) / height);
         }
         catch (Exception error) when (error is IOException or InvalidDataException)
         {
             UnrealLogger.LogWarning("Pal4", $"[pal4] cannot load portrait '{name}': {error.Message}");
-            return false;
+            return null;
         }
     }
 
-    public void SetDialogueVisible(bool visible)
-    {
-        if (_widget != null)
-        {
-            _widget.Visibility = visible ? ESlateVisibility.HitTestInvisible : ESlateVisibility.Collapsed;
-        }
-    }
-
-    private static void ClearSlots(URuntimeJsonWidget widget)
-    {
-        widget.SetElementVisible("portrait_left", false);
-        widget.SetElementVisible("portrait_right", false);
-        widget.SetElementImage("portrait_left", null!);
-        widget.SetElementImage("portrait_right", null!);
-    }
-
-    public void Dispose()
-    {
-        if (_widget != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_widget);
-        _widget = null;
-        _archive.Dispose();
-    }
+    public void Dispose() => _archive.Dispose();
 
     private readonly record struct Portrait(string Atlas, int X, int Y, int Width, int Height);
 }

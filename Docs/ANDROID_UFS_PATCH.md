@@ -14,15 +14,15 @@ $saved = '/sdcard/Android/data/com.YourCompany.SharpDemo/files/UnrealGame/SharpD
 adb shell "ls -l $saved/Paks"
 ```
 
-### 只改外部 JSON
+### 只改外部布局
 
 不需要编译。选一个高于设备上已有补丁的版本号。这里以第 2 号补丁为例。
 
 ```powershell
-python tools/android-ufs-patch.py --version 2 --json Script/Pal5.Frontend/Layouts/Pal5Dialog.json --push
+python tools/android-ufs-patch.py --version 2 --json Script/Shared/Layouts/Dialog.json --push
 ```
 
-路径按 APK 的挂载位置原样保留，大小写也要一致。允许的目录与 [DefaultGame.ini](../Config/DefaultGame.ini) 的 UFS 配置对应，包括 Pal3、Pal4、Pal5 的 Frontend/Layouts 和 GameHost/Resources。PAL5 左摇杆复用 `Script/Pal4.Frontend/Layouts/Pal4TouchStick.json`。嵌在 C# 的布局和 EmbeddedResource（如 `Pal5TitleCamera.json`）要重发所属 DLL。原版游戏的 XML、Flash 时间轴等从 Download 读取，不经过 Pak。
+路径按 APK 的挂载位置原样保留，大小写也要一致。允许的目录与 [DefaultGame.ini](../Config/DefaultGame.ini) 的 UFS 配置对应，包括 Shared/Layouts、Pal3、Pal4、Pal5 的 Frontend/Layouts 和 GameHost/Resources。JSON 和 XML 都可用 `--layout`，原有 `--json` 参数兼容。首次从分散布局升级时须一起交付新程序集和整个共享布局目录，包含菜单 XML。五款游戏共用 `Script/Shared/Layouts/TouchStick.json`。嵌在 C# 的布局和 EmbeddedResource（如 `Pal5TitleCamera.json`）要重发所属 DLL。原版游戏的 XML、Flash 时间轴等从 Download 读取，不经过 Pak。
 
 ### 只改 C# 或同时修改 JSON
 

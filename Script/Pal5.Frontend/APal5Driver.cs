@@ -42,7 +42,7 @@ public partial class APal5Driver : AActor
     private readonly Dictionary<string, UTexture2D> _portraits = new(StringComparer.OrdinalIgnoreCase);
     private AActor? _camera;
     private UCameraComponent? _cameraLens;
-    private URuntimeJsonWidget? _dialogWidget;
+    private DialogView? _dialogWidget;
     private int _shownDialogRevision = -1;
     private int _dialogRefreshes, _fadeWrites;
     private float _blackOpacity, _whiteOpacity;
@@ -425,8 +425,7 @@ public partial class APal5Driver : AActor
         {
             // Above the HUD (101): the dialog root's transparent click area
             // receives direct clicks/taps to advance without a separate button.
-            _dialogWidget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
-                LayoutFolder + "Pal5Dialog.json", 110, true);
+            _dialogWidget = DialogView.Create(110);
         }
         catch (Exception error)
         {
@@ -1134,21 +1133,8 @@ public partial class APal5Driver : AActor
         var dialog = _story!.GetDialogInfo();
         if (_dialogWidget != null && dialog.Revision != _shownDialogRevision)
         {
-            _dialogWidget.SetElementVisible("dialog_root", dialog.Text != null);
-            if (dialog.Text != null)
-            {
-                bool portrait = SyncPortrait(dialog);
-                _dialogWidget.SetElementRenderTranslation("speaker", new FVector2D(portrait ? 0 : -352, 0));
-                _dialogWidget.SetElementText("speaker", dialog.Speaker);
-                _dialogWidget.SetElementVisible("text", portrait);
-                _dialogWidget.SetElementVisible("line_without_portrait", !portrait);
-                _dialogWidget.SetElementText(portrait ? "text" : "line_without_portrait", dialog.Text);
-            }
-            else
-            {
-                _dialogWidget.SetElementVisible("portrait_left", false);
-                _dialogWidget.SetElementVisible("portrait_right", false);
-            }
+            if (dialog.Text == null) _dialogWidget.Clear();
+            else _dialogWidget.Show(dialog.Text, ResolvePortrait(dialog), dialog.Speaker);
             _shownDialogRevision = dialog.Revision;
             _dialogRefreshes++;
         }
@@ -1235,26 +1221,11 @@ public partial class APal5Driver : AActor
         UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] filter {id} {image.Width}x{image.Height}");
     }
 
-    private bool SyncPortrait(Pal5DialogInfo dialog)
+    private DialogPortrait? ResolvePortrait(Pal5DialogInfo dialog)
     {
-        if (_dialogWidget == null) return false;
-        string? sheet = dialog.PortraitSheet;
-        if (sheet == null || !TryLoadPortrait(sheet, out UTexture2D? texture))
-        {
-            _dialogWidget.SetElementVisible("portrait_left", false);
-            _dialogWidget.SetElementVisible("portrait_right", false);
-            return false;
-        }
-
-        const int columns = 5;
-        int index = dialog.PortraitIndex;
-        float u0 = (index % columns) / (float)columns;
-        float v0 = (index / columns) / 4f;
-        string id = dialog.Right ? "portrait_right" : "portrait_left";
-        _dialogWidget.SetElementVisible(dialog.Right ? "portrait_left" : "portrait_right", false);
-        _dialogWidget.SetElementVisible(id, true);
-        _dialogWidget.SetElementImage(id, texture!, u0, v0, u0 + 1f / columns, v0 + 0.25f);
-        return true;
+        if (dialog.PortraitSheet is not { } sheet || !TryLoadPortrait(sheet, out var texture)) return null;
+        float u = (dialog.PortraitIndex % 5) / 5f, v = (dialog.PortraitIndex / 5) / 4f;
+        return new DialogPortrait(texture!, dialog.Right, u, v, u + 0.2f, v + 0.25f);
     }
 
     private bool TryLoadPortrait(string sheet, out UTexture2D? texture)
@@ -1979,9 +1950,9 @@ public partial class APal5Driver : AActor
                     return "ok";
                 case "tip-preview":
                     if (_context == null) return "not started";
-                    if (!int.TryParse(argument, out int messageId) || _context.Data.Config.String(messageId) == null)
+                    if (int.TryParse(argument, out int messageId) && _context.Data.Config.String(messageId) == null)
                         return "unknown message";
-                    _context.UiMessageById(messageId);
+                    _context.UiMessage(argument);
                     return "ok";
                 case "ui-status":
                     return UiStatus();
@@ -2019,8 +1990,8 @@ public partial class APal5Driver : AActor
     {
         FVector2D origin = default, size = default;
         bool visible = false;
-        if (_dialogWidget != null)
-            visible = _dialogWidget.TryGetElementViewportRect("dialog_root", out origin, out size);
+        if (_dialogWidget is { Visible: true })
+            visible = _dialogWidget.Widget.TryGetElementViewportRect("dialog_root", out origin, out size);
         string speaker = string.Empty;
         if (_context?.Dialog is { Speaker: int handle } && _context.Npcs.TryGetValue(handle, out var npc))
             speaker = $"{handle}:{_data?.Config.NpcName(npc.NpcId)}";
@@ -2176,7 +2147,8 @@ public partial class APal5Driver : AActor
         _tips.Dispose();
         _hud?.Dispose();
         _hud = null;
-        RemoveOverlay(ref _dialogWidget);
+        _dialogWidget?.Dispose();
+        _dialogWidget = null;
         RemoveOverlay(ref _fadeWidget);
         RemoveOverlay(ref _filterWidget);
         ReleaseFilterTexture();

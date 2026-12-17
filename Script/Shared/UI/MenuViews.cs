@@ -7,15 +7,32 @@ namespace ManagedSharpDemo;
 
 internal static class MenuLayouts
 {
-    // Preserve the existing staged asset paths and widget IDs.
-    public const string LayoutFolder = "Script/Pal4.Frontend/Layouts/";
+    public const string LayoutFolder = "Script/Shared/Layouts/";
 
     public static void ShowAbout(URuntimeJsonWidget widget, string gameTitle) =>
         widget.SetElementText("title_error", $"{gameTitle} · UnrealSharp");
 
-    public static URuntimeJsonWidget Create(string xmlFile, string themeFile, int zOrder = 100)
+    public static URuntimeJsonWidget CreatePause(int zOrder = 100) =>
+        Create(LayoutFolder, "GameMenu.xml", "GameMenuTheme.json", zOrder, fitPause: true);
+
+    public static void SetLabel(URuntimeJsonWidget widget, string id, string key, string text)
     {
-        string directory = Path.Combine(UProjectFileLibrary.ProjectDirectory, LayoutFolder);
+        using var label = URuntimeJsonWidgetLibrary.GetLocalizedText(key, text);
+        widget.SetElementTextValue(id, label);
+    }
+
+    public static void SetAutoDialogue(URuntimeJsonWidget widget, bool enabled) =>
+        SetLabel(widget, "pal4_menu_auto", enabled ? "pal4.menu.auto_on" : "pal4.menu.auto_off",
+            enabled ? "自动对话 · 开" : "自动对话 · 关");
+
+    public static void SetDiagnostics(URuntimeJsonWidget widget, bool enabled) =>
+        SetLabel(widget, "pal4_menu_diagnostics", enabled ? "menu.diagnostics_on" : "menu.diagnostics_off",
+            enabled ? "诊断面板 · 开" : "诊断面板 · 关");
+
+    public static URuntimeJsonWidget Create(string folder, string xmlFile, string themeFile, int zOrder = 100,
+        bool fitPause = false)
+    {
+        string directory = Path.Combine(UProjectFileLibrary.ProjectDirectory, folder);
         if (!UProjectFileLibrary.ReadText(Path.Combine(directory, xmlFile), out string xml) ||
             !UProjectFileLibrary.ReadText(Path.Combine(directory, themeFile), out string theme))
         {
@@ -25,7 +42,7 @@ internal static class MenuLayouts
         var viewport = UWidgetLayoutLibrary.ViewportSize;
         double scale = Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale);
         string layout = CeguiLayoutTranslator.Translate(xml, theme, viewport.X / scale, viewport.Y / scale);
-        if (xmlFile == "Pal4GameMenu.xml")
+        if (fitPause)
             layout = PresentationLayout.FitPause(layout, viewport.X / scale, viewport.Y / scale);
         return URuntimeJsonWidgetLibrary.CreateJsonWidget(layout, zOrder)
             ?? throw new InvalidOperationException($"Cannot open layout '{xmlFile}'.");
@@ -97,7 +114,7 @@ internal sealed class StoryMenuView(URuntimeJsonWidget widget)
     public static URuntimeJsonWidget Create(int zOrder)
     {
         var menu = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
-            MenuLayouts.LayoutFolder + "Pal4StoryMenu.json", zOrder, true)
+            MenuLayouts.LayoutFolder + "StoryMenu.json", zOrder, true)
             ?? throw new InvalidOperationException("无法打开剧情点列表。");
         menu.SetElementText("story_title", "选择剧情点");
         return menu;

@@ -52,13 +52,11 @@ namespace ManagedSharpDemo
         """;
 
         private URuntimeJsonWidget? _diagnostics;
-        private URuntimeJsonWidget? _dialogue;
+        private DialogView? _dialogue;
         private URuntimeJsonWidget? _loading;
         private URuntimeJsonWidget? _caption;
         private URuntimeJsonWidget? _cameraCurtain;
         private URuntimeJsonWidget? _taskHint;
-        private URuntimeJsonWidget? _note;
-        private string? _lastNote;
         private string? _lastTaskHint;
         private bool _taskHintLayoutFailed;
         private UTexture2D? _captionTexture;
@@ -73,7 +71,7 @@ namespace ManagedSharpDemo
         private int _logVersion = -1;
         private float _diagnosticsTimer;
         private string _lastDialogue = "";
-        private DialoguePresentation.Portrait? _lastPortrait;
+        private DialogPortrait? _lastPortrait;
         private bool _lastDialogueWasChoice;
         private bool _failed;
 
@@ -88,7 +86,6 @@ namespace ManagedSharpDemo
                 UpdateDialogue();
                 UpdateCaption();
                 UpdateTaskHint();
-                UpdateNote();
             }
             catch (Exception e)
             {
@@ -331,7 +328,7 @@ namespace ManagedSharpDemo
         }
 
         public bool ConsumeDialogueTap() =>
-            _dialogue != null && Pal3UiLayout.ConsumeClick(_dialogue) == "dialog_advance_area" &&
+            DialogInput.ConsumeTap(_dialogue) &&
             _lastDialogue.Length != 0 && !_lastDialogueWasChoice;
 
         private void UpdateDialogue()
@@ -340,12 +337,7 @@ namespace ManagedSharpDemo
             string text = choosing ? DialoguePresentation.ChoicePrompt : DialoguePresentation.Text;
             if (text.Length == 0)
             {
-                if (_dialogue != null && _lastDialogue.Length != 0)
-                {
-                    SetVisible(_dialogue, false);
-                    UpdatePortrait("leftPortrait", null);
-                    UpdatePortrait("rightPortrait", null);
-                }
+                _dialogue?.Clear();
                 _lastDialogue = "";
                 _lastPortrait = null;
                 return;
@@ -353,7 +345,7 @@ namespace ManagedSharpDemo
 
             if (_dialogue == null)
             {
-                _dialogue = Pal3UiLayout.Create("Pal3Dialogue", 60);
+                _dialogue = DialogView.Create(60);
                 if (_dialogue == null) return;
             }
 
@@ -363,27 +355,7 @@ namespace ManagedSharpDemo
             _lastPortrait = portrait;
             _lastDialogueWasChoice = choosing;
 
-            string textId = portrait == null ? "plain" : portrait.RightAligned ? "withRight" : "withLeft";
-            _dialogue.SetElementVisible("dialog_advance_area", !choosing);
-            _dialogue.SetElementVisible("plainScroll", textId == "plain");
-            _dialogue.SetElementVisible("withLeftScroll", textId == "withLeft");
-            _dialogue.SetElementVisible("withRightScroll", textId == "withRight");
-            _dialogue.SetElementText(textId, text);
-            UpdatePortrait("leftPortrait", portrait is { RightAligned: false } ? portrait : null);
-            UpdatePortrait("rightPortrait", portrait is { RightAligned: true } ? portrait : null);
-            _dialogue.Visibility = ESlateVisibility.SelfHitTestInvisible;
-        }
-
-        private void UpdatePortrait(string id, DialoguePresentation.Portrait? portrait)
-        {
-            if (_dialogue == null) return;
-            _dialogue.SetElementVisible(id, portrait != null);
-            if (portrait == null)
-            {
-                _dialogue.SetElementImage(id, null!);
-                return;
-            }
-            _dialogue.SetElementImage(id, portrait.Texture, portrait.U0, portrait.V0, portrait.U1, portrait.V1);
+            _dialogue.Show(Pal.UI.RichTextMarkup.FromColorTags(text), portrait, advance: !choosing);
         }
 
         private void UpdateCaption()
@@ -412,48 +384,10 @@ namespace ManagedSharpDemo
             SetVisible(_caption, true);
         }
 
-        private void UpdateNote()
-        {
-            var info = Pal3Boot.IsGameReady && !Pal3Boot.WaitingForMenuStart
-                ? Pal3Boot.Game.Information : null;
-            if (info == null || info.NoteOpacity <= 0f || string.IsNullOrWhiteSpace(info.NoteText))
-            {
-                if (_note != null) SetVisible(_note, false);
-                return;
-            }
-
-            _note ??= URuntimeJsonWidgetLibrary.CreatePassiveJsonWidget("""
-                { "root": { "type": "canvas", "children": [
-                  { "type": "richtext", "id": "note", "anchor": "top_center",
-                    "position": [0, 70], "size": [900, 100], "fontSize": 28,
-                    "align": "center", "color": [0.98, 0.92, 0.75, 1],
-                    "shadowOffset": [2, 2], "shadowColor": [0, 0, 0, 0.9] }
-                ] } }
-                """, 90);
-            if (_note == null) return;
-            if (_lastNote != info.NoteText)
-            {
-                _lastNote = info.NoteText;
-                string markup = System.Text.RegularExpressions.Regex.Replace(_lastNote,
-                    @"<color=#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?>", match =>
-                    {
-                        string rgb = match.Groups[1].Value;
-                        int red = Convert.ToInt32(rgb[..2], 16);
-                        int green = Convert.ToInt32(rgb.Substring(2, 2), 16);
-                        int blue = Convert.ToInt32(rgb.Substring(4, 2), 16);
-                        int alpha = match.Groups[2].Success ? Convert.ToInt32(match.Groups[2].Value, 16) : 255;
-                        return $"<colour red=\"{red}\" green=\"{green}\" blue=\"{blue}\" alpha=\"{alpha}\">";
-                    }, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                _note.SetElementText("note", markup.Replace("</color>", "</>", StringComparison.OrdinalIgnoreCase));
-            }
-            _note.SetElementRenderOpacity("note", info.NoteOpacity);
-            SetVisible(_note, true);
-        }
-
         private void UpdateTaskHint()
         {
             string text = "";
-            if (ActivePal3.IsPal3A && Pal3Boot.IsGameReady && !Pal3Boot.WaitingForMenuStart)
+            if (ActivePal3.IsPal3A && Pal3Boot.IsGameReady && !Pal3Boot.WaitingForMenuStart && !Pal3Boot.Game.Information.Visible)
             {
                 var tasks = Pal3Boot.Game.Story.Tasks;
                 if (tasks is { IsTaskInfoEnabled: true }) text = tasks.CurrentMainTaskDescription;
@@ -492,12 +426,11 @@ namespace ManagedSharpDemo
         public void Dispose()
         {
             if (_diagnostics != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_diagnostics);
-            if (_dialogue != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_dialogue);
+            _dialogue?.Dispose();
             if (_loading != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_loading);
             if (_caption != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_caption);
             if (_cameraCurtain != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_cameraCurtain);
             if (_taskHint != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_taskHint);
-            if (_note != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_note);
             _loadingLogoTexture?.Destroy();
             foreach (var texture in _loadingArtwork) texture.Destroy();
             _loadingArtwork.Clear();
@@ -507,8 +440,6 @@ namespace ManagedSharpDemo
             _caption = null;
             _cameraCurtain = null;
             _taskHint = null;
-            _note = null;
-            _lastNote = null;
             _lastTaskHint = null;
             _taskHintLayoutFailed = false;
             _loadingLogoTexture = null;

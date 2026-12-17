@@ -93,8 +93,8 @@ public partial class APal4Driver
             case PauseAction.Open when _gameMenu == null && game.Block != null && game.PendingMovie == null:
                 try
                 {
-                    _gameMenu = MenuLayouts.Create("Pal4GameMenu.xml", "Pal4GameMenuTheme.json");
-                    RefreshAutoDialogueLabel(game);
+                    _gameMenu = MenuLayouts.CreatePause();
+                    MenuLayouts.SetAutoDialogue(_gameMenu, game.AutoDialogueEnabled);
                     // Keep the menu button in sync with RC diagnostics commands.
                     RefreshDiagnosticsLabel();
                     return "ok";
@@ -108,7 +108,7 @@ public partial class APal4Driver
                 }
             case PauseAction.ToggleDialogue when _gameMenu != null:
                 game.AutoDialogueEnabled = !game.AutoDialogueEnabled;
-                RefreshAutoDialogueLabel(game);
+                MenuLayouts.SetAutoDialogue(_gameMenu, game.AutoDialogueEnabled);
                 return "ok";
             case PauseAction.Diagnostics when _gameMenu != null:
                 SetDiagnosticsVisible(!_diagnosticsVisible);
@@ -163,14 +163,6 @@ public partial class APal4Driver
         CloseNativeSaveMenu();
         ReleaseSession();
         ShowTitleMenu();
-    }
-
-    private void RefreshAutoDialogueLabel(Pal4GameSession game)
-    {
-        using var label = game.AutoDialogueEnabled
-            ? URuntimeJsonWidgetLibrary.GetLocalizedText("pal4.menu.auto_on", "自动对话 · 开")
-            : URuntimeJsonWidgetLibrary.GetLocalizedText("pal4.menu.auto_off", "自动对话 · 关");
-        _gameMenu?.SetElementTextValue("pal4_menu_auto", label);
     }
 
     private void RemoveGameMenu()

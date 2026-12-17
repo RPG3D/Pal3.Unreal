@@ -4,7 +4,6 @@ using Pal.UI;
 using Pal5.Runtime;
 using UnrealSharp.RuntimeWidgetLayout;
 
-// Reuse PAL4's staged layouts and controls without loading its game module.
 internal sealed class Pal5PauseMenu(Pal5StoryController story, bool fromTitle) : IDisposable
 {
     public Pal5MenuController Controller { get; } = new(story, fromTitle);
@@ -29,15 +28,16 @@ internal sealed class Pal5PauseMenu(Pal5StoryController story, bool fromTitle) :
 
     public void Main()
     {
-        Show("main", MenuLayouts.Create("Pal4GameMenu.xml", "Pal4GameMenuTheme.json", 140));
+        Show("main", MenuLayouts.CreatePause(140));
         RefreshToggles();
-        _widget!.SetElementText("pal4_menu_maze", "返回游戏列表");
+        MenuLayouts.SetLabel(_widget!, "pal4_menu_maze", "host.back_to_list", "返回游戏列表");
     }
 
     public void RefreshToggles()
     {
-        _widget!.SetElementText("pal4_menu_auto", story.AutoDialogue ? "自动对话 · 开" : "自动对话 · 关");
-        _widget.SetElementText("pal4_menu_diagnostics", story.AutoStory ? "自动剧情（调试） · 开" : "自动剧情（调试） · 关");
+        MenuLayouts.SetAutoDialogue(_widget!, story.AutoDialogue);
+        MenuLayouts.SetLabel(_widget!, "pal4_menu_diagnostics", story.AutoStory ? "menu.story_auto_on" : "menu.story_auto_off",
+            story.AutoStory ? "自动剧情（调试） · 开" : "自动剧情（调试） · 关");
     }
 
     public void Settings(AudioLevels audio, Action changed, PalTouchStick stick)

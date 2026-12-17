@@ -1,0 +1,31 @@
+{
+  "root": { "type": "canvas", "children": [
+    { "type": "canvas", "id": "dialog_root", "anchor": "bottom_center", "position": [0, -24], "size": [1440, 252], "children": [
+      { "type": "image", "id": "portrait_left",  "anchor": "bottom_center", "position": [-548, 0], "size": [312, 376], "preserveAspect": true },
+      { "type": "image", "id": "portrait_right", "anchor": "bottom_center", "position": [548, 0], "size": [312, 376], "preserveAspect": true },
+      { "type": "canvas", "id": "lines", "anchor": "full", "children": [
+        { "type": "text", "id": "speaker", "position": [30, 24], "size": [1060, 44], "fontSize": 28, "align": "left",
+          "color": [0.95, 0.78, 0.45, 1], "outlineSize": 3, "outlineColor": [0.02, 0.015, 0.01, 1],
+          "shadowOffset": [1, 2], "shadowColor": [0, 0, 0, 0.75] },
+        { "type": "scrollbox", "id": "inline_scroll", "position": [30, 24], "size": [1060, 212],
+          "child": { "type": "richtext", "id": "inline", "fontSize": 28, "align": "left", "wrap": true,
+            "color": [0.98, 0.93, 0.81, 1], "outlineSize": 3, "outlineColor": [0.02, 0.015, 0.01, 1],
+            "shadowOffset": [1, 2], "shadowColor": [0, 0, 0, 0.75] } },
+        { "type": "scrollbox", "id": "inline_wide_scroll", "position": [30, 24], "size": [1380, 212],
+          "child": { "type": "richtext", "id": "inline_wide", "fontSize": 28, "align": "left", "wrap": true,
+            "color": [0.98, 0.93, 0.81, 1], "outlineSize": 3, "outlineColor": [0.02, 0.015, 0.01, 1],
+            "shadowOffset": [1, 2], "shadowColor": [0, 0, 0, 0.75] } },
+        { "type": "scrollbox", "id": "body_scroll", "position": [30, 70], "size": [1060, 166],
+          "child": { "type": "text", "id": "body", "fontSize": 26, "align": "left", "wrap": true,
+            "color": [0.98, 0.93, 0.81, 1], "outlineSize": 3, "outlineColor": [0.02, 0.015, 0.01, 1],
+            "shadowOffset": [1, 2], "shadowColor": [0, 0, 0, 0.75] } },
+        { "type": "scrollbox", "id": "body_wide_scroll", "position": [30, 70], "size": [1380, 166],
+          "child": { "type": "text", "id": "body_wide", "fontSize": 26, "align": "left", "wrap": true,
+            "color": [0.98, 0.93, 0.81, 1], "outlineSize": 3, "outlineColor": [0.02, 0.015, 0.01, 1],
+            "shadowOffset": [1, 2], "shadowColor": [0, 0, 0, 0.75] } }
+      ] },
+      { "type": "button", "id": "dialog_advance_area", "text": "", "anchor": "full",
+        "normalColor": [0, 0, 0, 0], "hoverColor": [0, 0, 0, 0], "pressedColor": [0, 0, 0, 0] }
+    ] }
+  ] }
+}

@@ -449,7 +449,7 @@ namespace ManagedSharpDemo
                     string? layoutPath = Environment.GetEnvironmentVariable("PAL3_MENU_LAYOUT");
                     var nextWidget = page switch
                     {
-                        Page.Pause => MenuLayouts.Create("Pal4GameMenu.xml", "Pal4GameMenuTheme.json"),
+                        Page.Pause => MenuLayouts.CreatePause(),
                         Page.Saves => URuntimeJsonWidgetLibrary.CreateJsonWidget(Pal3SaveMenuLayout.Json, 100),
                         Page.Scenes => URuntimeJsonWidgetLibrary.CreateJsonWidget(BuildSceneLayout(), 100),
                         _ => Pal3UiLayout.Create("Pal3StartMenu", 100, interactive: true, overridePath: layoutPath)
@@ -592,16 +592,9 @@ namespace ManagedSharpDemo
 
         private void RefreshPause(URuntimeJsonWidget widget)
         {
-            Pal3UiText.Set(widget, "pal4_menu_auto", "menu.auto_state", "自动对话 · {State}",
-                Pal3UiText.Text("State", OnOff(Pal3Boot.AutoDialogueEnabled)));
-            Pal3UiText.Set(widget, "pal4_menu_diagnostics", "menu.diagnostics_state", "诊断面板 · {State}",
-                Pal3UiText.Text("State", OnOff(DebugOverlay.IsOverlayVisible)));
-            Pal3UiText.Set(widget, "pal4_menu_maze", "menu.more", "更多 · 场景与迷宫");
-            Pal3UiText.Set(widget, "pal4_menu_saves", "menu.saves", "存档与读档");
-            Pal3UiText.Set(widget, "pal4_menu_story", "menu.story", "剧情点");
-            Pal3UiText.Set(widget, "pal4_menu_audio", "menu.presentation", "表现设置");
-            Pal3UiText.Set(widget, "pal4_menu_resume", "common.resume", "返回游戏");
-            Pal3UiText.Set(widget, "pal4_menu_mainmenu", "menu.back_title", "返回主菜单");
+            MenuLayouts.SetAutoDialogue(widget, Pal3Boot.AutoDialogueEnabled);
+            MenuLayouts.SetDiagnostics(widget, DebugOverlay.IsOverlayVisible);
+            MenuLayouts.SetLabel(widget, "pal4_menu_maze", "menu.more", "更多 · 场景与迷宫");
             foreach (string id in new[] { "pal4_menu_saves", "pal4_menu_story", "pal4_menu_mainmenu" })
                 widget.SetElementRenderOpacity(id, _canTransition ? 1f : .42f);
         }

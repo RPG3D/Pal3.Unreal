@@ -80,7 +80,22 @@ internal static class Pal4DecisionChecks
         string project = AppContext.BaseDirectory;
         while (!File.Exists(Path.Combine(project, "SharpDemo.uproject")))
             project = Directory.GetParent(project)?.FullName ?? throw new DirectoryNotFoundException("Project root");
-        string settings = File.ReadAllText(Path.Combine(project, "Script/Pal4.Frontend/Layouts/Pal4PresentationMenu.json"));
+        var tips = new TipQueue();
+        tips.Enqueue("first");
+        tips.Enqueue("first");
+        tips.Enqueue("second");
+        check(tips.Tick(0) && tips.Current == "first" && tips.Opacity == 1, "tip starts opaque");
+        check(!tips.Tick(2) && tips.Opacity == 1 && !tips.Tick(.25f) && tips.Opacity == .5f, "tip fades in final half second");
+        check(tips.Tick(.25f) && tips.Current == "first" && tips.Opacity == 1, "identical tips remain separate");
+        check(tips.Tick(2.5f) && tips.Current == "second", "tips retain arrival order");
+        tips.Enqueue("discard");
+        tips.Clear();
+        check(!tips.Tick(1) && tips.Current == null && tips.Opacity == 0, "reset clears all tips");
+        string marked = RichTextMarkup.FromColorTags("<color=#ff990080>物品 &\n<color=#ffffff>材料</color>甲</color><未知>");
+        check(marked.Contains("alpha=\"128\">物品 &amp;</>\n") && marked.Contains("材料</>") &&
+              marked.EndsWith("甲</>&lt;未知&gt;"), "nested colours, alpha, line breaks and escaped tip text");
+
+        string settings = File.ReadAllText(Path.Combine(project, "Script/Shared/Layouts/PresentationMenu.json"));
         foreach (var (width, height, mobile, touch, columns, count) in new[] {
             (1920, 1080, true, true, 2, 8), (720, 900, true, true, 1, 8), (480, 860, true, true, 1, 8),
             (1280, 720, false, false, 2, 5), (800, 480, false, true, 1, 6) })

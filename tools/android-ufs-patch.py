@@ -1,4 +1,4 @@
-"""Build a versioned Android UFS overlay from published DLLs and/or staged JSON."""
+"""Build a versioned Android UFS overlay from published DLLs and/or staged layouts."""
 import argparse
 import hashlib
 import json
@@ -8,12 +8,13 @@ import re
 import shutil
 import subprocess
 import tempfile
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "SharpDemo.uproject"
 COOK = ROOT / "Saved/Cooked/Android"
 MANAGED = ROOT / "Content/Managed/Android"
-STAGED_JSON = ("Script/Pal3.Frontend/Layouts", "Script/Pal4.Frontend/Layouts",
+STAGED_LAYOUTS = ("Script/Shared/Layouts", "Script/Pal3.Frontend/Layouts", "Script/Pal4.Frontend/Layouts",
                "Script/Pal5.Frontend/Layouts", "Script/GameHost/Resources")
 
 
@@ -25,14 +26,19 @@ def inputs(args):
         paths.append(MANAGED / dll)
         if args.symbols:
             paths.append((MANAGED / dll).with_suffix(".pdb"))
-    for name in args.json:
+    for name in args.layout:
         path = (ROOT / name).resolve()
-        if path.suffix != ".json" or not any(path.is_relative_to(ROOT / base) for base in STAGED_JSON):
-            raise ValueError(f"Expected a staged JSON path: {name}")
-        json.loads(path.read_text(encoding="utf-8-sig"))
+        if not any(path.is_relative_to(ROOT / base) for base in STAGED_LAYOUTS):
+            raise ValueError(f"Expected a staged layout path: {name}")
+        if path.suffix == ".json":
+            json.loads(path.read_text(encoding="utf-8-sig"))
+        elif path.suffix == ".xml":
+            ET.parse(path)
+        else:
+            raise ValueError(f"Expected JSON or XML: {name}")
         paths.append(path)
     if not paths:
-        raise ValueError("Specify --dll and/or --json")
+        raise ValueError("Specify --dll and/or --layout")
     for path in paths:
         if not path.is_file() or path.stat().st_size == 0 or not path.resolve().is_relative_to(ROOT):
             raise ValueError(f"Missing or invalid input: {path}")
@@ -127,7 +133,7 @@ if __name__ == "__main__":
     parser.add_argument("--version", required=True, type=int)
     parser.add_argument("--dll", action="append", default=[], help="Published filename in Content/Managed/Android, repeatable")
     parser.add_argument("--symbols", action="store_true")
-    parser.add_argument("--json", action="append", default=[], help="Project-relative staged JSON, repeatable")
+    parser.add_argument("--layout", "--json", action="append", default=[], help="Staged JSON or XML layout, repeatable")
     parser.add_argument("--push", action="store_true")
     parser.add_argument("--serial")
     parser.add_argument("--package", default="com.YourCompany.SharpDemo")
@@ -139,5 +145,5 @@ if __name__ == "__main__":
         print(f"Patch: {output}")
         if args.push:
             deploy(args, output)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, ET.ParseError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")

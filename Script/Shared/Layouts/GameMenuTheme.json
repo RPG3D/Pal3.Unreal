@@ -117,6 +117,7 @@
       ]
     },
     "pal4_menu_story": {
+      "textKey": "menu.story",
       "fontSize": 33,
       "color": [
         0.86,
@@ -144,6 +145,7 @@
       ]
     },
     "pal4_menu_maze": {
+      "textKey": "menu.maze_exit",
       "fontSize": 33,
       "color": [
         0.86,
@@ -171,6 +173,7 @@
       ]
     },
     "pal4_menu_audio": {
+      "textKey": "menu.presentation",
       "fontSize": 33,
       "color": [
         0.86,
@@ -226,6 +229,7 @@
       ]
     },
     "pal4_menu_mainmenu": {
+      "textKey": "menu.back_title",
       "fontSize": 33,
       "color": [
         0.86,

@@ -57,8 +57,7 @@ public partial class APal4Driver : AActor
     private AActor? _player;
     private AActor? _camera;
     private UCameraComponent? _cameraLens;
-    private URuntimeJsonWidget? _dialogWidget;
-    private bool _dialogVisible;
+    private DialogView? _dialogWidget;
     private Pal4PromptScreen? _promptScreen;
     private Pal4Compass? _compass;
     private Pal4PoetryScreen? _poetryScreen;
@@ -191,7 +190,7 @@ public partial class APal4Driver : AActor
             return;
         }
 
-        _titleMenu = MenuLayouts.Create("Pal4TitleMenu.xml", "Pal4TitleTheme.json");
+        _titleMenu = MenuLayouts.Create(LayoutFolder, "Pal4TitleMenu.xml", "Pal4TitleTheme.json");
         string artPath = Path.Combine(UProjectFileLibrary.ProjectDirectory, LayoutFolder, "Pal4TitleArt.jpg");
         if (RenderingLibrary.ImportFileAsTexture2D(artPath) is { } art)
         {
@@ -959,6 +958,10 @@ public partial class APal4Driver : AActor
                 return "ok";
             case "quest-hint":
                 return _hud?.Hint ?? "";
+            case "tip-preview":
+                if (_hud == null) return "unavailable";
+                _hud.ShowTip(argument);
+                return "ok";
             case "dialog-preview":
                 game.ShowDebugDialog(argument);
                 return "ok";
@@ -1591,8 +1594,7 @@ public partial class APal4Driver : AActor
 
     private void RefreshDiagnosticsLabel()
     {
-        _gameMenu?.SetElementText("pal4_menu_diagnostics",
-            _diagnosticsVisible ? "诊断面板 · 开" : "诊断面板 · 关");
+        if (_gameMenu != null) MenuLayouts.SetDiagnostics(_gameMenu, _diagnosticsVisible);
     }
 
     private void UpdateDiagnostics(Pal4GameSession game, float deltaTime)
@@ -2012,7 +2014,7 @@ public partial class APal4Driver : AActor
         string ui = Path.Combine(dataRoot, "ui.cpk");
         try
         {
-            if (File.Exists(ui)) _portraits = new Pal4DialogPortraits(ui, LayoutFolder + "Pal4DialogPortraits.json");
+            if (File.Exists(ui)) _portraits = new Pal4DialogPortraits(ui);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or System.Xml.XmlException or FormatException)
         {
@@ -2104,11 +2106,8 @@ public partial class APal4Driver : AActor
         _library?.Dispose();
         _library = null;
 
-        if (_dialogWidget != null)
-        {
-            URuntimeJsonWidgetLibrary.RemoveJsonWidget(_dialogWidget);
-            _dialogWidget = null;
-        }
+        _dialogWidget?.Dispose();
+        _dialogWidget = null;
 
         _compass?.Dispose();
         _compass = null;
@@ -2474,16 +2473,9 @@ public partial class APal4Driver : AActor
 
     private void CreateDialogWidget()
     {
-        _dialogWidget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
-            LayoutFolder + "Pal4Dialog.json", 80, false);
+        _dialogWidget = DialogView.Create(80);
         if (_dialogWidget == null)
-        {
             UnrealSharp.Log.UnrealLogger.LogError("Pal4", "[pal4] dialog layout failed to load");
-            return;
-        }
-
-        _dialogWidget.Visibility = ESlateVisibility.Collapsed;
-        _dialogVisible = false;
     }
 
     private void UpdatePlayerAndCamera(Pal4GameSession game, float deltaTime)
@@ -2785,7 +2777,7 @@ public partial class APal4Driver : AActor
         if (_interactionHint == null)
         {
             _interactionHint = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
-                "Script/Pal3.Frontend/Layouts/Pal3InteractionHint.json", 55, false);
+                MenuLayouts.LayoutFolder + "InteractionHint.json", 55, false);
             // A fresh widget starts with the layout's default prompt.
             _interactionPrompt = string.Empty;
         }
@@ -3040,27 +3032,12 @@ public partial class APal4Driver : AActor
         if (_shownDialogCount != game.DialogCount)
         {
             _shownDialogCount = game.DialogCount;
-            if (_dialogWidget is { } dialogue)
-            {
-                bool hasPortrait = _portraits?.Show(game.LastDialogPortrait, game.LastDialogPortraitLeft) == true;
-                bool portraitLeft = hasPortrait && game.LastDialogPortraitLeft;
-                bool portraitRight = hasPortrait && !game.LastDialogPortraitLeft;
-                dialogue.SetElementVisible("scroll", !hasPortrait);
-                dialogue.SetElementVisible("scroll_left", portraitLeft);
-                dialogue.SetElementVisible("scroll_right", portraitRight);
-                dialogue.SetElementText(portraitLeft ? "text_left" : portraitRight ? "text_right" : "text",
-                    Pal4DialogMarkup.ToUnrealMarkup(game.LastDialogText));
-            }
+            _dialogWidget?.Show(Pal4DialogMarkup.ToUnrealMarkup(game.LastDialogText),
+                _portraits?.Resolve(game.LastDialogPortrait, game.LastDialogPortraitLeft));
             game.BeginDialogPlayback(PlayDialogVoice(game.LastDialogVoice));
         }
 
-        if (_dialogWidget != null && _dialogVisible != game.IsDialogVisible)
-        {
-            _dialogVisible = game.IsDialogVisible;
-            _dialogWidget.Visibility = _dialogVisible
-                ? ESlateVisibility.SelfHitTestInvisible : ESlateVisibility.Collapsed;
-            _portraits?.SetDialogueVisible(_dialogVisible);
-        }
+        _dialogWidget?.SetVisible(game.IsDialogVisible);
     }
 
     private void TickDialogVoice(Pal4GameSession game, bool readInput)

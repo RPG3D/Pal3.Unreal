@@ -11,7 +11,7 @@ public static class Pal3ChoiceLayout
     private const int RowHeight = 84;
     private const int RowGap = 16;
     private const int PageButtonHeight = 64;
-    // Pal3Dialogue.json reserves 252 px plus a 24 px bottom margin.
+    // Dialog.json reserves 252 px plus a 24 px bottom margin.
     private const int DialogueOffset = 252 + 24 + RowGap;
 
     public static int PageSize(int choiceCount, double height, bool hasPrompt)

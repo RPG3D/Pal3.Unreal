@@ -45,7 +45,8 @@ internal sealed class Pal3InteractionHint : IDisposable
 
         if (_widget == null)
         {
-            _widget = Pal3UiLayout.Create("Pal3InteractionHint", 55);
+            _widget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
+                MenuLayouts.LayoutFolder + "InteractionHint.json", 55, false);
             if (_widget == null)
             {
                 _layoutFailed = true;

@@ -139,19 +139,26 @@ DotNetPal 若使用过本地高度修复，先在 Core/Pal5Core/Pal5Core.csproj 
 | 仙四触屏 | `ui.cpk` 中 `biaoti30` 的竖版 LOGO | 右下角交互按钮使用 `cursor/default.cur`，缺失时尝试 `default.curx`。NPC 头顶播放 `cursor/talk.ani`，物件提示复用按钮光标 |
 | 仙五、前传 | 当前版本标题页的 `EXJ` 或 `EXW` Logo | `Mouse/SB_gongji.ani` 红剑，缺失时尝试 `SB_putong.ani` |
 
-游戏默认开启自动对话。普通无语音对白每页显示 3 秒，脚本动作和过场另计。有语音时等待实际播放结束，选项由玩家决定。点击透明热区 `dialog_advance_area` 或按空格、回车可手动继续。仙四和仙五共用 [DialogInput](../Script/Shared/UI/DialogInput.cs)，仙三由 HUD 将点击交给当前会话。CLI 和自动化的快速推进仍单独控制。
+游戏默认开启自动对话。普通无语音对白每页显示 3 秒，脚本动作和过场另计。有语音时等待实际播放结束，选项由玩家决定。点击透明热区 `dialog_advance_area` 或按空格、回车可手动继续。三代共用 [DialogInput](../Script/Shared/UI/DialogInput.cs) 消费点击，仙三键盘和手柄输入仍由自己的驱动转给当前会话。CLI 和自动化的快速推进仍单独控制。
 
-五款游戏共用 [游戏菜单](../Script/Pal4.Frontend/Layouts/Pal4GameMenu.xml) 和 [表现设置](../Script/Pal4.Frontend/Layouts/Pal4PresentationMenu.json)。[PresentationLayout](../Script/Pal.UI/PresentationLayout.cs) 根据 UMG 可用宽高重排设置组，窄窗口可单列滚动。仙三和问情篇的音量项是音乐、音效，其他三款为音乐与音效、语音。触屏摇杆默认隐藏，关闭“隐藏摇杆”后按住触屏才会显示。开关只调整透明度，保留移动和镜头输入。
+[Dialog.json](../Script/Shared/Layouts/Dialog.json) 与 [DialogView](../Script/Shared/UI/DialogView.cs) 管理透明对白区、换行、左右头像、无头像宽版和点击热区。布局宽 1440，头像列占 320。仙三和仙四使用含姓名的富文本，字号 28。仙五独立显示姓名（28）与正文（26）。各作提供自己的头像纹理、UV、说话人和台词，保留原本的语音与剧情时序。
+
+五款游戏共用 [游戏菜单](../Script/Shared/Layouts/GameMenu.xml) 和 [表现设置](../Script/Shared/Layouts/PresentationMenu.json)。菜单创建和开关标签由 [MenuViews](../Script/Shared/UI/MenuViews.cs) 维护。[PresentationLayout](../Script/Pal.UI/PresentationLayout.cs) 根据 UMG 可用宽高重排设置组，窄窗口可单列滚动。仙三和问情篇的音量项是音乐、音效，其他三款为音乐与音效、语音。触屏摇杆默认隐藏，关闭“隐藏摇杆”后按住触屏才会显示。开关只调整透明度，保留移动和镜头输入。
 
 ### 临时提示
 
-[HudTips](../Script/Shared/UI/HudTips.cs) 配合 [HudTip.json](../Script/Pal4.Frontend/Layouts/HudTip.json) 显示仙四拾取奖励、仙五和前传的脚本消息。使用现有共享布局目录，按先后顺序每条显示 2.5 秒。窗口不接收点击，加载和菜单期间暂停显示计时，读档或切换游戏时清空。游戏保存各自的格式解析，[RichTextMarkup](../Script/Pal.UI/RichTextMarkup.cs) 共用换行、颜色标签闭合和特殊字符转义。
+五款游戏共用 [TipQueue](../Script/Pal.UI/TipQueue.cs)、[HudTips](../Script/Shared/UI/HudTips.cs) 和 [HudTip.json](../Script/Shared/Layouts/HudTip.json)。提示距顶部 100 个布局单位，水平居中，按到达顺序显示。每条共 2.5 秒，前 2 秒完全可见，最后 0.5 秒线性淡出。重复内容独立排队。宿主在菜单或加载期间暂停，控件不拦截点击。
+
+- 仙三与问情篇接收 `UIDisplayNoteCommand`，支持 `\i`、`\r`、`\n` 和 `<color=#RRGGBB>`（支持末尾追加两位 Alpha），读档时禁用，离场时清空。
+- 仙四由 [Pal4DialogMarkup](../Script/Pal4.Core/UI/Pal4DialogMarkup.cs) 解析原版 CEGUI 颜色、默认色和换行。
+- 仙五与前传接收 `ui.Message`，解析颜色指令 `\1\2cRRGGBB|`、复位 `\1\2r|` 和换行。三代最终由 [RichTextMarkup](../Script/Pal.UI/RichTextMarkup.cs) 转义文字并逐行闭合颜色标签。
+- 用 GameHost 的 `tip-preview` 传入对应格式的字符串即可预览。仙五还支持原版消息编号。
 
 跨引擎宿主可订阅 `Pal5ScriptContext.MessageRequested`，参数为 [Pal5TextRun](../Script/Pal5.Core/Game/Pal5TextRun.cs) 列表。每段有 `Text` 和可空的 24 位 `Rgb`，空值恢复默认颜色。恢复存档会替换 Context，宿主需重新订阅。消息不再写入 Dialog，轮询 Dialog 的宿主需要单独接入通知事件。
 
 ## 共享菜单 MVC
 
-[Pal.UI](../Script/Pal.UI) 不引用游戏、UnrealSharp 或 Godot。两端共享菜单规则和展示数据。UE 的 [Shared/UI](../Script/Shared/UI) 由三个 Frontend 按需链接，封装 JSON UMG 的创建、滚动、局部刷新、CEGUI 转换、表现设置与触屏摇杆。原有 XML、JSON、图集和按键 ID 保持原有路径。
+[Pal.UI](../Script/Pal.UI) 不引用游戏、UnrealSharp 或 Godot。两端共享菜单规则和展示数据。UE 的 [Shared/UI](../Script/Shared/UI) 由三个 Frontend 按需链接，封装 JSON UMG 的创建、滚动、局部刷新、CEGUI 转换、表现设置与触屏摇杆。通用 XML 和 JSON 放在 [Shared/Layouts](../Script/Shared/Layouts)，按 UFS 打包。保留原有菜单按钮 ID 和各作专属图集路径。
 
 | 用户操作 | 共享部分 | 版本适配 |
 |---|---|---|

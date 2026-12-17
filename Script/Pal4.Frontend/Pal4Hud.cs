@@ -32,7 +32,7 @@ internal sealed class Pal4Hud : IDisposable
         });
         try
         {
-            _widget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(MenuLayouts.LayoutFolder + "Pal4StoryHud.json", 85, false);
+            _widget = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile("Script/Pal4.Frontend/Layouts/Pal4StoryHud.json", 85, false);
             if (Pal4TouchButtons.IsSupported)
             {
                 _widget?.SetElementRenderTranslation("story_progress", new FVector2D(-150, 0));
@@ -45,6 +45,8 @@ internal sealed class Pal4Hud : IDisposable
         }
     }
 
+    public void ShowTip(string message) => _tips.Enqueue(Pal4DialogMarkup.ToUnrealMarkup(message));
+
     public void ShowReward(int item, int count) => _rewards.Enqueue((item, count));
 
     public void Tick(Pal4GameSession game, float dt, bool hidden)
@@ -56,7 +58,7 @@ internal sealed class Pal4Hud : IDisposable
             {
                 string name = text.Names.TryGetValue(reward.Id, out var itemName) ? itemName : $"道具 {reward.Id}";
                 string message = text.RewardTemplate.Replace("%s", name).Replace("%d", reward.Count.ToString());
-                _tips.Enqueue(Pal4DialogMarkup.ToUnrealMarkup(message));
+                ShowTip(message);
             }
         }
         _tips.Tick(dt, hidden);
@@ -78,7 +80,7 @@ internal sealed class Pal4Hud : IDisposable
             string label = Pal4StoryProgress.Describe(progress, game.Scene, game.Block);
             _widget.SetElementText("story_progress", label.Length == 0 ? "" : "剧情 · " + label);
         }
-        string hint = game.CanWalk ? _objective : "";
+        string hint = game.CanWalk && !_tips.Visible ? _objective : "";
         if (hint == Hint) return;
         Hint = hint;
         _widget.SetElementText("task_hint", hint);

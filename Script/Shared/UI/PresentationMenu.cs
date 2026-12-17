@@ -8,7 +8,7 @@ namespace ManagedSharpDemo;
 
 internal sealed class PresentationMenu : IDisposable
 {
-    private const string LayoutPath = MenuLayouts.LayoutFolder + "Pal4PresentationMenu.json";
+    private const string LayoutPath = MenuLayouts.LayoutFolder + "PresentationMenu.json";
     private const string MobileScale = "r.MobileContentScaleFactor";
     private const string DesktopAA = "r.AntiAliasingMethod";
     private const string MobileAA = "r.Mobile.AntiAliasing";

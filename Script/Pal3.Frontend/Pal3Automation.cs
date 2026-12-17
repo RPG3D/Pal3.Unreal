@@ -94,6 +94,11 @@ namespace ManagedSharpDemo
             switch (request.Command)
             {
                 case "status": return Snapshot();
+                case "tip-preview":
+                    if (!Pal3Boot.IsGameReady) throw new InvalidOperationException("PAL3 is not ready.");
+                    if (string.IsNullOrWhiteSpace(request.Argument)) throw new ArgumentException("Expected tip text.");
+                    Pal3Boot.Game.Story.Execute(new UIDisplayNoteCommand(request.Argument));
+                    return Snapshot();
                 case "retry-boot":
                     Pal3Boot.RunFullBoot();
                     return Snapshot();

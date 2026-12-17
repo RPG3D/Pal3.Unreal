@@ -1,17 +1,20 @@
 using UnrealSharp;
 using UnrealSharp.Engine;
 using UnrealSharp.InputCore;
-using UnrealSharp.RuntimeWidgetLayout;
 
 namespace ManagedSharpDemo;
 
 internal static class DialogInput
 {
+    public static bool ConsumeTap(DialogView? view) =>
+        view != null && view.Widget.ConsumeClickedButton(out var id) &&
+        string.Equals(id.ToString(), "dialog_advance_area", StringComparison.OrdinalIgnoreCase);
+
     // Drain clicks even when paused so a click on an old line can't advance the next one.
-    public static bool Consume(URuntimeJsonWidget? widget, bool enabled, bool movie = false)
+    public static bool Consume(DialogView? view, bool enabled, bool movie = false)
     {
-        bool clicked = widget != null && widget.ConsumeClickedButton(out var id) &&
-            string.Equals(id.ToString(), "dialog_advance_area", StringComparison.OrdinalIgnoreCase);
+        bool clicked = ConsumeTap(view);
+        var widget = view?.Widget;
         if (!enabled && !movie) return false;
         if (enabled && clicked) return true;
         if (UGameplayStatics.GetPlayerController(0) is not { } controller) return false;

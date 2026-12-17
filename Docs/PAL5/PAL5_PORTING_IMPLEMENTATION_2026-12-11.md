@@ -24,7 +24,7 @@
 | `Script/Pal5.Cli` | 无 UE 的探针：`info`、`map`、`story`、`model`、`actor`、`anim`、`texture`、`scan`、`props` |
 | `Script/Tools/make_pal5_materials.py` | 生成 `/Game/PAL5/Materials/M_Pal5*`（当前 unlit 基线） |
 | `Script/GameHost/Resources/Games.json` | 新增 `pal5` 条目 |
-| `Script/Pal5.Frontend/Layouts/` | `Pal5Dialog.json`、`Pal5Fade.json` |
+| `Script/Pal5.Frontend/Layouts/` | `Pal5Fade.json` 等仙五专属布局。对白现由 `Script/Shared/Layouts/Dialog.json` 提供 |
 
 ## 3. Lua 虚拟机决策
 

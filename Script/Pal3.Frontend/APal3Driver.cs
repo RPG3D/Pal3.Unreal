@@ -154,6 +154,9 @@ namespace ManagedSharpDemo
             _automation.Poll(CloseStartMenu);
             if (pc != null)
             {
+                if (Pal3Boot.IsGameReady)
+                    Pal3Boot.Game.Information.Tick(deltaTime, menuHasInput || Pal3Boot.WaitingForMenuStart ||
+                        Pal3Boot.Game.Scenes.IsLoading || Pal3Boot.Game.Story.State.GetCurrentState() == GameState.VideoPlaying);
                 _hud.Tick(deltaTime);
                 _interactionHint.Tick(pc, deltaTime, menuHasInput || Pal3.Game.Dev.DialoguePresentation.Choices.Count > 0);
                 _dialogueChoices.Tick(pc);
@@ -223,7 +226,7 @@ namespace ManagedSharpDemo
             }
         }
 
-        private readonly PalTouchStick _touchStick = new("Script/Pal3.Frontend/Layouts/Pal3TouchStick.json");
+        private readonly PalTouchStick _touchStick = new();
         private readonly Pal3TouchButtons _touchButtons = new();
         private readonly Pal3BootRecovery _bootRecovery = new();
         private readonly Pal3InteractionHint _interactionHint = new();

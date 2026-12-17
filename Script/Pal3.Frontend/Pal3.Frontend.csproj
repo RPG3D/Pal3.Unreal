@@ -7,7 +7,7 @@
   </PropertyGroup>
   <Import Project="../../Plugins/UnrealSharp/UnrealSharp.Shared.props" />
   <ItemGroup>
-    <Compile Include="../Shared/UI/PalTouchStick.cs;../Shared/UI/PresentationMenu.cs;../Shared/UI/MenuViews.cs;../Shared/UI/CeguiLayoutTranslator.cs;../Shared/UI/SaveMenuLayout.cs" Link="UI/%(Filename)%(Extension)" />
+    <Compile Include="../Shared/UI/*.cs" Link="UI/%(Filename)%(Extension)" />
     <ProjectReference Include="../Pal.UI/Pal.UI.csproj" />
     <ProjectReference Include="../Pal3.Core/Pal3.Core.csproj" />
     <Reference Include="SharpDemo">

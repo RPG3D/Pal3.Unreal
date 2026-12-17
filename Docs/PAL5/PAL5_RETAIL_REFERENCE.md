@@ -428,7 +428,7 @@ XML 的 Top 均为 393。原版顶点加回 D3D9 半像素后，完整单元 Y =
 - `npc.TurnTo*` 按最短弧转向时借用 201 走步，转完回到待机。后续脚本动作接管时取消恢复。动作和角速度仍是近似值。刚性附件按当前帧的完整父子变换更新。
 - 抓鸟后 `map.Change(1,14)` 运行地图脚本 1112。原版 `script/kuangfengshanlu/kuangfengshanlu.lua` 使用 `map.AddEvent(2619,1993,110,7002,0)` 注册救美事件。控制权由 `player.Control(1)` 和剧情进度 2 共同决定。PC 使用 WASD，触屏使用左下摇杆。W 沿山路前进，S 后退，A/D 横移。自动对白和[自动剧情调试模式](README.md#本传手动剧情)分别控制。
 - 任务指引从原版 `Config/Data/journal.xml`（GBK）的“编号”和“说明”读取。主线使用 500–699 号段，与最近接取的支线分开跟踪。抓鸟结束 `ui.AddQuest(501)` 后，菜单下方显示“到山路找马成换岗。”。对话、过场和失去控制权时隐藏，`ui.FinishQuest` 清除对应任务。缺表或缺行时留空。
-- 复用 [PalTouchStick.cs](../../Script/Shared/UI/PalTouchStick.cs) 和 `Pal4TouchStick.json`。手机按住左下区域才显示摇杆，当前山路使用自动跟随镜头。无需显示顶部操作说明。PC 可设置 `PAL4_TOUCH_STICK=1` 预览触屏布局。回归截图见本地 `Saved/Review/Pal5TaskHud/Final/guide.png` 和 `rescue.png`。
+- 复用 [PalTouchStick.cs](../../Script/Shared/UI/PalTouchStick.cs) 和 `TouchStick.json`。手机按住左下区域才显示摇杆，当前山路使用自动跟随镜头。无需显示顶部操作说明。PC 可设置 `PAL4_TOUCH_STICK=1` 预览触屏布局。回归截图见本地 `Saved/Review/Pal5TaskHud/Final/guide.png` 和 `rescue.png`。
 - 苍木山首段使用 `PathFile.pth` 的 `path1` 控制点生成平滑曲线，按地形采高，左右各限 55 单位。视角跟随路线，未解析完整碰撞和镜头避障，近处树叶可能遮挡角色。战斗和怪物行为仍未接入。
 - RC 回归在默认标题运行 `title-skip`，等地图 24 加载完成后 `skip 900`。等 `status` 出现 `control=1`，原地等待超过 2 秒，再发 `move 0 1 20`（右轴、前轴、秒）。走到事件半径后控制权归还脚本，`flag5001=3`，马成说出对白 51443。全程未用瞬移。证据见 `Saved/Review/Pal5Control/Final.out` 和 `Final/`（PC ES3.1，触屏提示预览，移动由 RC 驱动）。
 - `check-actors` 增加转身被打断、原地等待、横移、停步、弯道高度和触发救美检查。独立 CLI 快进 189 段、5351 次对白，仍跳过缺失的 7097。与上一轮相比，脚本、地图、主线标记、累计对白、任务 ID 一致。地图 14 改为清理旧 NPC 并创建本地图 NPC，163 段的 NPC 数量不同，尚未验证后续各地图上的实际出场名单。
