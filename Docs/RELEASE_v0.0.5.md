@@ -2,7 +2,16 @@
 
 本次新增《仙剑奇侠传五》和《仙剑奇侠传五前传》。从狂风寨的水车到明州的庙会，现在可以在同一个 Android 应用里体验五款《仙剑》的剧情。
 
-## 游戏与画面
+## 选择 Android 版本
+
+| 版本 | 安装包 | 说明 |
+|---|---|---|
+| **UE v0.0.5 Test（推荐）** | `Pal3.Unreal-Android-v0.0.5-Test-arm64.apk` | 适合体验剧情，支持 arm64-v8a |
+| **Godot v0.0.1 实验预览** | `DotNetPal-Android-v0.0.1-Debug.apk` | 用于体验跨引擎移植，支持 arm64-v8a 和 x86_64 |
+
+**Godot 版的画面还原仍有较多问题，目前优化优先级很低。** 两个版本可以同时安装，共用下载目录中的原版数据，存档各自独立。Godot 沿用已有 Debug 包，系统显示的应用版本为 `0.1`。
+
+## UE 版游戏与画面
 
 - **仙剑五与前传**　支持角色移动、队友跟随、NPC 交互、剧情选择、地图事件和存读档。当前以剧情体验为主，战斗按剧情流程跳过。
 - **剧情点直达**　仙五收录 139 个剧情点，前传收录 198 个。想重温唐雨柔吹笛的片段，可以从仙五的「伏魔猿采草凤鸣·一」进入猿啼峰，继续这段剧情。
@@ -17,7 +26,7 @@
 
 ## Android 安装
 
-下载 `Pal3.Unreal-Android-v0.0.5-Test-arm64.apk`，自备正版 PC 游戏数据。只需复制想玩的游戏，保留原有目录结构。
+安装所选 APK，自备正版 PC 游戏数据。只需复制想玩的游戏，保留原有目录结构。
 
 | 游戏 | 设备上的数据目录 |
 |---|---|
@@ -25,12 +34,14 @@
 | 仙剑四 | `Download/PAL4/gamedata` |
 | 仙剑五 / 前传 | `Download/PAL5` / `Download/PAL5Q` |
 
-游戏列表新增 **安装帮助**。可以把里面的提示词复制给电脑上的 AI 助手，协助查找 Steam 游戏、增量复制并检查文件。首次进入游戏时，请按系统提示授予文件访问权限。
+UE 版游戏列表新增 **安装帮助**。可以把里面的提示词复制给电脑上的 AI 助手，协助查找 Steam 游戏、增量复制并检查文件。首次进入游戏时，请按系统提示授予文件访问权限。
 
 ## English summary
 
-This Android Test build adds Sword and Fairy 5 and its prequel, with 139 and 198 story checkpoints respectively. You can explore, interact with NPCs, make dialogue choices and save your progress. Combat is skipped for now.
+**UE v0.0.5 Test is recommended for story play.** It adds Sword and Fairy 5 and its prequel, with 139 and 198 story checkpoints respectively. You can explore, interact with NPCs, make dialogue choices and save your progress. The UE version skips combat for now.
 
 The update improves lighting in Sword and Fairy 3 and its Gaiden, updates scene rendering in Sword and Fairy 4, and adds GPU skinning for both new games. The MVC refactor lets the Godot project reuse C# gameplay code from the UE version.
 
-Bring your own PC game data. Open **Install Help** in the launcher for a prompt you can give an AI assistant on your computer.
+**Godot v0.0.1 is an experimental preview.** Many visual differences remain, and improving visual fidelity is currently a very low priority. Android shows version `0.1` for this existing Debug build. Both apps can share the same original PC game data and keep separate saves.
+
+Bring your own PC game data. Open **Install Help** in the UE launcher for a prompt you can give an AI assistant on your computer.
