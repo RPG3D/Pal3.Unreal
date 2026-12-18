@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using GameHost.Contracts;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -30,7 +31,7 @@ if (args.Length != 0)
         string platform = editor ? (OperatingSystem.IsWindows() ? "Win64" : "Mac") : target;
         string directory = editor ? root : Path.Combine(root, "Content/Managed", platform);
         if (platform is "Win64" or "Mac") directory = Path.Combine(directory, "Binaries/Managed/net10.0");
-        ManagedPackage.Verify(directory, editor, GameCatalogReader.ReadGames(catalog, platform));
+        ManagedPackage.Verify(directory, editor, GameCatalogReader.ReadGames(catalog));
         var bindings = editor ? Path.Combine(root, "Plugins/UnrealSharp/Binaries/Managed/net10.0") : directory;
         ManagedPackage.VerifyActorBindings(Path.Combine(bindings, "UnrealSharp.dll"));
         Console.WriteLine("Verified startup layout and actor bindings: " + directory);
@@ -73,16 +74,9 @@ string broken = Component("Broken.Portability", "public static class Init { [Sys
 Check(PluginLoader.LoadPlugin(broken,true)==null, "module initializer failure is reported");
 Check(PluginLoader.FindPlugin("Broken.Portability")==null, "failed initialization does not leave a falsely successful cached plugin");
 Check(typeof(PluginLoader).Assembly.GetType("UnrealSharp.Plugins.ManagedAssemblySet")==null, "plugin has no project-specific assembly-set lifecycle");
-var windowsGames = GameCatalogReader.ReadGames(catalog, "Win64");
-Check(windowsGames.Select(game => game.Id).SequenceEqual(["pal3", "pal3a", "pal4", "pal5", "pal5q"]), "Win64 catalog includes the prequel");
-Check(GameCatalogReader.ReadGames(catalog, "Windows").Select(game => game.Id)
-    .SequenceEqual(windowsGames.Select(game => game.Id)), "Windows runtime and Win64 staging use the same catalog");
-Check(GameCatalogReader.ReadGames(catalog, "Mac").Select(game => game.Id).SequenceEqual(windowsGames.Select(game => game.Id)),
-    "Mac and Windows share the desktop catalog");
-Check(GameCatalogReader.ReadGames(catalog, "Android").Select(game => game.Id).SequenceEqual(windowsGames.Select(game => game.Id)),
-    "Android exposes both PAL5 entries");
-Check(GameCatalogReader.ReadGames(catalog, "IOS").Select(game => game.Id).SequenceEqual(["pal3", "pal3a", "pal4", "pal5"]),
-    "iOS catalog exposes the four mobile games");
+var allGames = GameCatalogReader.ReadGames(catalog);
+Check(allGames.Select(game => game.Id).SequenceEqual(["pal3", "pal3a", "pal4", "pal5", "pal5q"]),
+    "catalog exposes all five games without platform filtering");
 
 string pathsIni = Path.Combine(fixture, "GamePaths.ini");
 GameDataPaths dataPaths = new(pathsIni);
@@ -93,6 +87,88 @@ GameDataPaths reloadedPaths = new(pathsIni);
 Check(reloadedPaths.Get("pal4") == "/games/PAL4" && reloadedPaths.Get("pal3") == "/games/PAL3",
     "game data directories round-trip through the Saved ini");
 Check(!reloadedPaths.Set("pal4", "/games/PAL4"), "unchanged game data directory is not rewritten");
+
+// Shared data folder: a relay copy moves into the shared folder by one rename
+// when the destination is absent, and merges file by file when it already exists.
+Check(SharedDataFolder.FolderName("pal5q") == "PAL5Q", "shared subfolders are named after the upper-case game id");
+string sharedFixture = Path.Combine(fixture, "SharedData");
+string relay = Path.Combine(sharedFixture, "Documents", "PAL5");
+string shared = Path.Combine(sharedFixture, "OnMyIpad", "Downloads", "PAL5");
+void Put(string folder, string relative, int size)
+{
+    string path = Path.Combine(folder, relative);
+    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+    File.WriteAllBytes(path, new byte[size]);
+}
+int reports = 0;
+bool sawStart = false;
+void Track(DataImportProgress progress)
+{
+    if (progress.Done == 0 && progress.Total == 3) sawStart = true;
+    if (progress.Done == progress.Total) reports++;
+}
+Put(relay, Path.Combine("Config", "Data", "MapInfo.ini"), 10);
+Put(relay, Path.Combine("Map", "a.map"), 20);
+Put(relay, Path.Combine("empty", "keep.txt"), 0);
+var imported = SharedDataFolder.MoveInto(relay, shared, "pal5", Track);
+Check(imported == new DataImportResult(3, 3, 0) && !Directory.Exists(relay) && reports == 1 && sawStart,
+    "an untouched relay copy moves into the shared folder with a start and completion report");
+Check(SharedDataFolder.HasData("pal5", shared) && SharedDataFolder.HasData("pal5q", shared) &&
+      !SharedDataFolder.HasData("pal4", shared) && File.Exists(Path.Combine(shared, "empty", "keep.txt")),
+    "the shared folder now identifies PAL5 data and keeps empty folders");
+string pal3a = Path.Combine(sharedFixture, "OnMyIpad", "Downloads", "PAL3A");
+Put(pal3a, Path.Combine("basedata", "basedata.cpk"), 4);
+Check(!SharedDataFolder.HasData("pal3a", pal3a), "PAL3A data needs SCN.CPK as well");
+Put(pal3a, Path.Combine("scene", "SCN.CPK"), 4);
+Check(SharedDataFolder.HasData("pal3a", pal3a), "PAL3A data is recognized when both markers exist");
+Put(relay, Path.Combine("Config", "Data", "MapInfo.ini"), 12);
+Put(relay, Path.Combine("Map", "a.map"), 20);
+Put(relay, Path.Combine("Map", "b.map"), 5);
+File.WriteAllText(Path.Combine(shared, "extra.txt"), "user file");
+var merged = SharedDataFolder.MoveInto(relay, shared, "pal5", null);
+Check(merged == new DataImportResult(3, 2, 1) && !Directory.Exists(relay) &&
+      new FileInfo(Path.Combine(shared, "Map", "a.map")).Length == 20 &&
+      new FileInfo(Path.Combine(shared, "Config", "Data", "MapInfo.ini")).Length == 12 &&
+      File.Exists(Path.Combine(shared, "Map", "b.map")) && File.Exists(Path.Combine(shared, "extra.txt")),
+    "a second copy merges into the shared folder: same-size files are kept, others replace, extras survive");
+Check(SharedDataFolder.MoveInto(shared, shared, "pal5") == new DataImportResult(5, 0, 5) && Directory.Exists(shared),
+    "a shared folder that already is the relay copy is left untouched");
+string fakeDocuments = Path.Combine(sharedFixture, "AppContainer", "Documents");
+string fakeGameFolder = Path.Combine(fakeDocuments, "PAL5");
+string[] inside = Path.DirectorySeparatorChar == '/' ? [fakeGameFolder, "/private" + fakeGameFolder] : [fakeGameFolder];
+Check(inside.All(path => SharedDataFolder.IsInsideAppContainer(path, fakeDocuments)) &&
+      !SharedDataFolder.IsInsideAppContainer(Path.Combine(sharedFixture, "OnMyIpad"), fakeDocuments) &&
+      !SharedDataFolder.IsInsideAppContainer("", fakeDocuments),
+    "a path under the app container is recognised with or without the /private prefix");
+
+HashSet<string> LayoutIds(string relative)
+{
+    var ids = new HashSet<string>(StringComparer.Ordinal);
+    void Visit(JsonNode? node)
+    {
+        switch (node)
+        {
+            case JsonArray array:
+                foreach (JsonNode? item in array) Visit(item);
+                break;
+            case JsonObject obj:
+                if (obj["id"] is JsonValue id) ids.Add(id.GetValue<string>());
+                foreach (KeyValuePair<string, JsonNode?> property in obj) Visit(property.Value);
+                break;
+        }
+    }
+    Visit(JsonNode.Parse(File.ReadAllText(Path.Combine(root, relative))));
+    return ids;
+}
+Check(LayoutIds("Script/GameHost/Resources/DataFolder.json")
+        .IsSupersetOf(["host_data_status", "host_data_progress_text", "host_data_progress", "host_data_pick", "host_data_import", "host_data_close"]) &&
+      LayoutIds("Script/GameHost/Resources/GameLauncher.json").Contains("host_data"),
+    "the data folder panel declares every element the launcher drives");
+string english = File.ReadAllText(Path.Combine(root, "Script/Pal3.Frontend/Layouts/Lang-en.json"));
+string dataFolderSource = File.ReadAllText(Path.Combine(root, "Script/GameHost/AGameHostDriver.DataFolder.cs"));
+var missing = System.Text.RegularExpressions.Regex.Matches(dataFolderSource, "\"(host\\.data(?:\\.[a-z_]+)?)\"")
+    .Select(match => match.Groups[1].Value).Where(key => !english.Contains("\"" + key + "\":")).Distinct().ToArray();
+Check(missing.Length == 0, "English covers the data folder strings: " + string.Join(", ", missing));
 
 string steamRoot = Path.Combine(fixture, "Steam");
 string alternateLibrary = Path.Combine(fixture, "Steam Library");
@@ -184,29 +260,28 @@ Check(true, "both actor types expose public instance methods");
 File.WriteAllBytes(actorBindings, Compile("ActorBindings", actorSource.Replace("public void Add", "public static void Add")));
 Reject(() => ManagedPackage.VerifyActorBindings(actorBindings), "static methods cannot replace instance bindings");
 
-var androidGames = GameCatalogReader.ReadGames(catalog, "Android");
-var (mobilePackage, _) = CreatePackage("MobilePackage", androidGames, editor: false);
-ManagedPackage.Verify(mobilePackage, false, androidGames);
-ManagedPackage.Verify(mobilePackage, false, GameCatalogReader.ReadGames(catalog, "IOS"));
+var mobileGames = GameCatalogReader.ReadGames(catalog);
+var (mobilePackage, _) = CreatePackage("MobilePackage", mobileGames, editor: false);
+ManagedPackage.Verify(mobilePackage, false, mobileGames);
 Check(File.Exists(Path.Combine(mobilePackage, "Pal4.Frontend.dll")), "Android and iOS packages include PAL4");
 
-var (package, names) = CreatePackage("EditorPackage", windowsGames, editor: true);
-ManagedPackage.Verify(package, true, windowsGames);
+var (package, names) = CreatePackage("EditorPackage", allGames, editor: true);
+ManagedPackage.Verify(package, true, allGames);
 Check(true, "Win64 editor verifies two game entries sharing one frontend assembly");
 WriteManifest(package, false, names);
-Reject(() => ManagedPackage.Verify(package, true, windowsGames), "editor package cannot silently disable upstream unload/reload");
+Reject(() => ManagedPackage.Verify(package, true, allGames), "editor package cannot silently disable upstream unload/reload");
 foreach (string omitted in new[] { "Pal3.Frontend", "Pal3.Runtime", "Pal4.Frontend", "Pal4.Core" })
 {
     WriteManifest(package, true, names.Where(name => name != omitted));
-    Reject(() => ManagedPackage.Verify(package, true, windowsGames), omitted + " on disk still requires a startup manifest entry");
+    Reject(() => ManagedPackage.Verify(package, true, allGames), omitted + " on disk still requires a startup manifest entry");
 }
 WriteManifest(package, true, names);
 File.WriteAllBytes(Path.Combine(package, "Pal3.Core.dll"), Compile("Wrong.Identity", "public class Entry {}"));
-Reject(() => ManagedPackage.Verify(package, true, windowsGames), "mismatched physical and CLR assembly names are rejected");
+Reject(() => ManagedPackage.Verify(package, true, allGames), "mismatched physical and CLR assembly names are rejected");
 WriteManifest(package, true, names.Append(names[0].ToLowerInvariant()));
-Reject(() => ManagedPackage.Verify(package, true, windowsGames), "duplicate startup names are rejected ignoring case");
+Reject(() => ManagedPackage.Verify(package, true, allGames), "duplicate startup names are rejected ignoring case");
 WriteManifest(package, true, names);
 File.WriteAllBytes(Path.Combine(package, "Pal3.Core.dll"), Compile("Pal3.Core", "public class Entry {}"));
 File.WriteAllBytes(Path.Combine(package, "Pal3.Frontend.dll"), Compile("Pal3.Frontend", "public class WrongEntry {}"));
-Reject(() => ManagedPackage.Verify(package, true, windowsGames), "missing shared PAL3 entry types are rejected");
+Reject(() => ManagedPackage.Verify(package, true, allGames), "missing shared PAL3 entry types are rejected");
 Console.WriteLine(count+" ordinary loader/project checks passed.");

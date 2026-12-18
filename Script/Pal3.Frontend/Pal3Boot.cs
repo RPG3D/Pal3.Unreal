@@ -102,7 +102,7 @@ namespace Pal3.Game
             _game = null;
             BootError = null;
             StoragePermissionRequired = false;
-            CanSelectPal3Folder = false;
+            CanSelectDataFolder = false;
             WaitingForMenuStart = false;
             IsGameReady = false;
             _camera = null;
@@ -239,7 +239,7 @@ namespace Pal3.Game
         private static string? _sessionDataPath;
         public static string? BootError { get; private set; }
         public static bool StoragePermissionRequired { get; private set; }
-        public static bool CanSelectPal3Folder { get; private set; }
+        public static bool CanSelectDataFolder { get; private set; }
         /// <summary>True when the desktop host can browse for the data folder.</summary>
         public static bool CanBrowseForDataFolder { get; private set; }
 
@@ -344,7 +344,7 @@ namespace Pal3.Game
             string platform = UnrealSharp.Engine.UGameplayStatics.PlatformName;
             bool isAndroid = platform == "Android";
             bool isDesktop = platform is "Mac" or "Windows" or "Linux";
-            CanSelectPal3Folder = platform == "IOS" && string.IsNullOrWhiteSpace(dataPath);
+            CanSelectDataFolder = platform == "IOS" && string.IsNullOrWhiteSpace(dataPath);
             CanBrowseForDataFolder = isDesktop &&
                 UnrealSharp.SharpDemo.UProjectStorageLibrary.SupportsDesktopFolderSelection();
 
@@ -377,11 +377,11 @@ namespace Pal3.Game
                 return;
             }
 
-            if (CanSelectPal3Folder &&
+            if (CanSelectDataFolder &&
                 (!System.IO.File.Exists(System.IO.Path.Combine(dataPath, FileConstants.BaseDataCpkFileRelativePath)) ||
                  !System.IO.File.Exists(System.IO.Path.Combine(dataPath, RequiredDataFile))))
             {
-                BootError = $"请选择包含原版 {GameDataFolderName} 数据（{RequiredDataFile}）的文件夹，或将数据放到 Documents/{GameDataFolderName} 后重试。";
+                BootError = $"请在启动器的「数据文件夹」中选择共享文件夹（其中应有 {GameDataFolderName} 子文件夹），或将数据放到 Documents/{GameDataFolderName} 后重试。";
                 return;
             }
 
@@ -469,6 +469,11 @@ namespace Pal3.Game
 
         private static string GetIosDataPath()
         {
+            // The shared data folder granted in Files holds every game. The
+            // single-game grant and the Documents relay copy remain fallbacks.
+            string? shared = SharedDataFolder.FindGameFolder(GameDataFolderName);
+            if (shared != null && HasRequiredGameData(shared)) return shared;
+
             string selected = UnrealSharp.SharpDemo.UProjectStorageLibrary.ResolveAuthorizedFolder(DataFolderStorageKey);
             if (!string.IsNullOrEmpty(selected) &&
                 System.IO.File.Exists(System.IO.Path.Combine(selected, RequiredDataFile)))
@@ -485,7 +490,7 @@ namespace Pal3.Game
         internal static IEnumerable<string> GetGameDataSearchLocations(Settings.GameSettings settings)
         {
             var locations = settings.GetGameDataFolderSearchLocations();
-            if (!CanSelectPal3Folder) return locations;
+            if (!CanSelectDataFolder) return locations;
 
             string sandbox = GetIosSandboxDataPath();
             if (!System.IO.File.Exists(System.IO.Path.Combine(sandbox, RequiredDataFile)))

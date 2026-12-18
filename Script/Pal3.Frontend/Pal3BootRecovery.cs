@@ -45,33 +45,34 @@ internal sealed class Pal3BootRecovery : IDisposable
             _shownError = error;
             _widget.SetElementText("boot_error", error);
             _widget.SetElementVisible("boot_permission",
-                Pal3Boot.StoragePermissionRequired || Pal3Boot.CanSelectPal3Folder || Pal3Boot.CanBrowseForDataFolder);
-            if (Pal3Boot.CanSelectPal3Folder || Pal3Boot.CanBrowseForDataFolder)
+                Pal3Boot.StoragePermissionRequired || Pal3Boot.CanSelectDataFolder || Pal3Boot.CanBrowseForDataFolder);
+            if (Pal3Boot.CanSelectDataFolder)
+                _widget.SetElementText("boot_permission", "选择数据文件夹");
+            else if (Pal3Boot.CanBrowseForDataFolder)
                 _widget.SetElementText("boot_permission", $"选择 {Pal3Boot.DataFolderDisplayName} 文件夹");
             UpdateVariantButton();
         }
 
-        if (Pal3Boot.CanSelectPal3Folder)
+        if (Pal3Boot.CanSelectDataFolder)
         {
             switch (UProjectStorageLibrary.ConsumePal3FolderSelectionResult())
             {
                 case EPal3FolderSelectionResult.Selected:
                     _shownError = null;
+                    SharedDataFolder.Reset();
                     Pal3Boot.RunFullBoot();
                     return true;
                 case EPal3FolderSelectionResult.MissingData:
-                    _widget.SetElementText("boot_error", $"该文件夹中没有可读取的 {Pal3Boot.RequiredDataFile}。请确认原版数据已下载到本机，再选择 {Pal3Boot.DataFolderDisplayName} 文件夹。");
-                    break;
                 case EPal3FolderSelectionResult.Unavailable:
-                    _widget.SetElementText("boot_error", $"无法访问所选文件夹。请重新选择 {Pal3Boot.DataFolderDisplayName} 文件夹。");
+                    _widget.SetElementText("boot_error", $"无法使用所选文件夹。请重新选择包含 {Pal3Boot.DataFolderDisplayName} 子文件夹的共享数据文件夹。");
                     break;
             }
         }
 
         switch (Pal3UiLayout.ConsumeClick(_widget))
         {
-            case "boot_permission" when Pal3Boot.CanSelectPal3Folder:
-                UProjectStorageLibrary.RequestFolderSelection(Pal3Boot.DataFolderStorageKey, Pal3Boot.RequiredDataFile);
+            case "boot_permission" when Pal3Boot.CanSelectDataFolder:
+                UProjectStorageLibrary.RequestFolderSelection(SharedDataFolder.StorageKey, string.Empty);
                 break;
             case "boot_permission" when Pal3Boot.CanBrowseForDataFolder:
                 BrowseForDesktopDataFolder();

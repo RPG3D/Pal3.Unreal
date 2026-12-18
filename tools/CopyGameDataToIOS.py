@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Sync SharpDemo game data into an iOS app's Documents container.
 
-This is the transfer helper shared by CopyGameDataToIOS.sh and
-CopyGameDataToIOS.bat. It talks to pymobiledevice3's HouseArrest/AFC API
+This is the transfer helper shared by tools/CopyGameDataToIOS.sh and
+tools/CopyGameDataToIOS.ps1 (via CopyGameDataToMobile). It talks to
+pymobiledevice3's HouseArrest/AFC API
 directly instead of driving the interactive `apps afc` shell, whose
 prompt_toolkit console reader cannot read commands from a redirected stdin on
 Windows.
@@ -10,7 +11,9 @@ Windows.
 Each --copy takes a destination relative to the app's Documents folder and a
 local file or directory. Directories are copied recursively with their
 basename under the destination; files are copied into the destination
-directory. Existing files with the same size are skipped.
+directory. Existing files with the same size are skipped. The app moves these
+relay copies into the shared folder granted in Files when Import App Data is
+tapped in the launcher's Data Folder panel.
 """
 
 from __future__ import annotations

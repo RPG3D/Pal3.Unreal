@@ -2202,6 +2202,10 @@ public partial class APal4Driver : AActor
         string platform = UGameplayStatics.PlatformName;
         if (platform == "IOS")
         {
+            // The shared data folder granted in Files supersedes this game's own grant.
+            if (SharedDataFolder.FindGameFolder(GameId) is { } shared && HasGameData(ToDataRoot(shared)))
+                return ToDataRoot(shared);
+
             string granted = UProjectStorageLibrary.ResolveAuthorizedFolder(StorageKey);
             if (!string.IsNullOrEmpty(granted))
             {
@@ -2244,7 +2248,7 @@ public partial class APal4Driver : AActor
         return dataRoot;
     }
 
-    /// <summary>iOS document picker / Android shared-storage grant for the title screen.</summary>
+    /// <summary>iOS shared-folder grant / Android shared-storage permission for the title screen.</summary>
     private bool TryBeginMobileDataAccess()
     {
         string platform = UGameplayStatics.PlatformName;
@@ -2252,8 +2256,8 @@ public partial class APal4Driver : AActor
         {
             if (_awaitingFolderGrant) return true;
             _awaitingFolderGrant = true;
-            _titleMenu?.SetElementText("title_error", "请选择包含原版仙剑四数据的 gamedata 文件夹。");
-            UProjectStorageLibrary.RequestFolderSelection(StorageKey, "script.cpk");
+            _titleMenu?.SetElementText("title_error", "请选择存放游戏数据的共享文件夹（其中应有 PAL4/gamedata）。");
+            UProjectStorageLibrary.RequestFolderSelection(SharedDataFolder.StorageKey, string.Empty);
             return true;
         }
 
@@ -2297,11 +2301,19 @@ public partial class APal4Driver : AActor
             {
                 case EPal3FolderSelectionResult.Selected:
                     _awaitingFolderGrant = false;
+                    SharedDataFolder.Reset();
+                    // The shared folder is accepted as picked; without PAL4 in it, retrying
+                    // would reopen the picker at once, so report instead.
+                    if (ResolveDataRoot() == null)
+                    {
+                        SetTitleError("所选文件夹中没有 PAL4/gamedata。请将数据放入共享文件夹或 Documents/PAL4 后重试。");
+                        break;
+                    }
                     RetryPendingStart();
                     return;
                 case EPal3FolderSelectionResult.MissingData:
                     _awaitingFolderGrant = false;
-                    SetTitleError("所选文件夹中没有 script.cpk，请选择 gamedata 文件夹。");
+                    SetTitleError("所选文件夹中没有 PAL4/gamedata，请选择上一级共享文件夹。");
                     break;
                 case EPal3FolderSelectionResult.Unavailable:
                     _awaitingFolderGrant = false;
@@ -2356,7 +2368,7 @@ public partial class APal4Driver : AActor
     private static string MissingDataMessage() => UGameplayStatics.PlatformName switch
     {
         "Android" => "未找到 /sdcard/Download/PAL4/gamedata/script.cpk。请放入原版数据后重试。",
-        "IOS" => "找不到游戏数据。请选择包含 script.cpk 的 gamedata 文件夹。",
+        "IOS" => "找不到游戏数据。请在启动器的「数据文件夹」中选择共享文件夹（其中应有 PAL4/gamedata），或将数据放入 Documents/PAL4。",
         _ => "找不到游戏数据。请选择原版仙剑四游戏目录，或设置 PAL4_DATA_PATH；" +
              "选择结果会保存到 Saved/GameHost/GamePaths.ini。",
     };

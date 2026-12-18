@@ -1,0 +1,26 @@
+{
+  "keyActions": { "Escape": "host_data_close", "Android_Back": "host_data_close" },
+  "root": { "type": "canvas", "children": [
+    { "type": "border", "anchor": "full", "color": [0.01, 0.02, 0.035, 0.92] },
+    { "type": "border", "anchor": "center", "size": [850, 560], "color": [0.04, 0.06, 0.10, 1],
+      "cornerRadius": 18, "padding": [36, 28, 36, 26],
+      "child": { "type": "canvas", "children": [
+        { "type": "text", "text": "游戏数据文件夹", "textKey": "host.data.title",
+          "align": "left", "fontSize": 34, "position": [0, 8], "size": [560, 64] },
+        { "type": "button", "id": "host_data_close", "text": "关闭", "textKey": "host.help.close",
+          "anchor": "top_right", "position": [0, 0], "size": [168, 70], "fontSize": 25 },
+        { "type": "text", "id": "host_data_status", "wrap": true, "align": "left", "fontSize": 24,
+          "position": [0, 96], "size": [778, 256], "color": [0.90, 0.94, 1, 1] },
+        { "type": "text", "id": "host_data_progress_text", "align": "left", "fontSize": 22,
+          "position": [0, 360], "size": [778, 36], "color": [0.63, 0.77, 0.83, 1] },
+        { "type": "progressbar", "id": "host_data_progress", "percent": 0,
+          "position": [0, 406], "size": [778, 16], "fillColor": [0.12, 0.55, 0.52, 1] },
+        { "type": "button", "id": "host_data_import", "text": "导入 App 内数据", "textKey": "host.data.import",
+          "anchor": "bottom_right", "position": [-276, 0], "size": [300, 60], "fontSize": 25,
+          "normalColor": [0.06, 0.33, 0.32, 1], "hoverColor": [0.10, 0.44, 0.42, 1] },
+        { "type": "button", "id": "host_data_pick", "text": "选择文件夹…", "textKey": "host.data.pick",
+          "anchor": "bottom_right", "position": [0, 0], "size": [260, 60], "fontSize": 25 }
+      ] }
+    }
+  ] }
+}

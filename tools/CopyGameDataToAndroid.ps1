@@ -1,4 +1,4 @@
-# Windows PowerShell 5.1 compatible; the BAT is the double-click/CLI entry point.
+# Windows PowerShell 5.1 compatible; invoked by CopyGameDataToMobile.bat android (or directly).
 [CmdletBinding()]
 param(
     [ValidateSet('all', 'pal3', 'pal3a', 'pal4')][string]$Game = 'all',
@@ -21,7 +21,7 @@ $OutputEncoding = [Console]::OutputEncoding
 
 if ($Help) {
     Write-Host @'
-CopyGameDataToAndroid.bat [all|pal3|pal3a|pal4] [options]
+CopyGameDataToMobile.bat android [all|pal3|pal3a|pal4] [options]
   -Serial SERIAL       Required when more than one adb device is connected.
   -DryRun              List missing/different-size files without writing.
   -Pal3Path PATH       Override the original PAL3 install directory.
@@ -41,9 +41,9 @@ Same relative path + same size = skipped, even if contents/timestamps differ.
 No hashing, mirroring/deletions, application installation or permission grants.
 
 Examples:
-  CopyGameDataToAndroid.bat all -DryRun
-  CopyGameDataToAndroid.bat pal4
-  CopyGameDataToAndroid.bat all -Serial DEVICE_SERIAL
+  CopyGameDataToMobile.bat android all -DryRun
+  CopyGameDataToMobile.bat android pal4
+  CopyGameDataToMobile.bat android all -Serial DEVICE_SERIAL
 '@
     exit 0
 }

@@ -19,7 +19,6 @@
       "title": "仙剑奇侠传四",
       "entryAssembly": "Pal4.Frontend",
       "entryType": "ManagedSharpDemo.Pal4GameModule",
-      "platformAllowList": ["Win64", "Mac", "Android", "IOS"],
       "startupAssemblies": ["Pal.Rw", "Pal.UI", "Pal4.Core"]
     },
     {
@@ -27,7 +26,6 @@
       "title": "仙剑奇侠传五",
       "entryAssembly": "Pal5.Frontend",
       "entryType": "ManagedSharpDemo.Pal5GameModule",
-      "platformAllowList": ["Win64", "Mac", "Android", "IOS"],
       "startupAssemblies": ["Pal.SceneRuntime", "Pal.Rw", "Pal.UI", "Pal5.Core", "Pal5.Runtime"]
     },
     {
@@ -35,7 +33,6 @@
       "title": "仙剑奇侠传五前传",
       "entryAssembly": "Pal5.Frontend",
       "entryType": "ManagedSharpDemo.Pal5QGameModule",
-      "platformAllowList": ["Win64", "Mac", "Android"],
       "startupAssemblies": ["Pal.SceneRuntime", "Pal.Rw", "Pal.UI", "Pal5.Core", "Pal5.Runtime"]
     }
   ]

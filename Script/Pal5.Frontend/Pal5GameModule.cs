@@ -43,18 +43,38 @@ public abstract class Pal5Module(Pal5Profile profile) : IGameModule
         {
             string id = profile.GameId;
             string variable = id.ToUpperInvariant() + "_DATA";
-            string? path = Environment.GetEnvironmentVariable(variable);
-            if (string.IsNullOrWhiteSpace(path)) path = GameHostServices.DataPaths?.Get(id);
-            if (string.IsNullOrWhiteSpace(path) && UGameplayStatics.PlatformName == "Android")
+            string? configured = Environment.GetEnvironmentVariable(variable);
+            if (string.IsNullOrWhiteSpace(configured)) configured = GameHostServices.DataPaths?.Get(id);
+            string? path = HasData(configured) ? configured : null;
+            string platform = UGameplayStatics.PlatformName;
+            if (path == null && platform == "Android")
             {
                 path = "/sdcard/Download/" + id.ToUpperInvariant();
                 if (!Directory.Exists(path))
                     throw new DirectoryNotFoundException($"请将原版游戏数据放到 {path} 后重试。");
             }
-            if (string.IsNullOrWhiteSpace(path))
+            // Every game lives in the shared folder granted in Files; a
+            // computer copy waits in the app's Documents until it is imported.
+            string? iosRelay = null;
+            if (path == null && platform == "IOS")
+            {
+                path = SharedDataFolder.FindGameData(id);
+                iosRelay = SharedDataFolder.FindRelayCopy(id);
+                if (path == null && iosRelay != null && SharedDataFolder.HasData(id, iosRelay)) path = iosRelay;
+            }
+            if (path == null)
                 path = SteamGameInstallations.Find(id, root => File.Exists(Path.Combine(root, "Config", "Data", "MapInfo.ini")));
-            if (string.IsNullOrWhiteSpace(path))
-                throw new DirectoryNotFoundException($"Set {variable} or configure [{id}] DataPath in GameHost/GamePaths.ini.");
+            if (path == null)
+            {
+                string folder = id.ToUpperInvariant();
+                if (platform == "IOS")
+                    throw new DirectoryNotFoundException(iosRelay != null
+                        ? $"Documents/{folder} 中的游戏数据不完整，请在启动器的「数据文件夹」中完成导入后重试。"
+                        : $"未找到原版游戏数据。请在启动器的「数据文件夹」中选择共享文件夹（其中应有 {folder} 子目录），或将数据放到 Documents/{folder}。");
+                throw new DirectoryNotFoundException(configured != null
+                    ? $"{variable} / [{id}] DataPath 指向的目录中没有 Config/Data/MapInfo.ini：{configured}"
+                    : $"Set {variable} or configure [{id}] DataPath in GameHost/GamePaths.ini.");
+            }
             var data = Pal5GameData.Load(new TracedVfs(Pal5Vfs.LocateRoot(path)));
             if (data.Profile != profile)
                 throw new InvalidDataException($"Expected {id} data but found {data.Profile.GameId} at {path}.");
@@ -64,6 +84,10 @@ public abstract class Pal5Module(Pal5Profile profile) : IGameModule
                 ?? throw new InvalidOperationException("Could not create the PAL5 session driver.");
             _driver.StartStory(data);
         }
+
+        private static bool HasData(string? path) =>
+            !string.IsNullOrWhiteSpace(path) &&
+            File.Exists(Path.Combine(Pal5Vfs.LocateRoot(path), "Config", "Data", "MapInfo.ini"));
 
         public string ExecuteCommand(string command, string argument) =>
             _driver?.ExecutePal5Command(command, argument)

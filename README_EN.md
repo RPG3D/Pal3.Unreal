@@ -46,7 +46,9 @@ The launcher searches your Steam libraries. If it cannot find Sword and Fairy 3,
 
 ### iOS and iPadOS
 
-For Sword and Fairy 3, its Gaiden, and Sword and Fairy 4, use the folders listed above under the app's `Documents/` directory or select the data folder in the game. For Sword and Fairy 5, set `DataPath` under `[pal5]` in `Saved/GameHost/GamePaths.ini`. The prequel is currently unavailable on iOS.
+Original game data lives in one shared folder under **Files › On My iPad** (for example `Downloads`), with one subfolder per game laid out like Android's `/sdcard/Download/` (see the table above). On first use open **Data Folder** in the SharpDemo launcher and choose that shared folder; the grant is stored as a bookmark. The shared folder belongs to no app, so uninstalling SharpDemo keeps the data and the Godot build can be granted the same folder.
+
+When copying from a computer, put the data under SharpDemo's `Documents/<GAME>` first (`Documents/PAL5` and `Documents/PAL5Q` for Sword and Fairy 5 and its prequel), then tap **Import App Data** in the launcher's Data Folder panel to move it into the shared folder. Do not uninstall the app before the import finishes. Existing per-game bookmarks and data under `Documents/` remain supported as fallbacks.
 
 ### Copy from a computer to a mobile device
 

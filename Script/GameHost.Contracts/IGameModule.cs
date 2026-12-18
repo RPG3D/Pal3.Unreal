@@ -16,7 +16,6 @@ public interface IGameSession : IDisposable
 
 public sealed record GameDescriptor(string Id, string Title, string EntryAssembly, string EntryType)
 {
-    public string[]? PlatformAllowList { get; init; }
     public string[] StartupAssemblies { get; init; } = [];
 }
 
