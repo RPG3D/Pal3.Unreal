@@ -40,6 +40,7 @@ public partial class APal5Driver : AActor
     private Func<uint, int, int, Pal4Animation?>? _loadClip;
     private readonly HashSet<uint> _failedModels = new();
     private readonly Dictionary<string, UTexture2D> _portraits = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Queue<string> _portraitOrder = new();
     private AActor? _camera;
     private UCameraComponent? _cameraLens;
     private DialogView? _dialogWidget;
@@ -1223,6 +1224,10 @@ public partial class APal5Driver : AActor
 
     private DialogPortrait? ResolvePortrait(Pal5DialogInfo dialog)
     {
+        if (dialog.PortraitRegion is { } region)
+            return TryLoadPortrait(region.Atlas, out var atlas)
+                ? new DialogPortrait(atlas!, dialog.Right, region.U0, region.V0, region.U1, region.V1)
+                : null;
         if (dialog.PortraitSheet is not { } sheet || !TryLoadPortrait(sheet, out var texture)) return null;
         float u = (dialog.PortraitIndex % 5) / 5f, v = (dialog.PortraitIndex / 5) / 4f;
         return new DialogPortrait(texture!, dialog.Right, u, v, u + 0.2f, v + 0.25f);
@@ -1231,12 +1236,20 @@ public partial class APal5Driver : AActor
     private bool TryLoadPortrait(string sheet, out UTexture2D? texture)
     {
         if (_portraits.TryGetValue(sheet, out texture)) return texture != null;
-        texture = null;
-        if (_data != null)
-            texture = Pal5NativeTexture.Load(_data, _data.UiImagePath(sheet), out _);
-
-        if (texture != null) _portraits[sheet] = texture;
-        return texture != null;
+        bool prequel = _data?.Profile == Pal5Profile.Prequel;
+        texture = _data == null ? null : Pal5NativeTexture.Load(_data, _data.UiImagePath(sheet), out _,
+            new() { AllowCompressed = prequel });
+        if (texture == null) return false;
+        if (prequel)
+        {
+            // The prequel has 26 sheets of 2048² pixels. Bound the cache even on devices
+            // where each BC3 sheet expands to 16 MiB of RGBA.
+            if (_portraitOrder.Count >= 4 && _portraits.Remove(_portraitOrder.Dequeue(), out var old))
+                UPal3AssetHelper.ReleaseTransientAsset(old);
+            _portraitOrder.Enqueue(sheet);
+        }
+        _portraits[sheet] = texture;
+        return true;
     }
 
     private void ConfigureScatter(Pal5Scene scene)
@@ -2179,6 +2192,7 @@ public partial class APal5Driver : AActor
         _movies = null;
         foreach (UTexture2D portrait in _portraits.Values) UPal3AssetHelper.ReleaseTransientAsset(portrait);
         _portraits.Clear();
+        _portraitOrder.Clear();
         _scatter = null;
         if (_camera is { } camera && camera.IsValid()) camera.DestroyActor();
         _camera = null;

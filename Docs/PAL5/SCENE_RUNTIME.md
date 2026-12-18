@@ -112,7 +112,8 @@
 - 恢复点 NPC 101（配置 4351，`脚本id=9081` → `m007_e04_touch`）交互后进入 `ui.DialogChoose(8000, 9082, 70097, 70098)`（`DialogChoose` 的第二个参数是结果脚本编号，不是第二选项）。选项「再逛逛吧……」走 `m007_e04_touch_result` 的 `SetWideScreen(0)`/`EndScene` 返回；选择休息走 `player_sleep` 并触发恢复效果/`精、神回复满值`。`interact` / `interact-info` RC 命令可直接验证。
 - 右上角菜单使用当前版本的标题 Logo，与标题页共用一张纹理。右下角交互取本传或前传安装目录的 `Mouse/SB_gongji.ani`。精简数据目录时保留 `Mouse`，读取和回退见[共享 HUD](../SHARED_RUNTIME.md#游戏内图标与对白)。
 - 原版 `ui.Message` 走[共享临时提示](../SHARED_RUNTIME.md#临时提示)，不改当前对白、语音、选择和移动控制。原版 Lua 自己调用的等待仍生效。提示期间暂时隐藏右上任务说明，`ui.AddQuest` 不额外生成重复消息。可用 `tip-preview 71378` 在前传预览“侠道人道”，本传可用 `tip-preview 51714`。两者都读取原版 `str.xml`，用 `ui-status` 分别查看 `tip` 与 `dialog`。前传脚本 11005 在缺少避毒珠时传入字符串编号 `"89646"`，也需要查表。没有对应表项的数字字符串保留原文。
-- 共享对白框 [Dialog.json](../../Script/Shared/Layouts/Dialog.json) 去掉全屏背景框（`dialog_root` 透明）并取消独立「继续」按钮，直接点击对话框区域或按空格/回车/鼠标左键推进；保留左右头像切图（`bq-*@` 5×4 表情图集，主角度量仍按 `ResolvePortrait` 映射；实测 `dialog_portrait.png` 中姜云凡头像正常显示）。文字改为 `outlineSize=3` + `outlineColor` 的字体描边（`RuntimeWidgetLayout` 支持 `outlineSize`/`outlineColor`）加轻阴影，避免在亮场景上文字与背景颜色混淆。`Pal5StoryController.Restore` 接管现场时强制 `AutoChoose=false`，否则恢复后的 `DialogChoose` 会自动选中第一项（交互休息会被直接执行）。
+- 共享对白框 [Dialog.json](../../Script/Shared/Layouts/Dialog.json) 去掉全屏背景框（`dialog_root` 透明）并取消独立「继续」按钮，直接点击对话框区域或按空格/回车/鼠标左键推进；本传左右头像仍按角色与表情索引从 `bq-*@` 的 5×4 图集中取图。文字改为 `outlineSize=3` + `outlineColor` 的字体描边（`RuntimeWidgetLayout` 支持 `outlineSize`/`outlineColor`）加轻阴影，避免在亮场景上文字与背景颜色混淆。`Pal5StoryController.Restore` 接管现场时强制 `AutoChoose=false`，否则恢复后的 `DialogChoose` 会自动选中第一项（交互休息会被直接执行）。
+- 前传 `ui.Dialog` 和 `ui.Dialog_t` 的第二个参数指定头像，语音仍按第一个参数的台词编号查找。用头像编号减一查 `Config/uvlist.tb`，按记录中的 `UI/UIP5W/js/` 图集和 UV 裁切。未命中时只显示文本，不借用相邻编号。明州脚本 7003 中，瑕的台词 75424 对应 193（`z08@`），夏侯瑾轩的 75415 对应 521（`z11@`），路人台词 75399 对应 100（无头像）。
 
 ## 验证
 

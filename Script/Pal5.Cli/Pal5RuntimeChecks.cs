@@ -107,6 +107,21 @@ internal static class Pal5RuntimeChecks
         Check(title.Dispatch("story", "back").Action == Pal5MenuAction.Saves, "title back");
         Check(menu.Dispatch("story", "back").Action == Pal5MenuAction.Main, "pause back");
 
+        if (data.Profile == Pal5Profile.Prequel)
+        {
+            // Real Mingzhou lines. The script can use a temporary speaker handle.
+            context.UiDialog(75424, 193, 2, 57, 0, 0);
+            var xia = story.GetDialogInfo();
+            Check(xia.Right && xia.PortraitRegion is { U0: 0, V0: 1500f / 2048f, U1: 450f / 2048f, V1: 2000f / 2048f } uv &&
+                uv.Atlas.EndsWith("z08@", StringComparison.OrdinalIgnoreCase) && data.UiImagePath(uv.Atlas) != null,
+                "Xia portrait and exact atlas bounds");
+            context.UiDialog(75415, 521, 0, 1, 0, 0);
+            Check(story.GetDialogInfo() is { Right: false, PortraitRegion: { } xiahou } &&
+                xiahou.Atlas.EndsWith("z11@", StringComparison.OrdinalIgnoreCase), "Xiahou portrait");
+            context.UiDialog(75399, 100, 0, 27, 0, 0);
+            Check(story.GetDialogInfo().PortraitRegion == null, "no adjacent portrait for a bystander");
+            context.AdvanceDialog();
+        }
         Check(story.AutoDialogue, "automatic dialogue enabled by default");
         context.UiDialog(1, 0, 0, 0, 0, 0);
         story.UpdateDialogue(2, false, true);

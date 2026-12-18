@@ -1,11 +1,15 @@
 using System.Numerics;
+using Pal5.Core.Formats;
 using Pal5.Core.Game;
 
 namespace Pal5.Runtime;
 
-/// <summary>Portrait indices select a cell in a five-column, four-row atlas.</summary>
+/// <summary>PAL5 uses a 5×4 grid. The prequel supplies an explicit atlas rectangle instead.</summary>
 public readonly record struct Pal5DialogInfo(int Revision, string? Text, string Speaker,
-    string? PortraitSheet, int PortraitIndex, bool Right);
+    string? PortraitSheet, int PortraitIndex, bool Right)
+{
+    public Pal5UvFrame? PortraitRegion { get; init; }
+}
 
 public readonly record struct Pal5HudInfo(string? QuestHint, int InteractHandle);
 
@@ -166,7 +170,8 @@ public sealed class Pal5StoryController : IDisposable
         if (ReferenceEquals(line, _displayLine) && ReferenceEquals(speaker, _displaySpeaker)) return _dialog;
         _displayLine = line;
         _displaySpeaker = speaker;
-        string? sheet = Data.Profile != Pal5Profile.Original ? null : speaker?.ModelId switch
+        bool prequel = Data.Profile == Pal5Profile.Prequel;
+        string? sheet = prequel ? null : speaker?.ModelId switch
         {
             1 => "bq-l@",
             2 => "bq-t@",
@@ -178,7 +183,22 @@ public sealed class Pal5StoryController : IDisposable
         };
         string name = speaker == null ? "" : Data.Config.NpcName(speaker.NpcId) ?? "";
         return _dialog = new(_dialog.Revision + 1, line?.VisibleText, name, sheet,
-            Math.Clamp(line?.Expression ?? 0, 0, 19), line is { Side: not 0 });
+            Math.Clamp(line?.Expression ?? 0, 0, 19), line is { Side: not 0 })
+        {
+            PortraitRegion = prequel ? PrequelPortrait(line?.PortraitId ?? 0) : null
+        };
+    }
+
+    private Pal5UvFrame? PrequelPortrait(int id)
+    {
+        // Dialogue IDs are one-based. ResolveCard's adjacent-ID fallback would give
+        // portraitless lines (e.g. 100) the first expression of another character.
+        if (id <= 0 || !Data.UvList.Entries.TryGetValue((uint)(id - 1), out var entry) ||
+            entry.Frames.Count == 0) return null;
+        var frame = entry.Frames[0];
+        return frame.Atlas.Replace('\\', '/').StartsWith("UI/UIP5W/js/", StringComparison.OrdinalIgnoreCase)
+            && frame.U0 >= 0 && frame.U0 < frame.U1 && frame.U1 <= 1
+            && frame.V0 >= 0 && frame.V0 < frame.V1 && frame.V1 <= 1 ? frame : null;
     }
 
     public bool WantsVoiceState => Context.Dialog != null &&

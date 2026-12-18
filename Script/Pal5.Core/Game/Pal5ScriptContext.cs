@@ -74,6 +74,7 @@ namespace Pal5.Core.Game
         public string Text { get; init; } = string.Empty;
         public string VisibleText { get; init; } = string.Empty;
         public int Side { get; init; }
+        public int PortraitId { get; init; }
         public int Expression { get; init; }
         public float FontSize { get; init; } = 18f;
         // Retained for existing host adapters. ui.Message now raises MessageRequested.
@@ -1472,7 +1473,7 @@ namespace Pal5.Core.Game
 
         // ---- ui -----------------------------------------------------
 
-        public void UiDialog(double stringId, double soundId, double side, double speaker, double expression, double arg6,
+        public void UiDialog(double stringId, double portraitId, double side, double speaker, double expression, double arg6,
             double duration = 0)
         {
             int id = (int)stringId;
@@ -1480,6 +1481,7 @@ namespace Pal5.Core.Game
             Dialog = new Pal5DialogState
             {
                 Speaker = (int)speaker,
+                PortraitId = (int)portraitId,
                 Text = text,
                 VisibleText = CleanDialogMarkup(text),
                 Side = side != 0 ? 1 : 0,
