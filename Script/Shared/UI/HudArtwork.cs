@@ -11,6 +11,10 @@ internal sealed class HudArtwork(URuntimeJsonWidget widget) : IDisposable
     private readonly List<UTexture2D> _owned = new();
     private Clip? _button;
 
+    // On desktop there is no persistent touch menu. Show only the logo, with no hit target.
+    public static URuntimeJsonWidget? CreateSaveLogo() =>
+        URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(MenuLayouts.LayoutFolder + "AutoSaveLogo.json", 108, false);
+
     internal sealed class Clip(UTexture2D[] frames, IReadOnlyList<WindowsCursor.Step> steps)
     {
         private int _step;

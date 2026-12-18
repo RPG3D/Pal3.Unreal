@@ -76,11 +76,9 @@ internal static class Pal5RuntimeChecks
         catch (InvalidDataException) { rejected = true; }
         Check(rejected && story.Context == context, "bad restore keeps live session");
         Check(story.CanControl && story.CanSave && !context.AutoChoose, "manual handoff");
-        story.AutoSave();
-        Check(files.Writes == 0, "restore preserves autosave");
+        Check(!story.AutoSave() && files.Writes == 0, "restore preserves autosave");
         context.FlagSet(data.Profile.StoryFlag, first.Progress + 1);
-        story.AutoSave();
-        story.AutoSave();
+        Check(story.AutoSave() && !story.AutoSave(), "signal only a completed autosave");
         Check(files.Writes == 1 && story.Saves.Read(0).Progress == first.Progress + 1, "one autosave per handoff");
         context.FlagSet(data.Profile.StoryFlag, first.Progress);
 

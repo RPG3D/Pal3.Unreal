@@ -62,13 +62,15 @@ public sealed class Pal5StoryController : IDisposable
 
     public void Dispose() => Director.Dispose();
 
-    public void AutoSave()
+    /// <returns>True only when this call wrote slot zero.</returns>
+    public bool AutoSave()
     {
-        if (AutoStory || !CanSave || Context.Scene is not { } scene) return;
+        if (AutoStory || !CanSave || Context.Scene is not { } scene) return false;
         var key = (scene.MapId, Context.StoryProgress);
-        if (_autoSaved == key) return;
+        if (_autoSaved == key) return false;
         _autoSaved = key; // Do not retry a failed disk write every frame.
         Saves.Write(0, Director.CaptureSave());
+        return true;
     }
 
     public void SetAutoStory(bool enabled)

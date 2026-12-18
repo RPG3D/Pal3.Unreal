@@ -125,6 +125,7 @@ public partial class APal4Driver : AActor
     private int? _pendingNativeLoadSlot;
     private float _pendingSaveApplyTime;
     private bool _autoSaveWaitForWalk;
+    private bool _autoSavePendingDisplay;
     private float _autoSaveCooldown;
     private Pal4PendingArenaLoad? _trackedArenaLoad;
     private float _sceneLoadingWait;
@@ -513,6 +514,11 @@ public partial class APal4Driver : AActor
                 jumpAvailable: game.CanWalk && _jumpSpot,
                 interactionAvailable: talk || (game.CanWalk && game.GetInteractionTarget() != null),
                 worldMapAvailable: game.CanOpenWorldMap && !moviePending);
+            if (_autoSavePendingDisplay && _sceneLoading == null && !moviePending && _gameMenu == null)
+            {
+                _autoSavePendingDisplay = false;
+                _touchButtons.PlayAutoSave();
+            }
             string touchClick = _touchButtons.ConsumeClick();
 
             if (touchClick == Pal4TouchButtons.WorldMap && game.RequestWorldMap())
@@ -1645,6 +1651,7 @@ public partial class APal4Driver : AActor
         Pal4SaveSnapshot snapshot = game.CaptureSaveSnapshot();
         if (!_saveStore.Write(Pal4SaveStore.AutoSlot, snapshot)) return;
         _autoSaveCooldown = 120f;
+        _autoSavePendingDisplay = true;
         AddDiagnosticLog(
             $"[save] auto slot 0 {snapshot.Scene}/{snapshot.Block} " +
             $"progress={(snapshot.Globals.Count > 0 ? snapshot.Globals[0] : 0)}");
@@ -2039,6 +2046,7 @@ public partial class APal4Driver : AActor
         _pendingSaveSnapshot = restore;
         _pendingSaveApplyTime = restore != null ? 120f : 0f;
         _autoSaveWaitForWalk = false;
+        _autoSavePendingDisplay = false;
         _autoSaveCooldown = restore != null ? 120f : 0f;
         return true;
     }

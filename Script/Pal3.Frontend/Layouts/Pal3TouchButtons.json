@@ -15,5 +15,11 @@
         "shadowOffset": [1, 2], "shadowColor": [0, 0, 0, 0.8],
         "normalColor": [0, 0, 0, 0], "hoverColor": [0, 0, 0, 0], "pressedColor": [0, 0, 0, 0] }
     ]
+  },
+  "animations": {
+    "AutoSave": { "duration": 1.45, "tracks": [
+      { "target": "touch_menu_art", "property": "RenderTransform.Scale", "keys": [[0, [1, 1]], [0.25, [0.94, 0.94]], [0.62, [1.1, 1.1]], [1.45, [1, 1]]] },
+      { "target": "touch_menu_art", "property": "RenderOpacity", "keys": [[0, 1], [0.25, 0.55], [0.62, 1]] }
+    ] }
   }
 }

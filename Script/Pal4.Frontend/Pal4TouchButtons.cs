@@ -36,10 +36,13 @@ internal sealed class Pal4TouchButtons : IDisposable
     private void LoadArtwork(URuntimeJsonWidget widget)
     {
         _art = new HudArtwork(widget);
-        _pointer = _art.BindCursor(ActionButton, Path.Combine(_dataRoot, "cursor", "default.cur"),
-            Path.Combine(_dataRoot, "cursor", "default.curx"));
-        _talk = _art.LoadCursor(Path.Combine(_dataRoot, "cursor", "talk.ani"));
-        widget.SetElementVisible("touch_target", false);
+        if (IsSupported)
+        {
+            _pointer = _art.BindCursor(ActionButton, Path.Combine(_dataRoot, "cursor", "default.cur"),
+                Path.Combine(_dataRoot, "cursor", "default.curx"));
+            _talk = _art.LoadCursor(Path.Combine(_dataRoot, "cursor", "talk.ani"));
+            widget.SetElementVisible("touch_target", false);
+        }
         try
         {
             using var archive = Pal4CpkArchive.Open(Path.Combine(_dataRoot, "ui.cpk"));
@@ -54,6 +57,16 @@ internal sealed class Pal4TouchButtons : IDisposable
             widget.SetElementText(Menu, "菜单");
             widget.SetElementImage(Menu + "_art", null!);
         }
+    }
+
+    public void PlayAutoSave()
+    {
+        if (!IsSupported && _widget == null)
+        {
+            _widget = HudArtwork.CreateSaveLogo();
+            if (_widget != null) LoadArtwork(_widget);
+        }
+        _widget?.PlayJsonAnimation(new("AutoSave"));
     }
 
     public bool ShowTarget(FVector2D position, bool talk, float deltaTime)

@@ -22,6 +22,15 @@ internal sealed class Pal5ScreenEffect : IDisposable
     public static Pal5ScreenEffect? CreateTitle(Pal5GameData data, float scale) =>
         Create(data, 943, scale, ScreenEffectKind.Title);
 
+    // The white silhouette in group 944 has the same bounds as the completed logo.
+    // The HUD can replay just this layer without the title's full-screen flash.
+    internal static Pal5FlashLayer LogoHighlight(Pal5GameData data, float? transition = null)
+    {
+        int id = data.Profile.ScriptedTitle ? 284 : 28;
+        var cue = data.Flash.Group(944).Cues.First(c => c.Id == id);
+        return data.Flash.Read(cue with { Start = transition is float t ? t + cue.Start : 0 }).Single();
+    }
+
     public static Pal5ScreenEffect? CreateMapName(Pal5GameData data, int id) =>
         Create(data, id, ViewportScale(), ScreenEffectKind.MapName);
 
@@ -141,8 +150,7 @@ internal sealed class Pal5ScreenEffect : IDisposable
 
                 // Bridge both groups at full white. LOGO3 is already on the menu beneath us.
                 var next = data.Flash.Group(944).Cues;
-                var glow = next.First(c => c.Id == (prequel ? 284 : 28));
-                var highlight = data.Flash.Read(glow with { Start = duration + glow.Start }).Single();
+                var highlight = LogoHighlight(data, duration);
                 Sprite(highlight);
                 Plate("white", 1);
                 var fade = new JsonArray { new JsonArray(0, 0) };

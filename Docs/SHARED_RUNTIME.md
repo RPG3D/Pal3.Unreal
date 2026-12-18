@@ -133,6 +133,8 @@ DotNetPal 若使用过本地高度修复，先在 Core/Pal5Core/Pal5Core.csproj 
 
 [HudArtwork](../Script/Shared/UI/HudArtwork.cs) 负责把帧和图集切片绑定到 JSON UMG，随 HUD 释放所持纹理。图像按原比例显示，透明按钮单独定义点击范围。资源缺失时保留文字入口。
 
+自动存档成功写入 0 号槽后，UE 只播放一次 Logo 动画，不占用剧情提示队列，也不改变按钮点击范围。仙三、问情篇和仙四在触屏布局中缩放菜单图像。桌面没有常驻菜单图标时，用 [AutoSaveLogo.json](../Script/Shared/Layouts/AutoSaveLogo.json) 在右下角短暂显示。仙五和前传在 `Pal5StoryController.AutoSave()` 返回 `true` 时，重放原版标题特效组 944 的白色高亮层（本传 28、前传 284）。纹理和透明度关键帧在创建 HUD 时读取，存档时只启动 JSON UMG 动画。
+
 | 游戏 | 菜单 | 交互 |
 |---|---|---|
 | 仙三、问情篇触屏 | 使用本版标题图集的 Logo 切片 | 从 `basedata.cpk` 读取 `ui/cursor/jt.tga`，缺失时显示无底色的“交互”文字 |

@@ -48,8 +48,23 @@ namespace Pal3.Game.State
         public const int AutoSaveSlotIndex = Runtime.Pal3SaveSlots.Auto;
         public const int ManualSlotCount = Runtime.Pal3SaveSlots.ManualCount;
         private readonly Runtime.Pal3SaveSlots _slots;
-        public bool IsAutoSaveEnabled { get => _slots.AutoEnabled; set => _slots.AutoEnabled = value; }
+        private bool _autoSaved;
+        public bool IsAutoSaveEnabled
+        {
+            get => _slots.AutoEnabled;
+            set
+            {
+                _slots.AutoEnabled = value;
+                if (!value) _autoSaved = false;
+            }
+        }
         public bool IsRestoring => _game.IsRestoring;
+        internal bool ConsumeAutoSaved()
+        {
+            bool saved = _autoSaved;
+            _autoSaved = false;
+            return saved;
+        }
         public string? LastLoadError { get; private set; }
 
         private readonly SceneManager _sceneManager;
@@ -275,8 +290,9 @@ namespace Pal3.Game.State
             if (command.NewState != GameState.Gameplay || IsRestoring) return;
             try
             {
-                _slots.TryAutoSave(GameClock.RealSeconds, _game.CanSave,
-                    () => ConvertCurrentGameStateToCommands(SaveLevel.Full));
+                if (_slots.TryAutoSave(GameClock.RealSeconds, _game.CanSave,
+                    () => ConvertCurrentGameStateToCommands(SaveLevel.Full)))
+                    _autoSaved = true;
             }
             catch (Exception ex) { EngineLogger.LogException(ex); }
         }

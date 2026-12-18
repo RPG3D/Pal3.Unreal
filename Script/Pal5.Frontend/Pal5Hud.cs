@@ -1,6 +1,7 @@
 namespace ManagedSharpDemo;
 
 using System.Text.Json.Nodes;
+using Pal5.Core.Formats;
 using Pal5.Core.Game;
 using UnrealSharp;
 using UnrealSharp.Core;
@@ -23,15 +24,25 @@ internal sealed class Pal5Hud : IDisposable
     private bool _hudVisible = true;
 
     private readonly HudArtwork _art;
+    private const string Glow = "save_glow";
+    private readonly bool _hasGlow;
     public UTexture2D? Logo { get; }
 
-    private Pal5Hud(URuntimeJsonWidget widget, Pal5GameData data)
+    private Pal5Hud(URuntimeJsonWidget widget, Pal5GameData data, Pal5UvFrame? glow)
     {
         Widget = widget;
         _art = new HudArtwork(widget);
         Logo = _art.BindImage(Menu, "菜单", () => Pal5NativeTexture.Load(data,
             data.UiImagePath(Pal5TitleMenu.LogoAtlas(data)), out _,
             new() { Region = new FVector4(0, 0, 1024, 512) }), 0, 0, 1024, 512);
+        widget.SetElementRenderOpacity(Glow + "_art", 0);
+        if (glow != null && Logo != null)
+        {
+            _hasGlow = _art.BindImage(Glow, "", () => Pal5NativeTexture.Load(data,
+                data.UiImagePath(glow.Atlas.Replace('\\', '/')), out _,
+                new() { Region = new FVector4(glow.U0, glow.V0, glow.U1 - glow.U0, glow.V1 - glow.V0),
+                    NormalizedRegion = true, AllowCompressed = true }), 0, 0, 1024, 512) != null;
+        }
         _art.BindCursor(Interact, data.Vfs.Resolve("/Mouse/SB_gongji.ani"),
             data.Vfs.Resolve("/Mouse/SB_putong.ani"));
         _art.Show(Interact, false);
@@ -39,12 +50,18 @@ internal sealed class Pal5Hud : IDisposable
 
     public URuntimeJsonWidget Widget { get; }
 
+    public void PlayAutoSave()
+    {
+        if (_hasGlow && _hudVisible) Widget.PlayJsonAnimation(new FName("AutoSave"));
+    }
+
     public static Pal5Hud? Create(Pal5GameData data)
     {
         // JSON coordinates are design units and the UMG layer applies the
         // viewport DPI scale (0.67 at 720p); compensate so the HUD keeps its
         // intended physical size on both PC and high-DPI devices.
         float s = (float)(1.0 / Math.Max(0.001, UWidgetLayoutLibrary.ViewportScale));
+        JsonObject LogoImage(string id) => Image(id, "top_right", -28, 14, 236, 118);
         var document = new JsonObject
         {
             ["root"] = new JsonObject
@@ -81,7 +98,7 @@ internal sealed class Pal5Hud : IDisposable
                         ["shadowOffset"] = new JsonArray(2, 2),
                         ["shadowColor"] = new JsonArray(0, 0, 0, 0.95f)
                     },
-                    Image(Menu, "top_right", -28, 14, 236, 118),
+                    LogoImage(Menu), LogoImage(Glow),
                     HitArea(Menu, "top_right", -18, 8, 256, 130),
                     Image(Interact, "bottom_right", -65, -86, 76, 76),
                     HitArea(Interact, "bottom_right", -28, -80, 150, 88),
@@ -89,10 +106,37 @@ internal sealed class Pal5Hud : IDisposable
             },
         };
 
+        Pal5UvFrame? glow = null;
+        try
+        {
+            var layer = Pal5ScreenEffect.LogoHighlight(data);
+            if (layer.Keys.Count >= 2 && layer.Keys[^1].Alpha == 0 &&
+                data.UvList.ResolveCard(layer.Sprite) is { } uv)
+            {
+                var keys = new JsonArray();
+                foreach (var k in layer.Keys) keys.Add(new JsonArray(k.Time, k.Alpha));
+                document["animations"] = new JsonObject
+                {
+                    ["AutoSave"] = new JsonObject
+                    {
+                        ["duration"] = layer.Keys[^1].Time,
+                        ["tracks"] = new JsonArray(new JsonObject
+                        {
+                            ["target"] = Glow + "_art", ["property"] = "RenderOpacity", ["keys"] = keys
+                        })
+                    }
+                };
+                glow = uv;
+            }
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or FormatException or InvalidOperationException or OverflowException)
+        {
+            UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"Logo highlight unavailable: {e.Message}");
+        }
         URuntimeJsonWidget? widget = URuntimeJsonWidgetLibrary.CreateJsonWidget(
             document.ToJsonString(), 101);
         if (widget == null) return null;
-        return new Pal5Hud(widget, data);
+        return new Pal5Hud(widget, data, glow);
 
         JsonObject Image(string id, string anchor, int x, int y, int w, int h) => new()
         {

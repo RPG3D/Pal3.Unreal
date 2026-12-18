@@ -16,5 +16,11 @@
       { "type": "button", "id": "touch_jump", "text": "跳跃", "anchor": "bottom_right", "position": [-42, -190],
         "size": [174, 90], "fontSize": 36, "normalColor": [0.29, 0.18, 0.071, 0.94] }
     ]
+  },
+  "animations": {
+    "AutoSave": { "duration": 1.45, "tracks": [
+      { "target": "touch_menu_art", "property": "RenderTransform.Scale", "keys": [[0, [1, 1]], [0.25, [0.94, 0.94]], [0.62, [1.1, 1.1]], [1.45, [1, 1]]] },
+      { "target": "touch_menu_art", "property": "RenderOpacity", "keys": [[0, 1], [0.25, 0.55], [0.62, 1]] }
+    ] }
   }
 }

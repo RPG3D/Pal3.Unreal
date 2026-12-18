@@ -61,11 +61,16 @@ public partial class APal5Driver
 
     private void AutoSave()
     {
-        try { _story!.AutoSave(); }
+        try
+        {
+            if (!_story!.AutoSave()) return;
+        }
         catch (Exception error)
         {
             UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"Auto save failed: {error.Message}");
+            return;
         }
+        _hud?.PlayAutoSave();
     }
 
     private bool CanOpenMenu => !_sceneLoading && !_dismissSceneCover && !_actorLoading &&

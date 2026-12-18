@@ -33,17 +33,26 @@ internal sealed class Pal3TouchButtons : IDisposable
 
     public void Tick(bool inputBlocked)
     {
-        if (!PalTouchStick.IsSupported) return;
-
         GameState? state = !inputBlocked && Pal3Boot.IsGameReady &&
             !Pal3Boot.Game.Scenes.IsLoading
             ? Pal3Boot.Game.Story.State.GetCurrentState() : null;
         if (Pal3Boot.WaitingForMenuStart && state != GameState.VideoPlaying) state = null;
+        bool saved = state == GameState.Gameplay && Pal3Boot.Game.Saves.ConsumeAutoSaved();
+        if (!PalTouchStick.IsSupported)
+        {
+            if (saved)
+            {
+                _widget ??= HudArtwork.CreateSaveLogo();
+                if (_widget != null && Pal3StartMenu.BindLogo(_widget, "touch_menu_art"))
+                    _widget.PlayJsonAnimation(new("AutoSave"));
+            }
+            return;
+        }
         var visible = (Menu: state is GameState.Gameplay or GameState.Cutscene or GameState.Combat,
             Interact: state == GameState.Gameplay && Pal3Boot.HasPlayerControl(),
             Continue: state == GameState.Cutscene && Pal3Boot.Game.Caption.DisplayTexture != null,
             Skip: state == GameState.VideoPlaying);
-        if (_visible == visible) return;
+        if (_visible == visible && !saved) return;
 
         if (_widget == null)
         {
@@ -73,6 +82,7 @@ internal sealed class Pal3TouchButtons : IDisposable
         _visible = visible;
         _widget.SetElementVisible(Menu, visible.Menu);
         _widget.SetElementVisible("touch_menu_art", visible.Menu && _hasLogo);
+        if (saved && _hasLogo) _widget.PlayJsonAnimation(new("AutoSave"));
         _widget.SetElementVisible(ActionButton, visible.Interact || visible.Continue || visible.Skip);
         _widget.SetElementVisible("touch_action_art", visible.Interact && _cursor != null);
         _widget.SetElementText(ActionButton, visible.Skip ? "跳过" : visible.Continue ? "继续" : _cursor == null ? "交互" : "");
