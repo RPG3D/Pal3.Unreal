@@ -4,7 +4,9 @@
 
 [Download the Android APK](https://github.com/RPG3D/Pal3.Unreal/releases)
 
-SharpDemo accompanies the UnrealSharp mobile port. It uses real gameplay to test C# bindings to UE5, managed packaging, and the Mono and mobile CoreCLR runtimes. The launcher includes Sword and Fairy 3, Sword and Fairy 3 Gaiden, Sword and Fairy 4, Sword and Fairy 5, and Sword and Fairy 5 Prequel. Availability varies by platform. [Upstream UnrealSharp](https://github.com/UnrealSharp/UnrealSharp)
+SharpDemo tests the mobile port of [UnrealSharp](https://github.com/UnrealSharp/UnrealSharp). It recreates scenes and story sequences from five Sword and Fairy games in UE 5.9 using C#. These games exercise C# and C++ interop, managed assembly packaging, and the Mono and CoreCLR runtimes across platforms.
+
+**Bring your own game data.** The APK and repository do not include the full game assets. Install the data for just the game you want to play, then select it in the launcher.
 
 ## Android gameplay (Mono JIT)
 
@@ -12,52 +14,59 @@ SharpDemo accompanies the UnrealSharp mobile port. It uses real gameplay to test
 |:---:|:---:|
 | <a href="Docs/images/pal3-android-2x.png"><img src="Docs/images/pal3-android-2x-thumb.jpg" width="400" alt="Sword and Fairy 3 gameplay on Android"></a> | <a href="Docs/images/pal3a-android-2x.png"><img src="Docs/images/pal3a-android-2x-thumb.jpg" width="400" alt="Sword and Fairy 3 Gaiden gameplay on Android"></a> |
 
+| Sword and Fairy 5 · Yuanti Peak | Sword and Fairy 5 Prequel · Mingzhou |
+|:---:|:---:|
+| <a href="Docs/images/pal5-yuanti-android.png"><img src="Docs/images/pal5-yuanti-android-thumb.jpg" width="400" alt="Tang Yurou plays the flute for Jiang Yunfan on Yuanti Peak"></a> | <a href="Docs/images/pal5q-mingzhou-android.png"><img src="Docs/images/pal5q-mingzhou-android-thumb.jpg" width="400" alt="Xia demands to know Xie Cangxing’s name at the Mingzhou temple fair."></a> |
+
 ## iPad gameplay (Mono interpreter)
 
 | Sword and Fairy 4 · Chenzhou | Sword and Fairy 4 · Forbidden Grounds |
 |:---:|:---:|
 | <a href="Docs/images/pal4-chenzhou-ipad.png"><img src="Docs/images/pal4-chenzhou-ipad-thumb.jpg" width="400" alt="Sword and Fairy 4 dialogue in Chenzhou on iPad"></a> | <a href="Docs/images/pal4-ice-sanctum-ipad.png"><img src="Docs/images/pal4-ice-sanctum-ipad-thumb.jpg" width="400" alt="Sword and Fairy 4 on iPad: Xuanxiao encased in ice at the Qionghua Sect's forbidden grounds"></a> |
 
-## Windows gameplay
+## Set up game data
 
-| Sword and Fairy 5 · Kuangfeng Village | Sword and Fairy 5 Prequel · Mingzhou |
-|:---:|:---:|
-| <a href="Docs/images/pal5-kuangfengzhai-win64.png"><img src="Docs/images/pal5-kuangfengzhai-win64.png" width="400" alt="The waterwheel and waterfall in Kuangfeng Village"></a> | <a href="Docs/images/pal5q-mingzhou-win64.png"><img src="Docs/images/pal5q-mingzhou-win64.png" width="400" alt="The street leading to the temple fair in Mingzhou"></a> |
+### Android
 
-## Why UnrealSharp and Pal3.Unity
+Install the APK and copy the original game data into `/sdcard/Download/`, preserving the folder structure. When prompted on first launch, grant **All files access** in Android settings and return to the game.
 
-C# catches type and API errors at build time, with debugging support in Visual Studio, Rider, and VS Code. The .NET JIT compiles IL to machine code. UnrealSharp generates bindings at build time and invokes native entry points through `delegate* unmanaged`, reducing interop overhead.
+| Game | Destination under Downloads | File to check inside that folder |
+|---|---|---|
+| Sword and Fairy 3 | `PAL3/` | `basedata/basedata.cpk` |
+| Sword and Fairy 3 Gaiden | `PAL3A/` | `basedata/basedata.cpk` |
+| Sword and Fairy 4 | `PAL4/gamedata/` | `script.cpk` |
+| Sword and Fairy 5 | `PAL5/` | `Config/Data/MapInfo.ini` |
+| Sword and Fairy 5 Prequel | `PAL5Q/` | `Config/Data/MapInfo.ini` |
 
-Pal3.Unity provides a working Unity reference and a layered codebase suited to reusing C# gameplay. Its RPG workflows exercise maps, scripts, animation, media, UI, and saves. [Upstream Pal3.Unity](https://github.com/0x7c13/Pal3.Unity)
+Copy Sword and Fairy 5 and its prequel into separate folders. Keep the animation files in `flash/`. For example, the prequel's map configuration should be at `/sdcard/Download/PAL5Q/Config/Data/MapInfo.ini`.
 
-## Play with your original game data
+### Windows and macOS
 
-- **Windows and macOS** check the main Steam library and any additional libraries. If discovery finds no valid data, choose the original game directory in the app.
-- **Android** reads `PAL3`, `PAL3A`, `PAL4/gamedata`, `PAL5`, and `PAL5Q` from Downloads.
-- **iOS** reads `PAL3`, `PAL3A`, and `PAL4/gamedata` from the app's Documents directory. You can also use the in-game folder picker. Sword and Fairy 5 Prequel is currently unavailable on iOS.
+The launcher searches your Steam libraries. If it cannot find Sword and Fairy 3, its Gaiden, or Sword and Fairy 4, select the installation folder in the game. For Sword and Fairy 5 and its prequel, set `PAL5_DATA` and `PAL5Q_DATA` respectively to the installation folder containing `Config`.
 
-Copy game data (files whose destination size already matches are skipped):
+### iOS and iPadOS
 
-Windows:
+For Sword and Fairy 3, its Gaiden, and Sword and Fairy 4, use the folders listed above under the app's `Documents/` directory or select the data folder in the game. For Sword and Fairy 5, set `DataPath` under `[pal5]` in `Saved/GameHost/GamePaths.ini`. The prequel is currently unavailable on iOS.
 
-```bat
-CopyGameDataToMobile.bat
-CopyGameDataToMobile.bat android all
-CopyGameDataToMobile.bat ios pal4
-```
+### Copy from a computer to a mobile device
 
-macOS:
+The copy scripts support `pal3`, `pal3a`, and `pal4`. The `all` option covers only these three games. The scripts look for Steam installations and skip files of the same size at the destination. Android requires ADB. iOS requires Python and pymobiledevice3.
 
-```bash
-./CopyGameDataToMobile.sh
-./CopyGameDataToMobile.sh android all
-./CopyGameDataToMobile.sh ios pal4
-```
-
-Copying to iOS on Windows requires Python + pymobiledevice3; optional PAL4 MP4s live in `Saved/Movies/PAL4-movies`. The older `CopyGameDataToAndroid.bat` / `CopyGameDataToIOS.*` entries still work.
+| Destination | Windows | macOS |
+|---|---|---|
+| Android · Sword and Fairy 3 | `CopyGameDataToMobile.bat android pal3` | `./CopyGameDataToMobile.sh android pal3` |
+| iOS · Sword and Fairy 4 | `CopyGameDataToMobile.bat ios pal4` | `./CopyGameDataToMobile.sh ios pal4` |
 
 ## Development
 
-Initialize the Git submodules, then open `SharpDemo.uproject` with a matching UE 5.9 source build and .NET 10. The editor and mobile packages default to Mono, and packaged Win64 games default to CoreCLR. Use `BuildAndroid.bat` on Windows to package an APK. [Build and project details](Docs/MANAGED_GAME_MODULES.md)
+[Pal3.Unity](https://github.com/0x7c13/Pal3.Unity) provided C# gameplay code and a working reference for Sword and Fairy 3 and its Gaiden. OpenPAL3 helped us interpret the original assets and scripts. Story and save logic stay separate from UE rendering and input. All five games share menu, dialogue, and notification components.
+
+C# catches type and API errors at compile time. Visual Studio, Rider, and VS Code support debugging. UnrealSharp generates bindings at build time and calls native functions through `delegate* unmanaged` to reduce interop overhead.
+
+1. Run `git submodule update --init --recursive` from the repository root.
+2. Install the .NET 10 SDK and open `SharpDemo.uproject` with a source build of UE 5.9.
+3. On Windows, associate the project with your local engine build and update `ANDROID_HOME` and `NDKROOT` in `BuildAndroid.bat` to match your SDK and NDK paths. Run `BuildAndroid.bat Test` to generate `ArchivedBuilds/Android/SharpDemo-Android-Test-arm64.apk`.
+
+The editor and mobile builds default to Mono. Packaged Win64 games default to CoreCLR. See the [build and project notes](Docs/MANAGED_GAME_MODULES.md).
 
 powered by UnrealEngine  UnrealSharp  OpenPAL3  PAL3.Unity
