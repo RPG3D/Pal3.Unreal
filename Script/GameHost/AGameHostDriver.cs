@@ -159,7 +159,7 @@ public partial class AGameHostDriver : AActor
             if (widget is UPanelWidget panel)
                 for (int index = 0; index < panel.ChildrenCount; index++) Visit(panel.GetChildAt(index));
         }
-        Visit(_launcher?.WidgetTree.RootWidget);
+        Visit((_installHelp ?? _launcher)?.WidgetTree.RootWidget);
         return texts.ToArray();
     }
 
@@ -200,20 +200,27 @@ public partial class AGameHostDriver : AActor
             return;
         }
 
-        if (_awaitingStoragePermission) PollStoragePermission();
+        if (_awaitingStoragePermission && _installHelp == null) PollStoragePermission();
         if (_launcher == null || _catalog == null) return;
-        if (!_launcher.ConsumeClickedButton(out var id)) return;
+        if (!(_installHelp ?? _launcher).ConsumeClickedButton(out var id)) return;
         try
         {
             HandleLauncherAction(id.ToString());
         }
-        catch (Exception error) { _error = error.Message; ShowLauncher(); }
+        catch (Exception error)
+        {
+            CloseInstallHelp();
+            _error = error.Message;
+            ShowLauncher();
+        }
     }
 
     private void HandleLauncherAction(string action)
     {
         if (_launcher == null) throw new InvalidOperationException("Game list is not visible.");
-        if (action.StartsWith(GameLauncherLayout.GameButtonPrefix, StringComparison.Ordinal))
+        if (_installHelp != null) HandleInstallHelp(action);
+        else if (action == "host_help") OpenInstallHelp();
+        else if (action.StartsWith(GameLauncherLayout.GameButtonPrefix, StringComparison.Ordinal))
             SelectGame(action[GameLauncherLayout.GameButtonPrefix.Length..]);
         else if (action == "host_language")
         {
@@ -287,6 +294,8 @@ public partial class AGameHostDriver : AActor
             try
             {
                 if (_catalog == null) throw new InvalidOperationException("Game catalog is unavailable.");
+                if (_installHelp != null && command is ("host-select" or "host-start"))
+                    return JsonSerializer.Serialize(new { ok = false, error = "Close install help first." });
                 switch (command)
                 {
                     case "host-games":
@@ -298,16 +307,18 @@ public partial class AGameHostDriver : AActor
                         HandleLauncherAction(argument);
                         break;
                     case "host-ui":
+                        var active = _installHelp ?? _launcher;
                         object Bounds(string id)
                         {
-                            bool visible = _launcher != null && _launcher.TryGetElementViewportRect(id, out _, out _);
-                            if (!visible) return new { visible = false };
-                            _launcher!.TryGetElementViewportRect(id, out var origin, out var size);
-                            return new { visible, x = origin.X, y = origin.Y, width = size.X, height = size.Y };
+                            if (active == null || !active.TryGetElementViewportRect(id, out var origin, out var size))
+                                return new { visible = false };
+                            return new { visible = true, x = origin.X, y = origin.Y, width = size.X, height = size.Y };
                         }
                         return JsonSerializer.Serialize(new { ok = true, result = new {
                             visible = _launcher != null, viewport = Bounds("host_game_viewport"), language = URuntimeJsonWidgetLibrary.Language,
                             displayedTexts = DisplayedTexts(),
+                            installHelp = _installHelp != null, helpButton = Bounds("host_help"),
+                            copyButton = Bounds("host_help_copy"), closeButton = Bounds("host_help_close"),
                             languageButton = Bounds("host_language"),
                             screen = new { width = UWidgetLayoutLibrary.ViewportSize.X, height = UWidgetLayoutLibrary.ViewportSize.Y },
                             games = _catalog.Games.Select(game => new { id = game.Id, title = GameTitle(game),
@@ -336,6 +347,7 @@ public partial class AGameHostDriver : AActor
 
     private void CloseLauncher()
     {
+        CloseInstallHelp();
         if (_launcher == null) return;
         URuntimeJsonWidgetLibrary.RemoveJsonWidget(_launcher);
         _launcher = null;
@@ -349,6 +361,7 @@ public partial class AGameHostDriver : AActor
         catch (Exception error) { UnrealSharp.Log.UnrealLogger.LogWarning("GameHost", error.Message); }
         _fileCommands = null;
         StopSession();
+        CloseInstallHelp();
         if (_launcher != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_launcher);
         _launcher = null;
         base.EndPlay(endPlayReason);

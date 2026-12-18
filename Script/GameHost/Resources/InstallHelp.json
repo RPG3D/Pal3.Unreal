@@ -1,0 +1,32 @@
+{
+  "keyActions": { "Escape": "host_help_close", "Android_Back": "host_help_close" },
+  "touchScroll": { "target": "host_help_scroll" },
+  "root": {
+    "type": "border", "color": [0.01, 0.02, 0.035, 0.92], "padding": [86, 54, 86, 54],
+    "child": {
+      "type": "border", "color": [0.04, 0.06, 0.10, 1], "cornerRadius": 18, "padding": [36, 28, 36, 26],
+      "child": { "type": "canvas", "children": [
+        { "type": "border", "anchor": "full", "padding": [0, 96, 0, 88], "color": [0, 0, 0, 0],
+          "child": { "type": "border", "color": [0.014, 0.027, 0.05, 1], "cornerRadius": 12, "padding": [32, 24, 26, 24],
+            "child": { "type": "scrollbox", "id": "host_help_scroll",
+              "child": { "type": "text", "id": "host_help_text", "wrap": true, "align": "left", "fontSize": 24,
+                "color": [0.90, 0.94, 1, 1] }
+            }
+          }
+        },
+        { "type": "text", "text": "AI自助安装提示词", "textKey": "host.help.title",
+          "align": "left", "fontSize": 34, "position": [0, 8], "size": [630, 64] },
+        { "type": "button", "id": "host_help_copy", "text": "复制", "textKey": "host.help.copy",
+          "anchor": "top_right", "position": [-188, 0], "size": [204, 70], "fontSize": 27,
+          "normalColor": [0.06, 0.33, 0.32, 1], "hoverColor": [0.10, 0.44, 0.42, 1] },
+        { "type": "button", "id": "host_help_close", "text": "关闭", "textKey": "host.help.close",
+          "anchor": "top_right", "position": [0, 0], "size": [168, 70], "fontSize": 25 },
+        { "type": "text", "text": "复制后，粘贴给电脑上的 AI 助手。", "textKey": "host.help.hint",
+          "anchor": "bottom_left", "align": "left", "position": [0, -4], "size": [780, 48], "fontSize": 23,
+          "color": [0.63, 0.77, 0.83, 1] },
+        { "type": "button", "id": "host_help_switch", "anchor": "bottom_right", "position": [0, 0],
+          "size": [284, 60], "fontSize": 23 }
+      ] }
+    }
+  }
+}

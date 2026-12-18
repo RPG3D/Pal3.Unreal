@@ -9,8 +9,9 @@
   "root": { "type": "canvas", "children": [
     { "type": "border", "anchor": "center", "size": [960, 700], "color": [0.04, 0.06, 0.10, 0.98],
       "child": { "type": "canvas", "children": [
-        { "type": "text", "text": "选择游戏", "textKey": "host.choose", "fontSize": 33, "position": [34, 22], "size": [530, 48] },
-        { "type": "button", "id": "host_language", "text": "English", "textKey": "menu.language", "fontSize": 23, "position": [750, 22], "size": [176, 48] },
+        { "type": "text", "text": "选择游戏", "textKey": "host.choose", "fontSize": 33, "align": "left", "position": [34, 22], "size": [478, 56] },
+        { "type": "button", "id": "host_help", "text": "安装帮助", "textKey": "host.help", "fontSize": 23, "position": [530, 18], "size": [204, 56], "normalColor": [0.08, 0.30, 0.31, 1], "hoverColor": [0.12, 0.40, 0.41, 1] },
+        { "type": "button", "id": "host_language", "text": "English", "textKey": "menu.language", "fontSize": 23, "position": [750, 18], "size": [176, 56] },
         { "type": "scrollbox", "id": "host_game_viewport", "position": [34, 86], "size": [892, 360],
           "child": { "type": "canvas", "id": "host_game_rows", "children": [] } },
         { "type": "text", "id": "host_selected", "fontSize": 22, "position": [34, 470], "size": [892, 36] },
