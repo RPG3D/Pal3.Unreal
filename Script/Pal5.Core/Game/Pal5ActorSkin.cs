@@ -202,6 +202,224 @@ public sealed partial class Pal5ActorModel
         }
     }
 
+    /// <summary>
+    /// Prepares skins for placed instances of one model. Each frame copy gets
+    /// a placement frame above its roots, so the vertex shader applies the
+    /// placement after skinning. Placements are chunked to fit the shader's
+    /// 256-frame/256-palette limits and the scene's byte budget.
+    /// </summary>
+    public IReadOnlyList<Pal5ActorSkin>? PrepareSkins(Pal5GameData data, uint modelId, IEnumerable<int> actions,
+        int byteBudget, IReadOnlyList<Matrix4x4> placements, CancellationToken cancellation = default)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (placements.Count == 0) return null;
+        Pal5ActorSkin? baseSkin = PrepareSkin(data, modelId, actions, byteBudget, cancellation);
+        if (baseSkin == null) return null;
+
+        Vector4 header = baseSkin.Rows[0];
+        int frameCount = baseSkin.FrameCount;
+        int paletteCount = baseSkin.PaletteCount;
+        int paletteStart = (int)header.Y;
+        int clipDataStart = paletteStart + paletteCount * 4;
+        int clipDataEnd = (int)header.Z;
+        int trackCount = _trackFrames.Length;
+        if (header.X != 1 || paletteStart != 1 + frameCount * 4 || clipDataEnd < clipDataStart ||
+            baseSkin.Rows.Length != clipDataEnd + baseSkin.ClipCount || trackCount <= 0) return null;
+        int clipDataCount = clipDataEnd - clipDataStart;
+
+        bool Fits(int count, out int rowsLength)
+        {
+            int newFrames = count * (frameCount + 1);
+            int newPalette = count * paletteCount;
+            long rows = 1L + newFrames * 4L + newPalette * 4L + clipDataCount + baseSkin.ClipCount;
+            long vertices = (long)count * baseSkin.Vertices.Length;
+            long indices = (long)count * baseSkin.Indices.Length;
+            rowsLength = 0;
+            if (newFrames > 256 || newPalette > 256 || vertices > 1 << 20 || indices > 3 << 20) return false;
+            long geometryBytes = checked(vertices * Marshal.SizeOf<Pal5SkinVertex>() + indices * sizeof(int));
+            if (geometryBytes >= byteBudget) return false;
+            long maxRows = Math.Min(20 * 1024 * 1024, byteBudget - geometryBytes) / 16;
+            if (rows > maxRows) return false;
+            rowsLength = (int)rows;
+            return true;
+        }
+
+        int maxCount = Math.Min(placements.Count, 256);
+        while (maxCount > 0 && !Fits(maxCount, out _)) maxCount--;
+        if (maxCount == 0) return null;
+
+        var result = new List<Pal5ActorSkin>((placements.Count + maxCount - 1) / maxCount);
+        for (int start = 0; start < placements.Count; start += maxCount)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            int count = Math.Min(maxCount, placements.Count - start);
+            if (!Fits(count, out int rowsLength)) return null;
+            Pal5ActorSkin? chunk = BuildPlacedSkin(baseSkin, placements, start, count, rowsLength,
+                paletteStart, clipDataStart, clipDataEnd, trackCount);
+            if (chunk == null) return null;
+            result.Add(chunk);
+        }
+        return result;
+    }
+
+    private Pal5ActorSkin? BuildPlacedSkin(Pal5ActorSkin baseSkin, IReadOnlyList<Matrix4x4> placements,
+        int start, int count, int rowsLength, int paletteStart, int clipDataStart, int clipDataEnd, int trackCount)
+    {
+        Vector4[] baseRows = baseSkin.Rows;
+        int frameCount = baseSkin.FrameCount;
+        int paletteCount = baseSkin.PaletteCount;
+        int block = frameCount + 1;
+        int newFrameCount = count * block;
+        int newPaletteCount = count * paletteCount;
+        var rows = new List<Vector4>(rowsLength) { default };
+
+        for (int copy = 0; copy < count; copy++)
+        {
+            int placementFrame = copy * block;
+            rows.Add(new(-1, -1, 0, 0));
+            AppendMatrix(rows, placements[start + copy]);
+            for (int frame = 0; frame < frameCount; frame++)
+            {
+                int offset = 1 + frame * 4;
+                Vector4 frameRow = baseRows[offset];
+                int parent = (int)frameRow.X;
+                int newParent = parent < 0 || parent >= frameCount || parent == frame
+                    ? placementFrame : copy * block + 1 + parent;
+                rows.Add(new(newParent, frameRow.Y, frameRow.Z, frameRow.W));
+                rows.Add(baseRows[offset + 1]);
+                rows.Add(baseRows[offset + 2]);
+                rows.Add(baseRows[offset + 3]);
+            }
+        }
+
+        int newPaletteStart = rows.Count;
+        for (int copy = 0; copy < count; copy++)
+        {
+            for (int slot = 0; slot < paletteCount; slot++)
+            {
+                int offset = paletteStart + slot * 4;
+                int frame = (int)baseRows[offset].X;
+                rows.Add(new(copy * block + 1 + frame, 0, 0, 0));
+                rows.Add(baseRows[offset + 1]);
+                rows.Add(baseRows[offset + 2]);
+                rows.Add(baseRows[offset + 3]);
+            }
+        }
+
+        int newClipDataStart = rows.Count;
+        int delta = newClipDataStart - clipDataStart;
+        for (int i = 0; i < clipDataEnd - clipDataStart; i++) rows.Add(baseRows[clipDataStart + i]);
+        int baseHeaderStart = clipDataEnd;
+        for (int clip = 0; clip < baseSkin.ClipCount; clip++)
+        {
+            Vector4 clipHeader = baseRows[baseHeaderStart + clip];
+            int oldStart = (int)clipHeader.X;
+            if (oldStart < 0) continue;
+            int newStart = oldStart + delta;
+            for (int track = 0; track < trackCount; track++)
+            {
+                Vector4 trackRow = baseRows[oldStart + track];
+                int oldKeyStart = (int)trackRow.X;
+                if (oldKeyStart < 0) continue;
+                rows[newStart + track] = new(oldKeyStart + delta, trackRow.Y, trackRow.Z, trackRow.W);
+            }
+        }
+        int newClipDataEnd = rows.Count;
+        for (int clip = 0; clip < baseSkin.ClipCount; clip++)
+        {
+            Vector4 clipHeader = baseRows[baseHeaderStart + clip];
+            if (clipHeader.X >= 0) clipHeader = new(clipHeader.X + delta, clipHeader.Y, clipHeader.Z, clipHeader.W);
+            rows.Add(clipHeader);
+        }
+        rows[0] = new(1, newPaletteStart, newClipDataEnd, 0);
+        if (rows.Count != rowsLength) return null;
+
+        Pal5SkinVertex[] baseVertices = baseSkin.Vertices;
+        var vertices = new Pal5SkinVertex[baseVertices.Length * count];
+        int vertexOut = 0, sectionBase = 0;
+        for (int section = 0; section < _sections.Count; section++)
+        {
+            int sectionVertices = _sections[section].Vertices.Length;
+            for (int copy = 0; copy < count; copy++)
+            {
+                uint offset = (uint)(copy * paletteCount);
+                for (int i = 0; i < sectionVertices; i++)
+                {
+                    Pal5SkinVertex vertex = baseVertices[sectionBase + i];
+                    vertices[vertexOut++] = new(vertex.Position, vertex.Normal, vertex.Uv,
+                        AddPaletteOffset(vertex.Bones, offset), vertex.Weights);
+                }
+            }
+            sectionBase += sectionVertices;
+        }
+        if (sectionBase != baseVertices.Length) return null;
+
+        int[] baseIndices = baseSkin.Indices;
+        int[] baseCounts = baseSkin.SectionCounts;
+        var counts = new int[baseCounts.Length];
+        var indices = new int[baseIndices.Length * count];
+        int indexOut = 0, baseCursor = 0, draw = 0;
+        sectionBase = 0;
+        for (int section = 0; section < _sections.Count; section++)
+        {
+            Pal5ActorSection part = _sections[section];
+            int sectionVertices = part.Vertices.Length;
+            int passes = part.Surface.SoftEdge ? 2 : 1;
+            for (int pass = 0; pass < passes; pass++)
+            {
+                int drawCount = baseCounts[draw];
+                for (int copy = 0; copy < count; copy++)
+                {
+                    int newBase = count * sectionBase + copy * sectionVertices;
+                    for (int i = 0; i < drawCount; i++)
+                    {
+                        int oldIndex = baseIndices[baseCursor + i];
+                        if ((uint)(oldIndex - sectionBase) >= (uint)sectionVertices) return null;
+                        indices[indexOut++] = newBase + oldIndex - sectionBase;
+                    }
+                }
+                counts[draw] = drawCount * count;
+                baseCursor += drawCount;
+                draw++;
+            }
+            sectionBase += sectionVertices;
+        }
+        if (draw != counts.Length || baseCursor != baseIndices.Length ||
+            indexOut != indices.Length || sectionBase != baseVertices.Length) return null;
+
+        float baseRadius = baseSkin.Radius;
+        float radius = 1;
+        for (int copy = 0; copy < count; copy++)
+        {
+            Matrix4x4 placement = placements[start + copy];
+            float bound = placement.Translation.Length() + Stretch(placement) * baseRadius;
+            if (!float.IsFinite(bound)) return null;
+            radius = Math.Max(radius, bound);
+        }
+        return new Pal5ActorSkin(vertices, indices, counts, rows.ToArray(), newFrameCount,
+            newPaletteCount, radius * 1.001f, baseSkin.ClipCount, baseSkin.Clips);
+    }
+
+    private static void AppendMatrix(List<Vector4> rows, Matrix4x4 m)
+    {
+        rows.Add(new(m.M11, m.M21, m.M31, m.M41));
+        rows.Add(new(m.M12, m.M22, m.M32, m.M42));
+        rows.Add(new(m.M13, m.M23, m.M33, m.M43));
+    }
+
+    private static uint AddPaletteOffset(uint bones, uint offset)
+    {
+        if (offset == 0) return bones;
+        uint result = 0;
+        for (int k = 0; k < 4; k++)
+        {
+            uint value = ((bones >> (8 * k)) & 0xff) + offset;
+            if (value > 255) throw new InvalidDataException("PAL5 skin palette exceeds 256.");
+            result |= value << (8 * k);
+        }
+        return result;
+    }
+
     private static float Stretch(Matrix4x4 m)
     {
         // Bound the spectral norm using the row sums of the Gram matrix.

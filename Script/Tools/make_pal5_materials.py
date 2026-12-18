@@ -108,6 +108,7 @@ def surface_lit(name, masked=False):
 def surface_normal(name, masked=False):
     material = get_or_create(name)
     material.set_editor_property("used_with_instanced_static_meshes", True)
+    material.set_editor_property("used_with_skeletal_mesh", True)
     mel = unreal.MaterialEditingLibrary
     material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
     material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED if masked
