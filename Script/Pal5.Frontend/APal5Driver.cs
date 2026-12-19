@@ -90,6 +90,7 @@ public partial class APal5Driver : AActor
     private bool _storyLoadingPrepared;
     private float _loadingSceneBase;
     private float _loadingSceneScale = 0.9f;
+    private const int ActorBatchSize = 8;
     private bool _actorLoading;
     private bool _dismissSceneCover;
     private float _mapSetupWait;
@@ -216,9 +217,24 @@ public partial class APal5Driver : AActor
 
             // Resume map setup once. The resulting NPC list must stay
             // stable while meshes are built behind the loading screen.
+            // The last resume clears MapScriptRunning before returning. A cutscene
+            // may already have revealed the map with only its temporary cast.
+            bool resumingMap = _director.MapScriptRunning;
             if (!_actorLoading && _story?.Battle == null) _director.Update(dt);
             if (TickBattle(dt)) return;
             SyncChoiceMenu();
+            if (resumingMap && !_dismissSceneCover && _context.SceneVersion == _shownSceneVersion &&
+                _context.Scene is { } currentScene && NeedsActorBatch())
+            {
+                // Keep the existing scene and reuse the staged DDS/skin path.
+                // Otherwise every pending GPU job also builds a CPU mesh this frame.
+                _dismissSceneCover = true;
+                _mapSetupWait = 0;
+                _loadingSceneScale = 0;
+                _loading ??= Pal5LoadingScreen.Create(_data!, currentScene);
+                if (_diag)
+                    Console.WriteLine($"[PAL5DIAG] staged map actors map={currentScene.MapId} npcs={_context.Npcs.Count}");
+            }
             // RC fast-forward can finish a script before its new scene is
             // built. Never enqueue a follow-up during that handoff.
             if (!_dismissSceneCover && _context.SceneVersion == _shownSceneVersion && !_actorLoading)
@@ -252,7 +268,7 @@ public partial class APal5Driver : AActor
                 _mapSetupWait += deltaTime;
                 if (_mapSetupWait < 2f)
                 {
-                    _loading?.SetProgress(0.9f, "正在初始化场景");
+                    _loading?.SetProgress(_loadingSceneScale, "正在初始化场景");
                     return;
                 }
                 if (_diag)
@@ -265,7 +281,8 @@ public partial class APal5Driver : AActor
                 _actorLoading = true;
                 int total = _context.Npcs.Count + _context.Players.Count;
                 int built = _npcViews.Count + _playerViews.Count;
-                _loading?.SetProgress(0.9f + 0.09f * built / Math.Max(1, total), $"场景角色 {built}/{total}");
+                float progress = _loadingSceneScale + (0.99f - _loadingSceneScale) * built / Math.Max(1, total);
+                _loading?.SetProgress(progress, $"场景角色 {built}/{total}");
                 return;
             }
             _actorLoading = false;
@@ -634,6 +651,18 @@ public partial class APal5Driver : AActor
         }
     }
 
+    private bool NeedsActorBatch()
+    {
+        int missing = 0;
+        foreach (var (key, npc) in _context!.Npcs)
+        {
+            if (!npc.Visible || npc.Appear == 2 || _failedModels.Contains((uint)npc.ModelId)) continue;
+            if (_npcViews.TryGetValue(key, out var entry) && entry.View.ModelId == npc.ModelId) continue;
+            if (++missing > ActorBatchSize) return true;
+        }
+        return false;
+    }
+
     private bool SyncActors()
     {
         if (_data == null || _context == null) return true;
@@ -651,8 +680,7 @@ public partial class APal5Driver : AActor
         // model; a texture budget alone would still spawn a crowd in one tick.
         long start = staged ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         int textureLimit = staged ? _textures!.Count + Pal5SceneView.UploadBudget : int.MaxValue;
-        const int actorLimit = 8;
-        int remaining = staged ? actorLimit : int.MaxValue;
+        int remaining = staged ? ActorBatchSize : int.MaxValue;
         foreach (var (key, entry) in views)
         {
             // Scripts can destroy and recreate one handle between render ticks.
@@ -670,7 +698,7 @@ public partial class APal5Driver : AActor
             }
 
             if (staged && entry?.View.Ready == true) continue;
-            if (staged && remaining < actorLimit && Pal5SceneView.BudgetSpent(start)) return false;
+            if (staged && remaining < ActorBatchSize && Pal5SceneView.BudgetSpent(start)) return false;
             if (entry == null)
             {
                 if (_failedModels.Contains((uint)actor.ModelId)) continue;
