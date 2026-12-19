@@ -126,6 +126,60 @@ internal static class Pal5RuntimeChecks
                 story.Context.Players.Values.Select(p => p.Position).Distinct().Count() == swap.Players.Length,
                 "leader changed while party was at origin");
         }
+        if (data.Profile == Pal5Profile.Prequel)
+        {
+            // Two cross-map calls used to restore the caller's blocked position.
+            // The Shushan case deliberately keeps the valid outer handoff.
+            foreach (var (index, script) in new (int, uint)[] { (168, 7727), (192, 7787), (198, 7843) })
+            {
+                var snapshot = data.StorySnapshots[index - 1].Snapshot!;
+                using var run = Pal5LuaDirector.FromSave(data, data.StorySnapshots[index - 2].Snapshot!);
+                Check(run.StartScript(script), $"start handoff {script}");
+                run.RunToCompletion(20000);
+                Check(run.Error == null && run.Context.Scene?.MapId == snapshot.Map &&
+                    run.Context.StoryProgress == snapshot.Progress && run.Context.CanExplore, $"handoff {script}");
+                foreach (var player in snapshot.Players)
+                    Check(run.Context.Players[player.Id].Position == player.Position, $"handoff {script} party {player.Id}");
+
+                story.Restore(snapshot);
+                if (index == 198)
+                {
+                    var saved = story.Director.CaptureSave();
+                    Check(saved.PlatformHandles?.Order().SequenceEqual([31, 34]) == true, "recover scripted platforms");
+                    story.Restore(Pal5Save.Parse(data, saved.Serialize()));
+                    var stage = story.Context;
+                    var scene = stage.Scene!;
+                    Check(Math.Abs(scene.ActorHeightAt(2149, 4674) - 2430.5f) < .2f, "restored altar");
+                    stage.NpcSetVisible(31, 0);
+                    Check(scene.ActorHeightAt(2149, 4674) == scene.HeightAt(2149, 4674), "hidden altar");
+                    stage.NpcSetVisible(34, 1);
+                    var step = scene.MoveAndSlide(new(2149, 2430.5f, 4674), new(2, 0));
+                    Check(step.X > 2150 && Math.Abs(step.Y - 2430.5f) < 1, "walk on alternate altar");
+                    stage.NpcDestroy(34);
+                    Check(scene.ActorHeightAt(2149, 4674) == scene.HeightAt(2149, 4674), "destroyed altar");
+                    story.Restore(snapshot);
+                    Check(run.StartScript(7862), "start altar scene");
+                    for (int tick = 0; tick < 3000 && run.Error == null && !run.Finished; tick++)
+                    {
+                        run.Update(.1f);
+                        if (run.Context.Dialog?.VisibleText.Contains("人界水脉") == true) break;
+                        if (run.Context.Dialog != null) run.Context.CloseDialog();
+                    }
+                    Check(run.Context.Dialog?.VisibleText.Contains("人界水脉") == true &&
+                        Math.Abs(run.Context.Npcs[1].Position.Y - 2430.5f) < .2f, "Xiahou on altar at dialogue 85173");
+                }
+                var actor = story.Context.Players[story.Context.MainPlayerId];
+                var origin = actor.Position;
+                Check(story.Context.Scene!.WalkGrid?.Allows(new(origin.X, origin.Z)) == true, $"walk grid {index}");
+                for (int i = 0; i < 8; i++)
+                {
+                    actor.Position = origin;
+                    float angle = i * MathF.PI / 4;
+                    story.Move(new(MathF.Cos(angle), MathF.Sin(angle)), 1f / 60f);
+                    Check(Vector3.Distance(actor.Position, origin) > 1f, $"blocked at {index}, direction {i}");
+                }
+            }
+        }
         var first = data.StorySnapshots[0].Snapshot!;
         story.Restore(first);
         var context = story.Context;

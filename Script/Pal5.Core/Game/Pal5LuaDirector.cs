@@ -3,6 +3,7 @@ namespace Pal5.Core.Game
     using System;
     using System.Collections.Generic;
     using System.IO;
+    using System.Linq;
     using System.Threading.Tasks;
     using Lua;
     using Lua.Runtime;
@@ -260,8 +261,8 @@ namespace Pal5.Core.Game
                 RestoreMapEntry(probe, save.Map);
                 context.RecoverEventArguments(probe.Context);
             }
-            if (save.Monsters == null && context.MapScript != 0 && (save.Version != 1 || save.Events.Length != 0))
-                RecoverLegacyMonsters(context, save);
+            if ((save.Monsters == null || save.PlatformHandles == null) && context.MapScript != 0 && (save.Version != 1 || save.Events.Length != 0))
+                RecoverLegacyMapActors(context, save);
 
             var director = RestoreLua(context, save);
             try
@@ -284,12 +285,16 @@ namespace Pal5.Core.Game
             }
         }
 
-        private static void RecoverLegacyMonsters(Pal5ScriptContext context, Pal5Save save)
+        private static void RecoverLegacyMapActors(Pal5ScriptContext context, Pal5Save save)
         {
             try
             {
                 var data = context.Data;
-                if (data.Scripts.ReadSource(data.Vfs, context.MapScript).AsSpan().IndexOf("CreateMonster"u8) < 0) return;
+                var source = data.Scripts.ReadSource(data.Vfs, context.MapScript).AsSpan();
+                bool monsters = save.Monsters == null && source.IndexOf("CreateMonster"u8) >= 0;
+                bool platforms = save.PlatformHandles == null && source.IndexOf("SetCollisionType"u8) >= 0 &&
+                    context.Npcs.Values.Any(context.IsBuilding);
+                if (!monsters && !platforms) return;
                 // Never replay the map entry on the restored actors. The isolated
                 // context shares the loaded map, but not quest flags or Lua state.
                 using var probe = RestoreLua(context.LegacyMapProbe(save), save);
@@ -298,11 +303,15 @@ namespace Pal5.Core.Game
                 if (data.Profile == Pal5Profile.Original && save.Map == 14 && save.Progress == 2)
                     probe.Context.FlagSet(data.Profile.StoryFlag, 1);
                 RestoreMapEntry(probe, save.Map);
-                context.ImportMonsters(probe.Context);
+                if (monsters) context.ImportMonsters(probe.Context);
+                if (platforms)
+                    foreach (var (handle, platform) in probe.Context.Scene!.Platforms)
+                        if (context.Npcs.TryGetValue(handle, out var actor) && actor.ModelId == platform.Actor.ModelId)
+                            context.Scene!.Platforms[handle] = (actor, platform.Hull);
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
-                Console.Error.WriteLine($"[PAL5] legacy encounter setup {save.Map}: {error.Message}");
+                Console.Error.WriteLine($"[PAL5] legacy map actor setup {save.Map}: {error.Message}");
             }
         }
 
@@ -740,7 +749,7 @@ namespace Pal5.Core.Game
             Register("npc", "SetAnimSpeed", a => Context.NpcSetAnimSpeed(a.Number(0), a.Number(1)));
             Register("npc", "SetRot", a => Context.NpcSetRot(a.Number(0), a.Number(1)));
             Register("npc", "SetAppear", a => Context.NpcSetAppear(a.Number(0), a.Number(1)));
-            Register("npc", "SetCollisionType", _ => { });
+            Register("npc", "SetCollisionType", a => Context.NpcSetCollisionType(a.Number(0), a.Number(1)));
             Register("npc", "StopSE", a => Context.NpcStopSe(a.Number(0), a.Count > 1 ? a.Number(1) : 0));
             Register("npc", "SetSEVisible", a => Context.NpcSetSeVisible(a.Number(0), a.Number(1)));
             Register("npc", "CreateScaledSE", a => Context.NpcCreateScaledSe(a.Number(0), a.Number(1), a.Number(2)));

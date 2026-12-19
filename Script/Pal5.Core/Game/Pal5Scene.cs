@@ -12,6 +12,32 @@ namespace Pal5.Core.Game
     public sealed class Pal5Scene
     {
         internal Pal5IndoorFloor? IndoorFloor { get; private init; }
+        internal Dictionary<int, (Pal5NpcState Actor, Pal5IndoorFloor Hull)> Platforms { get; private set; } = new();
+
+        // A legacy save probe shares immutable terrain, not live NPCs.
+        internal Pal5Scene ForMapProbe()
+        {
+            var copy = (Pal5Scene)MemberwiseClone();
+            copy.Platforms = new();
+            return copy;
+        }
+
+        private float PlatformHeight(float x, float z, float below, float ceiling, Pal5NpcState? ignore = null)
+        {
+            foreach (var (actor, hull) in Platforms.Values)
+            {
+                var scale = actor.Scale;
+                if (actor == ignore || !actor.Visible || scale.X == 0 || scale.Z == 0 || scale.Y <= 0) continue;
+                var forward = actor.Facing;
+                float dx = x - actor.Position.X, dz = z - actor.Position.Z;
+                float localX = (dx * forward.Y - dz * forward.X) / scale.X;
+                float localZ = (dx * forward.X + dz * forward.Y) / scale.Z;
+                if (hull.Sample(localX, localZ, (ceiling - actor.Position.Y) / scale.Y) is float y)
+                    below = Math.Max(below, actor.Position.Y + y * scale.Y);
+            }
+            return below;
+        }
+
         public int MapId { get; init; }
         public string Name { get; init; } = string.Empty;
         private readonly PatchGrid<Pal5TerrainPatch>? _terrain;
@@ -100,16 +126,21 @@ namespace Pal5.Core.Game
         // Script positions only carry XZ. At bridges and raised courtyards
         // the heightfield is the riverbed. Follow the walkable collision deck
         // instead, keeping explicit 3D placement and camera queries separate.
-        public float ActorHeightAt(float x, float z, float? feet = null)
+        public float ActorHeightAt(float x, float z, float? feet = null) => NpcHeightAt(null, x, z, feet);
+
+        internal float NpcHeightAt(Pal5NpcState? npc, float x, float z, float? feet = null)
         {
             float terrain = HeightAt(x, z);
-            if (IndoorFloor != null || WalkGrid is { } grid && !grid.Allows(new(x, z))) return terrain;
+            if (IndoorFloor == null && WalkGrid is { } grid && !grid.Allows(new(x, z))) return terrain;
             // For a moving character restrict the probe to the current step
             // so crossing under a platform doesn't jump up to the floor above.
             float top = feet.HasValue ? feet.Value + 10f : float.Max(terrain, 0) + 10000f;
+            float support = PlatformHeight(x, z, terrain, top, npc);
+            if (IndoorFloor != null) return support;
             if (top > terrain && CollisionMesh.Trace(new(x, top, z), new(x, terrain, z),
                     out var hit, Walkable))
-                return hit.Position.Y;
+                return Math.Max(support, hit.Position.Y);
+            if (support > terrain) return support;
             // Some outdoor maps only have a CTR deck above placeholder terrain.
             // Bridge tiny gaps for scripted XZ spawns, never for a moving actor.
             if (!feet.HasValue && WalkGrid == null && CollisionMesh.Count > 0)
@@ -145,16 +176,17 @@ namespace Pal5.Core.Game
         // relative to the current feet, so a roof never becomes a shortcut.
         private bool TryStepHeight(Vector2 point, float feet, float distance, float stepHeight, out float height)
         {
-            if (CollisionMesh.Count == 0)
+            if (Platforms.Count == 0 && CollisionMesh.Count == 0)
                 return TryHeightAt(point.X, point.Y, out height) && Math.Abs(height - feet) <= 3f * distance;
             var start = new Vector3(point.X, feet + stepHeight, point.Y);
             var end = new Vector3(point.X, feet - 1.5f * stepHeight, point.Y);
-            bool support = CollisionMesh.Trace(start, end, out var hit, Walkable);
+            float floor = CollisionMesh.Trace(start, end, out var hit, Walkable) ? hit.Position.Y : float.NegativeInfinity;
+            floor = PlatformHeight(point.X, point.Y, floor, start.Y);
             var patch = _terrain?.Find(point.X, point.Y);
             float terrain = patch?.HeightAt(point.X, point.Y) ?? float.NegativeInfinity;
-            if (support && (terrain < hit.Position.Y || terrain > start.Y))
+            if (floor >= end.Y && (terrain < floor || terrain > start.Y))
             {
-                height = hit.Position.Y;
+                height = floor;
                 return true;
             }
             height = terrain;

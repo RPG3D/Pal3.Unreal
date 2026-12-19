@@ -35,6 +35,8 @@ public sealed record Pal5Save(
             (Route == null || Route.All(p => float.IsFinite(p.Point.LengthSquared()) && float.IsFinite(p.Wait)));
     }
     public Monster[]? Monsters { get; init; }
+    // Null predates scripted platform collision. Empty explicitly means none.
+    public int[]? PlatformHandles { get; init; }
 
     /// <summary>Party-slot key of the controlled leader (p_id(n) bitmask).</summary>
     public int MainPlayer { get; init; } = 1;
@@ -159,6 +161,7 @@ public sealed partial class Pal5ScriptContext
             _events.ToArray(), executed.ToArray(), includes.ToArray())
         {
             MainPlayer = MainPlayerId,
+            PlatformHandles = Scene.Platforms.Keys.ToArray(),
             Monsters = _npcs.Values.Where(n => n.Roamer != null).Select(n => new Pal5Save.Monster(
                 new(n.Handle, n.ModelId, n.Position, n.Facing, n.Visible, n.IdleAnimation,
                     n.NpcId, n.Appear, Disabled: n.Disabled), n.Roamer! with { }, n.Speed,
@@ -172,7 +175,7 @@ public sealed partial class Pal5ScriptContext
     // the live party. Reuse the loaded geometry rather than opening it twice.
     internal Pal5ScriptContext LegacyMapProbe(Pal5Save save)
     {
-        var probe = new Pal5ScriptContext(Data) { Scene = Scene };
+        var probe = new Pal5ScriptContext(Data) { Scene = Scene?.ForMapProbe() };
         probe.Restore(save);
         probe.ResetMapEvents();
         return probe;
@@ -222,6 +225,8 @@ public sealed partial class Pal5ScriptContext
             if (n.RefItems != null) npc.RefItems = new(n.RefItems);
             PlayAnimation(npc, n.Animation);
         }
+        if (save.PlatformHandles != null)
+            foreach (int handle in save.PlatformHandles) NpcSetCollisionType(handle, 2);
         if (save.Monsters != null)
         {
             foreach (var saved in save.Monsters)

@@ -32,12 +32,24 @@ internal sealed class Pal5IndoorFloor
 
     public static Pal5IndoorFloor? Load(Pal5GameData data, Pal5NodFile nodes)
     {
-        var faces = new List<Face>();
-        foreach (var node in nodes.Nodes)
+        return ReadHulls(data, nodes.Nodes.Where(node =>
         {
             string? path = data.FindAsset(node.AssetId)?.NormalizedPath;
-            if (path == null || (!path.Contains("/shinei/", StringComparison.OrdinalIgnoreCase) &&
-                !path.EndsWith("_matou.dff", StringComparison.OrdinalIgnoreCase))) continue;
+            return path != null && (path.Contains("/shinei/", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith("_matou.dff", StringComparison.OrdinalIgnoreCase));
+        }));
+    }
+
+    // Lua can place a building as a movable NPC. Store its hull in model
+    // space, so hiding, turning or moving the object needs no rebuild.
+    public static Pal5IndoorFloor? LoadLocal(Pal5GameData data, uint assetId) =>
+        ReadHulls(data, [new Pal5Node { AssetId = assetId, Scale = Vector3.One }]);
+
+    private static Pal5IndoorFloor? ReadHulls(Pal5GameData data, IEnumerable<Pal5Node> nodes)
+    {
+        var faces = new List<Face>();
+        foreach (var node in nodes)
+        {
             try
             {
                 var bytes = data.LoadModel(node.AssetId, out _);
@@ -67,13 +79,13 @@ internal sealed class Pal5IndoorFloor
             }
             catch (InvalidDataException error)
             {
-                Console.WriteLine($"[PAL5] skipped indoor hull {node.AssetId}: {error.Message}");
+                Console.WriteLine($"[PAL5] skipped support hull {node.AssetId}: {error.Message}");
             }
         }
         return faces.Count > 0 ? new Pal5IndoorFloor(faces) : null;
     }
 
-    public float? Sample(float x, float z)
+    public float? Sample(float x, float z, float ceiling = float.PositiveInfinity)
     {
         // A bed or a raised platform may overlap a lower floor at the same XZ.
         float? height = null;
@@ -86,7 +98,7 @@ internal sealed class Pal5IndoorFloor
             float v = (dz * face.B.X - dx * face.B.Z) * face.InverseArea;
             if (u < -Epsilon || v < -Epsilon || u + v > 1 + Epsilon) continue;
             float y = face.Origin.Y + face.B.Y * u + face.C.Y * v;
-            if (float.IsFinite(y) && (!height.HasValue || y > height.Value)) height = y;
+            if (float.IsFinite(y) && y <= ceiling && (!height.HasValue || y > height.Value)) height = y;
         }
         return height;
     }

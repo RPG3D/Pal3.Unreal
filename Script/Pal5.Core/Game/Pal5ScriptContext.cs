@@ -265,12 +265,17 @@ namespace Pal5.Core.Game
         {
             if (Finished) return;
             Finished = true;
+            _handoff = null;
             // Map exits can change map and camera without another Control(1).
             // Arm events only after Lua has finished placing the party.
             if (PlayerControlled) PrepareExploration();
         }
 
-        public void ResetFinished() => Finished = false;
+        public void ResetFinished()
+        {
+            Finished = false;
+            _handoff = null;
+        }
 
         public void SetSleep(float seconds) => SleepSeconds = MathF.Max(0f, seconds);
 
@@ -559,10 +564,26 @@ namespace Pal5.Core.Game
             Dialog == null && Choice == null && !MoviePlaying;
         private readonly HashSet<int> _insideEvents = new();
         private Vector2 _walkForward;
+        private (int Leader, Vector2 Point)? _handoff;
 
         public void PlayerControl(double on)
         {
             PlayerControlled = on != 0;
+            // A nested map change can hand control back before the caller
+            // runs its own func_end with coordinates from the previous map.
+            // Only repair a second blocked handoff in the same script chain.
+            if (!PlayerControlled || Finished) _handoff = null;
+            else if (_players.TryGetValue(MainPlayerId, out var leader))
+            {
+                var point = new Vector2(leader.Position.X, leader.Position.Z);
+                if (_handoff is { } prior && prior.Leader == MainPlayerId && prior.Point != point &&
+                    Scene?.WalkGrid is { } grid && !grid.Allows(point) && grid.Allows(prior.Point))
+                {
+                    PlayerSetPos(prior.Point.X, prior.Point.Y);
+                    point = prior.Point;
+                }
+                _handoff = (MainPlayerId, point);
+            }
             Trail = null;
             StoryTrigger = ExitTrigger = null;
             if (PlayerControlled && Finished) PrepareExploration();
@@ -903,7 +924,7 @@ namespace Pal5.Core.Game
             npc.MoveTarget = null;
             npc.PatrolActive = npc.PatrolLegActive = false;
             if (npc.MovingAnimation) PlayAnimation(npc, npc.IdleAnimation);
-            npc.Position = new Vector3((float)x, Scene?.ActorHeightAt((float)x, (float)z) ?? 0f, (float)z);
+            npc.Position = new Vector3((float)x, Scene?.NpcHeightAt(npc, (float)x, (float)z) ?? 0f, (float)z);
         }
 
         public void NpcSetPos3D(double handle, double x, double y, double z)
@@ -931,7 +952,7 @@ namespace Pal5.Core.Game
             EndTurn(npc);
             if (!backwards) npc.Facing = NormalizeFacing(fx - npc.Position.X, fz - npc.Position.Z);
             npc.FloatingMove = false;
-            npc.MoveTarget = new Vector3(fx, Scene?.ActorHeightAt(fx, fz) ?? 0f, fz);
+            npc.MoveTarget = new Vector3(fx, Scene?.NpcHeightAt(npc, fx, fz) ?? 0f, fz);
             npc.MoveRun = run;
             npc.MoveSpeed = NpcMoveSpeedUnits(npc, run);
             PlayAnimation(npc, run ? 202 : 201, moving: true);
@@ -959,6 +980,7 @@ namespace Pal5.Core.Game
                 ModelId = modelId,
                 Position = new Vector3((float)x, (float)y, (float)z),
             };
+            Scene?.Platforms.Remove(npc.Handle);
             _npcs[npc.Handle] = npc;
             PlayAnimation(npc, npc.IdleAnimation);
         }
@@ -1037,6 +1059,19 @@ namespace Pal5.Core.Game
             float radians = (float)(degrees * Math.PI / 180.0);
             EndTurn(npc);
             npc.Facing = new Vector2(MathF.Sin(radians), MathF.Cos(radians));
+        }
+
+        internal bool IsBuilding(Pal5NpcState npc) =>
+            Data.FindAsset((uint)npc.ModelId)?.NormalizedPath.StartsWith("Building", StringComparison.OrdinalIgnoreCase) == true;
+
+        public void NpcSetCollisionType(double handle, double type)
+        {
+            int key = (int)handle;
+            if (Scene == null || !_npcs.TryGetValue(key, out var npc)) return;
+            if (type != 2) Scene.Platforms.Remove(key);
+            else if (!Scene.Platforms.ContainsKey(key) && IsBuilding(npc) &&
+                Pal5IndoorFloor.LoadLocal(Data, (uint)npc.ModelId) is { } hull)
+                Scene.Platforms[key] = (npc, hull);
         }
 
         public void NpcSetVisible(double handle, double visible)
@@ -1119,6 +1154,7 @@ namespace Pal5.Core.Game
         public void NpcDestroy(double handle)
         {
             int key = (int)handle;
+            Scene?.Platforms.Remove(key);
             _npcs.Remove(key);
             _scriptEffects.RemoveAll(effect => effect.NpcHandle == key);
         }
@@ -1190,7 +1226,7 @@ namespace Pal5.Core.Game
             EndTurn(npc);
             npc.Facing = NormalizeFacing(point.X - npc.Position.X, point.Y - npc.Position.Z);
             npc.FloatingMove = false;
-            npc.MoveTarget = new Vector3(point.X, Scene?.ActorHeightAt(point.X, point.Y) ?? 0f, point.Y);
+            npc.MoveTarget = new Vector3(point.X, Scene?.NpcHeightAt(npc, point.X, point.Y) ?? 0f, point.Y);
             npc.MoveRun = false;
             npc.MoveSpeed = NpcMoveSpeedUnits(npc, false);
             npc.PatrolLegActive = true;
@@ -1745,6 +1781,7 @@ namespace Pal5.Core.Game
         private void LoadScene(int mapId)
         {
             if (Scene?.MapId == mapId) return;
+            _handoff = null;
             Scene = Pal5Scene.Load(Data, mapId);
             CameraSeClear();
             NameSeId = 0;
@@ -1762,7 +1799,11 @@ namespace Pal5.Core.Game
             StoryTrigger = ExitTrigger = null;
             _scriptEffects.Clear();
             ClearMonsters();
-            if (MapScript != 0) _npcs.Clear();
+            if (MapScript != 0)
+            {
+                Scene?.Platforms.Clear();
+                _npcs.Clear();
+            }
         }
 
         private void NotifySceneChanged()
@@ -1872,7 +1913,7 @@ namespace Pal5.Core.Game
                     {
                         npc.Position += delta * (step / distance);
                         if (grounded)
-                            npc.Position.Y = Scene!.ActorHeightAt(npc.Position.X, npc.Position.Z, npc.Position.Y);
+                            npc.Position.Y = Scene!.NpcHeightAt(npc, npc.Position.X, npc.Position.Z, npc.Position.Y);
                     }
                 }
 

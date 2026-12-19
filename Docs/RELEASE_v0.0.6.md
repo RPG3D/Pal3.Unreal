@@ -7,9 +7,9 @@
 | 安装包 | 适合 |
 | --- | --- |
 | [UE v0.0.6 Test](https://github.com/RPG3D/Pal3.Unreal/releases/download/v0.0.6/Pal3.Unreal-Android-v0.0.6-Test-arm64.apk) | 推荐体验剧情、野外遭遇和战斗演练 |
-| [Godot v0.0.2 Preview](https://github.com/RPG3D/Pal3.Unreal/releases/download/v0.0.6/DotNetPal-Android-v0.0.2-Debug-arm64.apk) | 体验另一套渲染实现和跨引擎共用的剧情、战斗逻辑 |
+| [Godot v0.0.2 Preview（Release 构建）](https://github.com/RPG3D/Pal3.Unreal/releases/download/v0.0.6/DotNetPal-Android-v0.0.2-Release-arm64.apk) | 体验另一套渲染实现和跨引擎共用的剧情、战斗逻辑 |
 
-本次仅提供 Android ARM64。两个应用可以共存，共用正版 PC 游戏数据，存档独立。Godot 是实验预览，部分场景、材质和特效仍有差异。沿用现有 Debug 构建，系统显示版本为 `0.1`。
+本次仅提供 Android ARM64。两个应用可以共存，共用正版 PC 游戏数据，存档独立。Godot 是实验预览，部分场景、材质和特效仍有差异。Godot 使用 Release 模板，保留性能面板，系统显示版本为 `0.1`。两款 APK 均沿用上一版的 Android 调试证书签名。Godot 版缺少 Android 主题图标资源，开启桌面主题图标时可能仍显示普通图标。
 
 ## 仙五战斗怎么玩
 
@@ -21,6 +21,7 @@
 
 ## 其他改进
 
+- **前传剧情点** 修复跨地图交接后落在路边无法移动的问题，校正寒晶岛和司云崖的起点。司云崖结局场景中，角色会站在祭坛表面。此前卡住的旧存档可从对应剧情点重新进入。
 - **UE** 修正前传从夏侯府进入明州时大型 NPC 批次集中加载的问题。退出标题、结束会话和切换存档时，释放旧 Lua 剧情上下文持有的场景与回调。仙五和前传在允许自由转镜头时使用 Q / E，F 与附近目标交互。
 - **Godot** 改善仙五和前传的软阴影、光线散射、战斗特效和前传标题动画。贴图上传后释放解码像素，减少大地图的内存占用。仙四加入 GPU 蒙皮，改善剧情镜头中的角色显示、水面动画和对白头像。移动端四指轻触可切换性能面板。
 
@@ -38,6 +39,6 @@
 
 Sword and Fairy 5 and its prequel now feature a real-time combat demo. Try Battle Practice from the in-game menu during free exploration. Deflect white or red attacks between the two markers, dodge yellow attacks, and follow up during an opening. A teammate can take over when the active character falls.
 
-The UE build also adds field encounters and improves scene loading and cleanup. The experimental Godot preview improves shadows, light scattering, texture memory use, and Sword and Fairy 4 character rendering. Visual differences remain. Both APKs are for Android ARM64 and require your own PC game data. The two apps can share that data and keep separate saves.
+The UE build also adds field encounters and improves scene loading and cleanup. The experimental Godot preview improves shadows, light scattering, texture memory use, and Sword and Fairy 4 character rendering. The Godot Release build retains the performance overlay and displays version `0.1` in Android. Visual differences remain. Both apps use the same debug signing certificate as in the previous release. Both APKs are for Android ARM64 and require your own PC game data. The two apps can share that data and keep separate saves.
 
 [SHA-256 校验文件](https://github.com/RPG3D/Pal3.Unreal/releases/download/v0.0.6/SHA256SUMS.txt)
