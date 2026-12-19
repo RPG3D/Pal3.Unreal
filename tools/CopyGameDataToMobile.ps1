@@ -15,7 +15,9 @@ CopyGameDataToMobile.bat [android|ios|both] [all|pal3|pal3a|pal4] [options]
                  (incremental size-based sync, uses adb).
   ios            Copy to the app's Documents/PAL3, PAL3A, PAL4/gamedata
                  (incremental size-based sync, requires Python +
-                 pymobiledevice3 and uses HouseArrest/AFC).
+                 pymobiledevice3 and uses HouseArrest/AFC). Then open
+                 Data Folder in SharpDemo, choose the shared folder under
+                 Files > On My iPad and tap Import App Data.
   both           All connected devices; platforms without usable tools or devices are skipped.
 
 Examples:

@@ -26,9 +26,7 @@
 | 入口 | 职责 | 使用边界 |
 |---|---|---|
 | [`BuildAndroid.bat`](../BuildAndroid.bat) | Android Game 原生构建与 Glue → Android 托管发布 → Win64 Editor 和托管校验 → Cook、Stage、Gradle 和归档 | 关闭测试编辑器后串行执行。已有可用的原生 Editor 时可加 `--skip-editor`，仍会更新 Editor 托管程序集。 |
-| [`CopyGameDataToMobile.sh`](../CopyGameDataToMobile.sh) / [`CopyGameDataToMobile.bat`](../CopyGameDataToMobile.bat) | 统一数据复制入口。省略平台或指定 `both` 时逐台复制。平台可选 `android`、`ios`、`both`，游戏可选 `all`、`pal3`、`pal3a`、`pal4` | 两个平台均跳过目标大小一致的文件。自动模式会跳过缺少设备或工具的平台。iOS 要求设备已配对并解锁，Windows 还需 Python、pymobiledevice3 和 Apple Mobile Device Support |
-| [`CopyGameDataToAndroid.bat`](../CopyGameDataToAndroid.bat) | 兼容入口，转发到 `CopyGameDataToMobile.bat android`；实际逻辑在 `tools/CopyGameDataToAndroid.ps1` | 相同相对路径且大小相同即跳过；支持 `all/pal3/pal3a/pal4`、`-DryRun` 和 `-Serial`，不授予存储权限或删除额外文件 |
-| [`CopyGameDataToIOS.sh`](../CopyGameDataToIOS.sh) / [`CopyGameDataToIOS.bat`](../CopyGameDataToIOS.bat) | 兼容入口，转发到 `CopyGameDataToMobile ios`。两个入口共享 `tools/CopyGameDataToIOS.py` 中的传输逻辑 | 复制到应用 Documents 目录，跳过大小一致的文件。要求设备已配对并解锁，Windows 还需 Python、pymobiledevice3 和 Apple Mobile Device Support |
+| [`CopyGameDataToMobile.sh`](../CopyGameDataToMobile.sh) / [`CopyGameDataToMobile.bat`](../CopyGameDataToMobile.bat) | 唯一的数据复制入口。省略平台或指定 `both` 时逐台复制。平台可选 `android`、`ios`、`both`，游戏可选 `all`、`pal3`、`pal3a`、`pal4`；实际逻辑在 `tools/CopyGameDataToAndroid.ps1/.py` 和 `tools/CopyGameDataToIOS.ps1/.py` | 两个平台均跳过目标大小一致的文件。支持 `-DryRun` 和 `-Serial`/`-Udid`，不授予存储权限或删除额外文件。自动模式会跳过缺少设备或工具的平台。iOS 复制到应用 Documents 目录后需在启动器「数据文件夹」点「导入 App 内数据」，要求设备已配对并解锁；Windows 还需 Python、pymobiledevice3 和 Apple Mobile Device Support |
 | [`tools/PackageGame.ps1`](../tools/PackageGame.ps1) | 参数化目标平台、配置、架构及 archive 的包装入口 | 声明支持的平台不等于都在本轮验证；其 `BuildCookRun -Build` 路径与 Android bat 的预构建/`-NoCompile` 不同，不能随意互换 |
 | [`ManagedModules.Tests`](../tools/ManagedModules/Tests/ManagedModules.Tests.csproj) | 程序集加载、游戏入口、依赖顺序和元数据检查，可传 `--verify Android` 等参数检查已有目录 | 当前工程引用插件托管绑定，干净 CI 需先满足依赖，不能假设只 checkout 就可跑 |
 | [`Pal4Tests`](../tools/Pal4Tests/Pal4Tests.csproj) | VM、格式、存档、特效、队伍及数学回归 | 有/无原版数据的覆盖范围不同；输出实际检查数 |

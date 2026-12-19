@@ -132,6 +132,6 @@ Review 覆盖本地的共享协议、CLI/UE adapter、移动/交互、VM/存档�
 
 ### 数据复制与收尾 review
 
-CopyGameDataToAndroid.bat 扫描固定 Steam 库目录，按相对路径和大小增量复制；大量小文件使用临时归档批量传输，完成后发布并复查大小。新设备已补齐三款游戏数据，重复同步 8118 个文件全部跳过。额外测试确认：缺失文件会复制、同大小但内容不同会跳过、大小变化会替换、空格/单引号文件名可用、额外文件保留。Windows PowerShell 5.1 的 ADB 正常 stderr 进度已转为文本，成功与否以退出码为准。
+CopyGameDataToMobile.bat android 扫描固定 Steam 库目录，按相对路径和大小增量复制；大量小文件使用临时归档批量传输，完成后发布并复查大小。新设备已补齐三款游戏数据，重复同步 8118 个文件全部跳过。额外测试确认：缺失文件会复制、同大小但内容不同会跳过、大小变化会替换、空格/单引号文件名可用、额外文件保留。Windows PowerShell 5.1 的 ADB 正常 stderr 进度已转为文本，成功与否以退出码为准。
 
 记录：Saved/Review/CopyGameData-20261205-200157/ProbeResult.json。收尾 review 未发现新的阻断问题；不把 CLI 主线通过扩大为完整战斗/经济或真机通关验收。Native 新增部分仅为通用文件 API；未修改 UnrealSharp，也未开始存档点特效改造。

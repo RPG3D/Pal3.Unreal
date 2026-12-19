@@ -46,7 +46,9 @@ SharpDemo 是 [UnrealSharp](https://github.com/UnrealSharp/UnrealSharp) 移动�
 
 ### iOS 与 iPadOS
 
-将仙三、问情篇或仙四的数据按上表的目录结构放入应用的 `Documents/`，也可以在游戏中选择数据文件夹。仙五本传可在 `Saved/GameHost/GamePaths.ini` 的 `[pal5]` 下设置 `DataPath`。前传暂未开放 iOS 入口。
+原版数据统一保存在「文件 > 我的 iPad」里的一个共享文件夹（例如 `Downloads`），每款游戏一个子文件夹，目录结构与 Android 的 `/sdcard/Download/` 相同（见上表）。首次使用时打开 SharpDemo 启动器的「数据文件夹」选择该共享文件夹（授权以书签保存）。共享文件夹不属于 SharpDemo，卸载应用不会删除数据，也可以授权给 Godot 版等其他应用共用。
+
+从电脑复制时先传到 SharpDemo 的 `Documents/<游戏>`（仙五和前传分别为 `Documents/PAL5`、`Documents/PAL5Q`），再在启动器的「数据文件夹」中点击「导入 App 内数据」移入共享文件夹；导入完成前请勿卸载应用。已有单游戏书签授权和 `Documents/` 下的数据仍作为兼容回退。
 
 ### 从电脑复制到移动设备
 

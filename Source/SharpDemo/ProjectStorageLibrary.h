@@ -35,13 +35,17 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "SharpDemo|Storage")
 	static FString ResolveAuthorizedPal3Folder();
 
-	/** Resolves a persisted folder grant owned by the caller's storage key. Empty uses the legacy grant. */
+	/**
+	 * Resolves a persisted folder grant owned by the caller's storage key and keeps
+	 * it accessible for the rest of the process. Empty uses the legacy grant.
+	 */
 	UFUNCTION(BlueprintCallable, Category = "SharpDemo|Storage")
 	static FString ResolveAuthorizedFolder(const FString& StorageKey);
 
 	UFUNCTION(BlueprintCallable, Category = "SharpDemo|Storage")
 	static void RequestPal3FolderSelection(const FString& RequiredFile);
 
+	/** Asks for a folder that must contain RequiredFile. An empty name accepts any folder. */
 	UFUNCTION(BlueprintCallable, Category = "SharpDemo|Storage")
 	static void RequestFolderSelection(const FString& StorageKey, const FString& RequiredFile);
 

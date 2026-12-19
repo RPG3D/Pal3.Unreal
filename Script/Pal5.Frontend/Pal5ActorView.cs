@@ -161,6 +161,7 @@ internal sealed class Pal5ActorView : IDisposable
         if (!gpu.BindSkin(skin.Asset, materials, materials.Count))
         {
             gpu.DestroyComponent(_owner);
+            _skins.Release(skin);
             return;
         }
         _gpu = gpu;

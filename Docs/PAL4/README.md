@@ -57,7 +57,7 @@ macOS/Linux 将 `$data` 换成对应 `gamedata` 路径即可；本机为 `/Volum
 
 ### 数据目录与移动端
 
-`PAL4_DATA_PATH` 接受原版安装根目录或 `gamedata`。桌面编辑器里若找不到数据，点「开始新游戏」会弹出与 PAL3 相同的目录选择框；选择成功后会写入 `Saved/GameHost/GamePaths.ini` 的 `[pal4]` 段，下次启动不再需要环境变量。PAL3/PAL3A 共用同一份 ini（`[pal3]`/`[pal3a]`），环境变量仍优先。Android 默认读取 `/sdcard/Download/PAL4/gamedata`，缺少文件访问权限时会在标题页请求授权；iOS 在找不到数据时打开文件夹选择器（选 `gamedata` 文件夹，授权以 bookmark 持久化）。Android 已在真机验证代表性流程；iOS 的目录授权和玩法仍待设备验收。GameHost 在启动游戏前请求 Android 共享存储权限，PAL4 标题页保留数据访问的补充处理。
+`PAL4_DATA_PATH` 接受原版安装根目录或 `gamedata`。桌面编辑器里若找不到数据，点「开始新游戏」会弹出与 PAL3 相同的目录选择框；选择成功后会写入 `Saved/GameHost/GamePaths.ini` 的 `[pal4]` 段，下次启动不再需要环境变量。PAL3/PAL3A 共用同一份 ini（`[pal3]`/`[pal3a]`），环境变量仍优先。Android 默认读取 `/sdcard/Download/PAL4/gamedata`，缺少文件访问权限时会在标题页请求授权；iOS 优先读取启动器「数据文件夹」共享目录下的 `PAL4/gamedata`（授权以 bookmark 持久化），找不到时打开文件夹选择器选择共享文件夹；原有单游戏 `PAL4` 书签与 `Documents/PAL4` 仍作为回退。Android 已在真机验证代表性流程；iOS 的共享目录授权与 PAL4 标题加载已在 iPad 上验证。GameHost 在启动游戏前请求 Android 共享存储权限，PAL4 标题页保留数据访问的补充处理。
 
 ### 标题页
 

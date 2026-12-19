@@ -18,7 +18,7 @@ internal sealed class GameCatalog : IGameCatalog
         string path = Path.Combine(UProjectFileLibrary.ProjectDirectory,
             parameters.TryGetValue("GameHostCatalog", out string? catalogPath) ? catalogPath : GameCatalogReader.DefaultPath);
         if (!UProjectFileLibrary.ReadText(path, out string text)) throw new IOException("Cannot read game catalog: " + path);
-        Games = GameCatalogReader.ReadGames(text, UGameplayStatics.PlatformName);
+        Games = GameCatalogReader.ReadGames(text);
         _selectionPath = Path.Combine(UProjectFileLibrary.SavedDirectory, "GameHost/SelectedGame.txt");
         // Read the previous product preference once; future writes use the host namespace.
         if (!UProjectFileLibrary.ReadText(_selectionPath, out string selected))

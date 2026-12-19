@@ -515,6 +515,7 @@ public partial class APal5Driver : AActor
         ConfigureScatter(scene);
         _clips.Clear();
         _skins.Clear();
+        _sceneView.Skins = _skins;
         _actorMeshes.Clear();
         _actorStats = default;
         _sceneLoading = true;
@@ -844,6 +845,7 @@ public partial class APal5Driver : AActor
         {
             _beforeTitle = _cameraLens?.PostProcessSettings;
             _sceneView ??= new Pal5SceneView(this);
+            _sceneView.Skins = _skins;
             if (_data.Profile.ScriptedTitle)
             {
                 _titleDirector = Pal5LuaDirector.CreateTitle(_data);

@@ -1,8 +1,8 @@
-# Windows PowerShell 5.1 compatible; CopyGameDataToIOS.bat is the entry point.
+# Windows PowerShell 5.1 compatible; invoked by CopyGameDataToMobile.bat ios (or directly).
 # Copies original PAL3/PAL3A/PAL4 data into SharpDemo's iOS Documents container.
-# iOS has no shared Download directory; the app reads Documents/PAL3, PAL3A,
-# PAL4/gamedata (and optional PAL4/movies). Requires pymobiledevice3 and
-# Apple Mobile Device Support (iTunes/Apple Devices) on Windows.
+# The app then moves it into the shared folder granted in Files when you tap
+# Import App Data in the launcher's Data Folder panel. Requires pymobiledevice3
+# and Apple Mobile Device Support (iTunes/Apple Devices) on Windows.
 [CmdletBinding()]
 param(
     [ValidateSet('all', 'pal3', 'pal3a', 'pal4')][string]$Game = 'all',
@@ -26,7 +26,7 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 if ($Help) {
     Write-Host @'
-CopyGameDataToIOS.bat [all|pal3|pal3a|pal4] [options]
+CopyGameDataToMobile.bat ios [all|pal3|pal3a|pal4] [options]
   -Udid UDID               iPad UDID (default: the only/first device)
   -Pal3Path PATH           Original PAL3 install directory
   -Pal3APath PATH          Original PAL3A install directory
@@ -38,8 +38,10 @@ CopyGameDataToIOS.bat [all|pal3|pal3a|pal4] [options]
   -AllDevices              Sync every connected device unless -Udid is set
   -DryRun                  Show files whose size differs; no device writes
 
-iOS has no shared Download directory. This copies into the app's Documents:
+iOS has no computer-writable shared folder. This copies into the app's Documents:
   PAL3, PAL3A, PAL4/gamedata, PAL4/movies
+Then open Data Folder in the SharpDemo launcher, choose the shared folder under
+Files > On My iPad and tap Import App Data to move the copies into it.
 Existing files with the same size are skipped. The iPad must be paired, awake
 and unlocked. The game is never launched.
 

@@ -41,7 +41,10 @@ public partial class AGameHostDriver
             仙四：Chinese Paladin 4/gamedata 整目录复制为 PAL4/gamedata，检查 script.cpk 和 scenedata.cpk。
             """);
         string extra = ios
-            ? Localized("host.help.ios.scope", "此流程只覆盖以上三款。")
+            ? Localized("host.help.ios.extra", """
+                仙五 Chinese Paladin 5、前传 Chinese Paladin 5 Prequel：分别放入 Documents/PAL5、Documents/PAL5Q。复制 Config、Map、Model、Texture、Sound、Music、Movie（前传为 movie）、script、UI、Mouse、flash，检查 Config/Data/MapInfo.ini。
+                复制完成后提醒我：打开 SharpDemo 启动器的「数据文件夹」，选择「文件 > 我的 iPad」里的共享文件夹（例如 Downloads），再点「导入 App 内数据」，把 Documents 中的数据移入共享文件夹。卸载应用前务必完成导入。
+                """)
             : Localized("host.help.android.extra", """
                 仙五 Chinese Paladin 5、前传 Chinese Paladin 5 Prequel：分别放入 PAL5、PAL5Q。复制 Config、Map、Model、Texture、Sound、Music、Movie、script、UI、Mouse、flash，检查 Config/Data/MapInfo.ini。
                 """);

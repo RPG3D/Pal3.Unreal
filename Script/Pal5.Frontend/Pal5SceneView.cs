@@ -16,6 +16,7 @@ using UnrealSharp.RuntimeAssets;
 internal sealed partial class Pal5SceneView : IDisposable
 {
     private readonly AActor _owner;
+    public Pal5SkinCache? Skins { get; set; }
     private readonly Dictionary<uint, StaticModel> _models = new();
     // Many buildings share the same DDS. Cache the resolved file, keeping
     // normal maps separate because their upload uses a different color space.
@@ -104,7 +105,8 @@ internal sealed partial class Pal5SceneView : IDisposable
     private BuildPhase _buildPhase;
     public Pal5LoadProfile Profile { get; } = new();
     private readonly BuildStats _stats = new();
-    public string LoadStats => _stats.Describe() + $" budgetMs={LoadBudgetMs} tiles={_tileCount} " + StaticMeshStats;
+    public string LoadStats => _stats.Describe() + $" budgetMs={LoadBudgetMs} tiles={_tileCount} " +
+        StaticMeshStats + " " + AnimatedPropStats;
 
     // Logical scene geometry including instances, excluding actors.
     private sealed class BuildStats
@@ -481,6 +483,12 @@ internal sealed partial class Pal5SceneView : IDisposable
             return false;
         }
 
+        if (!FinishAnimatedProps())
+        {
+            BuildProgress = 0.99f;
+            BuildDetail = "正在准备场景动画";
+            return false;
+        }
         FinishBuild();
         return true;
     }

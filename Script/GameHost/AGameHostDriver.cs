@@ -87,6 +87,7 @@ public partial class AGameHostDriver : AActor
             }
             _launcher = URuntimeJsonWidgetLibrary.CreateJsonWidget(
                 GameLauncherLayout.BindGames(json, _catalog?.Games ?? Array.Empty<GameDescriptor>()), 150);
+            _launcher.SetElementVisible("host_data", UsesSharedDataFolder);
         }
         if (_launcher == null) return;
         if (_error != null) _launcher.SetElementText("host_error", _error);
@@ -159,7 +160,7 @@ public partial class AGameHostDriver : AActor
             if (widget is UPanelWidget panel)
                 for (int index = 0; index < panel.ChildrenCount; index++) Visit(panel.GetChildAt(index));
         }
-        Visit((_installHelp ?? _launcher)?.WidgetTree.RootWidget);
+        Visit((_dataFolder ?? _installHelp ?? _launcher)?.WidgetTree.RootWidget);
         return texts.ToArray();
     }
 
@@ -200,9 +201,11 @@ public partial class AGameHostDriver : AActor
             return;
         }
 
-        if (_awaitingStoragePermission && _installHelp == null) PollStoragePermission();
+        if (_awaitingStoragePermission && _installHelp == null && _dataFolder == null) PollStoragePermission();
+        // A pick or an import can also be under way with the panel closed (file commands).
+        if (_dataFolder != null || _awaitingDataFolderSelection || _dataImport != null) PollDataFolder();
         if (_launcher == null || _catalog == null) return;
-        if (!(_installHelp ?? _launcher).ConsumeClickedButton(out var id)) return;
+        if (!(_dataFolder ?? _installHelp ?? _launcher).ConsumeClickedButton(out var id)) return;
         try
         {
             HandleLauncherAction(id.ToString());
@@ -210,6 +213,7 @@ public partial class AGameHostDriver : AActor
         catch (Exception error)
         {
             CloseInstallHelp();
+            CloseDataFolder();
             _error = error.Message;
             ShowLauncher();
         }
@@ -218,8 +222,10 @@ public partial class AGameHostDriver : AActor
     private void HandleLauncherAction(string action)
     {
         if (_launcher == null) throw new InvalidOperationException("Game list is not visible.");
-        if (_installHelp != null) HandleInstallHelp(action);
+        if (_dataFolder != null) HandleDataFolder(action);
+        else if (_installHelp != null) HandleInstallHelp(action);
         else if (action == "host_help") OpenInstallHelp();
+        else if (action == "host_data") OpenDataFolder();
         else if (action.StartsWith(GameLauncherLayout.GameButtonPrefix, StringComparison.Ordinal))
             SelectGame(action[GameLauncherLayout.GameButtonPrefix.Length..]);
         else if (action == "host_language")
@@ -230,11 +236,19 @@ public partial class AGameHostDriver : AActor
         }
         else if (action == "host_start")
         {
+            EnsureDataFolderReadyForStart();
             if (!EnsureSharedStorageAccess()) return;
             CloseLauncher();
             StartSelected();
         }
         else throw new ArgumentException("Unknown game-list action: " + action);
+    }
+
+    /// <summary>A game must not open files that an import is moving or a folder picker is selecting.</summary>
+    private void EnsureDataFolderReadyForStart()
+    {
+        if (_awaitingDataFolderSelection) throw new InvalidOperationException("Finish choosing the data folder first.");
+        if (_dataImport != null) throw new InvalidOperationException(Localized("host.data.import_busy", "数据正在导入，请等待完成。"));
     }
 
     /// <summary>
@@ -294,8 +308,9 @@ public partial class AGameHostDriver : AActor
             try
             {
                 if (_catalog == null) throw new InvalidOperationException("Game catalog is unavailable.");
-                if (_installHelp != null && command is ("host-select" or "host-start"))
-                    return JsonSerializer.Serialize(new { ok = false, error = "Close install help first." });
+                if ((_installHelp != null || _dataFolder != null) && command is ("host-select" or "host-start"))
+                    return JsonSerializer.Serialize(new { ok = false, error = _dataFolder != null
+                        ? "Close the data folder panel first." : "Close install help first." });
                 switch (command)
                 {
                     case "host-games":
@@ -307,7 +322,7 @@ public partial class AGameHostDriver : AActor
                         HandleLauncherAction(argument);
                         break;
                     case "host-ui":
-                        var active = _installHelp ?? _launcher;
+                        var active = _dataFolder ?? _installHelp ?? _launcher;
                         object Bounds(string id)
                         {
                             if (active == null || !active.TryGetElementViewportRect(id, out var origin, out var size))
@@ -320,11 +335,24 @@ public partial class AGameHostDriver : AActor
                             installHelp = _installHelp != null, helpButton = Bounds("host_help"),
                             copyButton = Bounds("host_help_copy"), closeButton = Bounds("host_help_close"),
                             languageButton = Bounds("host_language"),
+                            dataPanel = _dataFolder != null, dataButton = Bounds("host_data"),
+                            dataPick = Bounds("host_data_pick"), dataImport = Bounds("host_data_import"),
+                            dataClose = Bounds("host_data_close"), dataStatus = Bounds("host_data_status"),
                             screen = new { width = UWidgetLayoutLibrary.ViewportSize.X, height = UWidgetLayoutLibrary.ViewportSize.Y },
                             games = _catalog.Games.Select(game => new { id = game.Id, title = GameTitle(game),
                                 selected = game.Id == _catalog.SelectedGame, bounds = Bounds(GameLauncherLayout.GameButtonPrefix + game.Id) }),
                             nextButton = Bounds("host_next") } });
+                    case "host-data":
+                        return JsonSerializer.Serialize(new { ok = true, result = DataFolderStatus() });
+                    case "host-data-pick":
+                    case "host-data-import":
+                        if (_session != null) return JsonSerializer.Serialize(new { ok = false, error = "Stop the game before changing the data folder." });
+                        if (command == "host-data-pick") BeginDataFolderSelection();
+                        else StartDataImport(argument.Length == 0 ? null : argument);
+                        return JsonSerializer.Serialize(new { ok = true, result = DataFolderStatus() });
                     case "host-start":
+                        if (_awaitingDataFolderSelection) return JsonSerializer.Serialize(new { ok = false, error = "Finish choosing the data folder first." });
+                        if (_dataImport != null) return JsonSerializer.Serialize(new { ok = false, error = "Wait for the data import to finish." });
                         if (!EnsureSharedStorageAccess())
                             return JsonSerializer.Serialize(new { ok = false, waiting = "storage" });
                         CloseLauncher();
@@ -348,6 +376,7 @@ public partial class AGameHostDriver : AActor
     private void CloseLauncher()
     {
         CloseInstallHelp();
+        CloseDataFolder();
         if (_launcher == null) return;
         URuntimeJsonWidgetLibrary.RemoveJsonWidget(_launcher);
         _launcher = null;
@@ -362,6 +391,7 @@ public partial class AGameHostDriver : AActor
         _fileCommands = null;
         StopSession();
         CloseInstallHelp();
+        CloseDataFolder();
         if (_launcher != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_launcher);
         _launcher = null;
         base.EndPlay(endPlayReason);

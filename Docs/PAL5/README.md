@@ -141,7 +141,7 @@ dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- --data "E
 dotnet run --project Script/Pal5.Cli -c Release --no-launch-profile -- check-actors
 ```
 
-CLI 链现在可从前传 NewGame 连续跑到结局：flag 6001=451、`m045_1` 执行完毕，1317 段、10196 句对白、124 个自动选择；途经休息点（`sleep_touch`）、NPC 触发脚本、门事件、地图触发点与必要的直接主线兜底。自动链覆盖 `ui.DialogChoose` / `ui.PopoChoose` 默认选项、前传队伍槽位/模型映射和 NPC 巡逻脚本；`MapInfo.ini` 的 `ScriptID` 大小写兼容避免 1070 萍山阴丢失地图脚本与 7862 事件。手动移动已接入[建筑阻挡、滑墙和楼梯采高](SCENE_RUNTIME.md)。前传对白头像按原版脚本指定的图集区域显示。前传 iOS 入口尚未接入。
+CLI 链现在可从前传 NewGame 连续跑到结局：flag 6001=451、`m045_1` 执行完毕，1317 段、10196 句对白、124 个自动选择；途经休息点（`sleep_touch`）、NPC 触发脚本、门事件、地图触发点与必要的直接主线兜底。自动链覆盖 `ui.DialogChoose` / `ui.PopoChoose` 默认选项、前传队伍槽位/模型映射和 NPC 巡逻脚本；`MapInfo.ini` 的 `ScriptID` 大小写兼容避免 1070 萍山阴丢失地图脚本与 7862 事件。手动移动已接入[建筑阻挡、滑墙和楼梯采高](SCENE_RUNTIME.md)。前传对白头像按原版脚本指定的图集区域显示。前传已接入 iOS 入口，数据放在启动器「数据文件夹」共享目录的 `PAL5Q/` 下（兼容回退：`Documents/PAL5Q` 或 `GamePaths.ini` 的 `[pal5q]`）。
 
 ## 运行时资源
 

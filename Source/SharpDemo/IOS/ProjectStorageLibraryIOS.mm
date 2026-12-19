@@ -12,7 +12,6 @@
 namespace
 {
 	NSString* const Pal3FolderBookmarkKey = @"SharpDemo.Pal3FolderBookmark";
-	FString AuthorizedFolderKey;
 
 	NSString* GetFolderBookmarkKey(const FString& StorageKey)
 	{
@@ -21,23 +20,30 @@ namespace
 	}
 
 	// Game-thread state shared by the bookmark resolver and the picker result.
-	NSURL* AuthorizedPal3Folder = nil;
+	// Every grant resolved in this process stays accessible until exit: CPK
+	// archives reopen their files throughout play, and a game's own grant and
+	// the shared data folder can both be in use before the next launch.
+	NSMutableDictionary<NSString*, NSURL*>* AuthorizedFolders()
+	{
+		static NSMutableDictionary<NSString*, NSURL*>* Folders = [NSMutableDictionary dictionary];
+		return Folders;
+	}
 	EPal3FolderSelectionResult FolderSelectionResult = EPal3FolderSelectionResult::None;
 	bool bFolderSelectionPending = false;
 
-	void ReleasePal3Folder()
+	void ReleaseAuthorizedFolders()
 	{
-		[AuthorizedPal3Folder stopAccessingSecurityScopedResource];
-		AuthorizedPal3Folder = nil;
+		for (NSURL* Folder in AuthorizedFolders().allValues) [Folder stopAccessingSecurityScopedResource];
+		[AuthorizedFolders() removeAllObjects];
 	}
 
-	void KeepPal3Folder(NSURL* Folder, const FString& StorageKey)
+	void KeepAuthorizedFolder(NSURL* Folder, const FString& StorageKey)
 	{
-		static const FDelegateHandle ExitHandle = FCoreDelegates::OnPreExit.AddStatic(&ReleasePal3Folder);
-		ReleasePal3Folder();
-		// CPK archives reopen their files throughout play, so keep the scope active.
-		AuthorizedPal3Folder = Folder;
-		AuthorizedFolderKey = StorageKey;
+		static const FDelegateHandle ExitHandle = FCoreDelegates::OnPreExit.AddStatic(&ReleaseAuthorizedFolders);
+		NSString* Key = GetFolderBookmarkKey(StorageKey);
+		NSURL* Previous = AuthorizedFolders()[Key];
+		if (Previous != nil && Previous != Folder) [Previous stopAccessingSecurityScopedResource];
+		AuthorizedFolders()[Key] = Folder;
 	}
 
 	void FinishFolderSelection(EPal3FolderSelectionResult Result)
@@ -76,18 +82,25 @@ namespace
 			return;
 		}
 
-		NSURL* Archive = [Folder URLByAppendingPathComponent:RequiredFile isDirectory:NO];
-		__block BOOL bReadable = NO;
-		NSFileCoordinator* Coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-		[Coordinator coordinateReadingItemAtURL:Archive options:0 error:nullptr byAccessor:^(NSURL* ReadURL)
+		// No marker means the shared data folder, accepted as picked because
+		// its game subfolders are imported afterwards.
+		BOOL bReadable = YES;
+		if (RequiredFile.length > 0)
 		{
-			NSNumber* IsRegularFile = nil;
-			bReadable = [ReadURL getResourceValue:&IsRegularFile forKey:NSURLIsRegularFileKey error:nullptr]
-				&& IsRegularFile.boolValue && [NSFileManager.defaultManager isReadableFileAtPath:ReadURL.path];
-		}];
+			NSURL* Archive = [Folder URLByAppendingPathComponent:RequiredFile isDirectory:NO];
+			__block BOOL bPresent = NO;
+			NSFileCoordinator* Coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+			[Coordinator coordinateReadingItemAtURL:Archive options:0 error:nullptr byAccessor:^(NSURL* ReadURL)
+			{
+				NSNumber* IsRegularFile = nil;
+				bPresent = [ReadURL getResourceValue:&IsRegularFile forKey:NSURLIsRegularFileKey error:nullptr]
+					&& IsRegularFile.boolValue && [NSFileManager.defaultManager isReadableFileAtPath:ReadURL.path];
+			}];
+			bReadable = bPresent;
+		}
 
-		NSData* Bookmark = bReadable ? CreateFolderBookmark(Folder) : nil;
-		if (!Bookmark)
+		NSData* Bookmark = CreateFolderBookmark(Folder);
+		if (!bReadable || !Bookmark)
 		{
 			[Folder stopAccessingSecurityScopedResource];
 			FinishFolderSelection(bReadable ? EPal3FolderSelectionResult::Unavailable : EPal3FolderSelectionResult::MissingData);
@@ -97,7 +110,7 @@ namespace
 		AsyncTask(ENamedThreads::GameThread, [Folder, Bookmark, StorageKey]
 		{
 			const FString Key(StorageKey);
-			KeepPal3Folder(Folder, Key);
+			KeepAuthorizedFolder(Folder, Key);
 			[NSUserDefaults.standardUserDefaults setObject:Bookmark forKey:GetFolderBookmarkKey(Key)];
 			FolderSelectionResult = EPal3FolderSelectionResult::Selected;
 			bFolderSelectionPending = false;
@@ -119,32 +132,28 @@ FString UProjectStorageLibrary::ResolveAuthorizedPal3Folder()
 
 FString UProjectStorageLibrary::ResolveAuthorizedFolder(const FString& StorageKey)
 {
-	if (AuthorizedPal3Folder && AuthorizedFolderKey != StorageKey)
-	{
-		ReleasePal3Folder();
-	}
-	if (!AuthorizedPal3Folder)
-	{
-		NSUserDefaults* Defaults = NSUserDefaults.standardUserDefaults;
-		NSData* Bookmark = [Defaults dataForKey:GetFolderBookmarkKey(StorageKey)];
-		if (!Bookmark) return {};
+	NSString* Key = GetFolderBookmarkKey(StorageKey);
+	// A missing grant leaves the folders already in use untouched.
+	if (NSURL* Folder = AuthorizedFolders()[Key]) return FString(Folder.path);
 
-		BOOL bStale = NO;
-		NSURL* Folder = [NSURL URLByResolvingBookmarkData:Bookmark
-			options:NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutImplicitStartAccessing
-			relativeToURL:nil bookmarkDataIsStale:&bStale error:nullptr];
-		if (![Folder startAccessingSecurityScopedResource]) return {};
+	NSData* Bookmark = [NSUserDefaults.standardUserDefaults dataForKey:Key];
+	if (!Bookmark) return {};
 
-		KeepPal3Folder(Folder, StorageKey);
-		if (bStale)
+	BOOL bStale = NO;
+	NSURL* Folder = [NSURL URLByResolvingBookmarkData:Bookmark
+		options:NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutImplicitStartAccessing
+		relativeToURL:nil bookmarkDataIsStale:&bStale error:nullptr];
+	if (![Folder startAccessingSecurityScopedResource]) return {};
+
+	KeepAuthorizedFolder(Folder, StorageKey);
+	if (bStale)
+	{
+		if (NSData* UpdatedBookmark = CreateFolderBookmark(Folder))
 		{
-			if (NSData* UpdatedBookmark = CreateFolderBookmark(Folder))
-			{
-				[Defaults setObject:UpdatedBookmark forKey:GetFolderBookmarkKey(StorageKey)];
-			}
+			[NSUserDefaults.standardUserDefaults setObject:UpdatedBookmark forKey:Key];
 		}
 	}
-	return FString(AuthorizedPal3Folder.path);
+	return FString(Folder.path);
 }
 
 void UProjectStorageLibrary::RequestPal3FolderSelection(const FString& RequiredFile)
