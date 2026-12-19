@@ -48,7 +48,7 @@ public sealed class BattleFighter
     public bool HitByLastStrike { get; internal set; }
     internal bool Impacted { get; private set; }
     private readonly Pal5RoleIndex _index;
-    private readonly int[] _clips = new int[Enum.GetValues<BattlePhase>().Length];
+    private readonly int[] _clips;
 
     internal BattleFighter(Pal5RoleIndex index, int model, string name, Vector3 scale, int hp, float radius,
         BattleSkill? skill = null)
@@ -59,26 +59,35 @@ public sealed class BattleFighter
         Skill = skill ?? BattleSkill.Whirlwind;
         Abilities = new(hp);
         Radius = radius;
+        _clips = ResolveClips(index, model, Skill);
+        Set(BattlePhase.Idle);
+    }
+
+    // The field renderer prepares a shared skin before a battle exists.
+    // Use the same per-model clip choices and fallbacks for both.
+    public static int[] ResolveClips(Pal5RoleIndex index, int model, BattleSkill skill)
+    {
+        var clips = new int[Enum.GetValues<BattlePhase>().Length];
         int Pick(params int[] ids)
         {
             foreach (int id in ids)
                 if (index.Animation((uint)model, id) != null) return id;
-            return _clips[0];
+            return clips[0];
         }
-        _clips[0] = Pick(1, 2, 101, 200, 0);
-        _clips[(int)BattlePhase.Run] = Pick(202, 201, 3, 4);
-        _clips[(int)BattlePhase.Slash] = Pick(5, 105, 10);
-        _clips[(int)BattlePhase.Combo] = Pick(6, 106, 5);
-        _clips[(int)BattlePhase.Skill] = Pick(Skill.Clip, 10, 110, 15, 5);
-        _clips[(int)BattlePhase.Dodge] = Pick(14, 3, 201);
-        _clips[(int)BattlePhase.Parry] = Pick(13, 113, 2);
-        _clips[(int)BattlePhase.White] = Pick(5, 105, 6);
-        _clips[(int)BattlePhase.Red] = Pick(6, 106, 5, 105);
-        _clips[(int)BattlePhase.Yellow] = Pick(15, 115, 6, 5);
-        _clips[(int)BattlePhase.Hit] = Pick(11, 111, 152);
-        _clips[(int)BattlePhase.Broken] = Pick(25, 11, 111);
-        _clips[(int)BattlePhase.Dead] = Pick(28, 128, 25, 11);
-        Set(BattlePhase.Idle);
+        clips[0] = Pick(1, 2, 101, 200, 0);
+        clips[(int)BattlePhase.Run] = Pick(202, 201, 3, 4);
+        clips[(int)BattlePhase.Slash] = Pick(5, 105, 10);
+        clips[(int)BattlePhase.Combo] = Pick(6, 106, 5);
+        clips[(int)BattlePhase.Skill] = Pick(skill.Clip, 10, 110, 15, 5);
+        clips[(int)BattlePhase.Dodge] = Pick(14, 3, 201);
+        clips[(int)BattlePhase.Parry] = Pick(13, 113, 2);
+        clips[(int)BattlePhase.White] = Pick(5, 105, 6);
+        clips[(int)BattlePhase.Red] = Pick(6, 106, 5, 105);
+        clips[(int)BattlePhase.Yellow] = Pick(15, 115, 6, 5);
+        clips[(int)BattlePhase.Hit] = Pick(11, 111, 152);
+        clips[(int)BattlePhase.Broken] = Pick(25, 11, 111);
+        clips[(int)BattlePhase.Dead] = Pick(28, 128, 25, 11);
+        return clips;
     }
 
     internal void Use(BattleSkill attack)
@@ -148,7 +157,8 @@ public sealed class Pal5Battle
     public bool CanParry => ParryCooldown == 0 && !(Defense == BattleAction.Parry && Threat != null);
     public bool Won { get; private set; }
     public bool Escaped { get; private set; }
-    public bool CanEscape => !Team.Boss && (Practice || Team.AllowsEscape);
+    public Pal5NpcState? FieldMonster { get; }
+    public bool CanEscape => !Team.Boss && (Practice || (FieldMonster != null ? Team.AllowsFieldEscape : Team.AllowsEscape));
     public const float ArenaRadius = 640, ChaseRadius = 280, EscapeDistance = 220;
     public float DistanceFromStart => Vector2.Distance(Hero.Point, Center);
     private Vector2 Center => new(_origin.X, _origin.Z);
@@ -185,11 +195,12 @@ public sealed class Pal5Battle
     private float SpawnDistance => Team.Boss ? 148 : 118;
 
     private Pal5Battle(Pal5ScriptContext context, Pal5Team team, Pal5PlayerState player,
-        List<BattleFighter> enemies, BossBalance balance, bool practice)
+        List<BattleFighter> enemies, BossBalance balance, bool practice, Pal5NpcState? fieldMonster, Pal5FollowCamera? camera)
     {
         _scene = context.Scene!;
         Team = team;
         Practice = practice;
+        FieldMonster = fieldMonster;
         var index = context.Data.RoleIndex;
         // Lua hides the entire party during some encounters. Membership, not
         // visibility or the staged NPC cast, decides who may take over.
@@ -212,9 +223,15 @@ public sealed class Pal5Battle
         Target = enemies[0];
         for (int i = 0; i < enemies.Count; ++i) _poses.Add(i + 1, enemies[i].Pose);
         var staged = !practice && !player.Visible ? StagedStart(context, player) : null;
-        _origin = staged?.Origin ?? player.Position;
-        if (!staged.HasValue) _origin.Y = _scene.ActorHeightAt(_origin.X, _origin.Z);
-        _initialForward = staged?.Facing ?? FindArenaAxis(Direction(player.Facing, Vector2.UnitY));
+        if (staged.HasValue) (_origin, _initialForward) = staged.Value;
+        else
+        {
+            var origin = player.Position;
+            origin.Y = _scene.ActorHeightAt(origin.X, origin.Z);
+            var toward = fieldMonster == null ? player.Facing :
+                new Vector2(fieldMonster.Position.X - origin.X, fieldMonster.Position.Z - origin.Z);
+            (_origin, _initialForward) = FindArena(origin, Direction(toward, Vector2.UnitY), camera);
+        }
         Reset();
     }
 
@@ -237,7 +254,7 @@ public sealed class Pal5Battle
         float nearest = 320 * 320;
         foreach (var npc in context.Npcs.Values)
         {
-            if (npc == lead || !npc.Visible || npc.Appear == 2 ||
+            if (npc == lead || npc.Roamer != null || !npc.Visible || npc.Appear == 2 ||
                 !Enemies.Any(e => e.Pose.ModelId == npc.ModelId)) continue;
             float distance = Vector3.DistanceSquared(lead.Position, npc.Position);
             if (distance < nearest) (opponent, nearest) = (npc, distance);
@@ -268,25 +285,67 @@ public sealed class Pal5Battle
 
     // A script can leave the party facing a cliff. Prefer a line with room
     // both for the approach and for the camera behind the player.
-    private Vector2 FindArenaAxis(Vector2 preferred)
+    private (Vector3, Vector2) FindArena(Vector3 origin, Vector2 preferred, Pal5FollowCamera? camera)
     {
         float best = float.MinValue;
+        float clearance = 1;
+        var start = origin;
         var axis = preferred;
-        for (int i = 0; i < 12; ++i)
+        void Consider(Vector3 point, Vector2 v)
         {
-            var v = Vector2.Transform(preferred, Matrix3x2.CreateRotation(i * MathF.PI / 6));
             float Open(float distance)
             {
-                Vector3 travel = _scene.MoveAndSlide(_origin, v * distance) - _origin;
+                Vector3 travel = _scene.MoveAndSlide(point, v * distance) - point;
                 return Vector2.Dot(new(travel.X, travel.Z), v) * MathF.Sign(distance) - Math.Abs(travel.Y) * .5f;
             }
-            float score = Open(135) + Open(-124) + 18 * Vector2.Dot(preferred, v);
-            if (score > best) (best, axis) = (score, v);
+            float score = Open(135) + Open(-124) + 18 * Vector2.Dot(preferred, v) - Vector3.Distance(point, origin);
+            float arm = 1;
+            if (camera != null && FieldMonster != null)
+            {
+                var enemy = _scene.MoveAndSlide(point, v * SpawnDistance);
+                var (eye, look) = CameraPose(point, enemy, v);
+                arm = camera.Clearance(point, eye, look, _scene);
+                score -= 220 * (1 - arm);
+                score -= 140 * (1 - camera.Clearance(enemy, eye, look, _scene));
+            }
+            if (score > best) (best, start, axis, clearance) = (score, point, v, arm);
         }
-        return axis;
+        for (int i = 0; i < 12; ++i)
+            Consider(origin, Vector2.Transform(preferred, Matrix3x2.CreateRotation(i * MathF.PI / 6)));
+        // Directly under a canopy even a full rotation may leave the camera
+        // inside leaves. Try nearby walkable ground for the detached duel only.
+        if (clearance < .5f)
+        {
+            for (int i = 0; i < 8; ++i)
+            {
+                var v = Vector2.Transform(preferred, Matrix3x2.CreateRotation(i * MathF.PI / 4));
+                var point = _scene.MoveAndSlide(origin, v * 85);
+                if (Math.Abs(point.Y - origin.Y) > 30 || Vector3.DistanceSquared(point, origin) < 25 * 25) continue;
+                var side = new Vector2(-v.Y, v.X);
+                Consider(point, side);
+                Consider(point, -side);
+            }
+        }
+        return (start, axis);
     }
 
-    internal static Pal5Battle? Create(Pal5ScriptContext context, Pal5Team team, bool practice)
+    public (Vector3 Eye, Vector3 Look) CameraPose() => CameraPose(Hero.Pose.Position, Target.Pose.Position, Forward);
+
+    private (Vector3 Eye, Vector3 Look) CameraPose(Vector3 hero, Vector3 enemy, Vector2 forward)
+    {
+        var dir = new Vector3(forward.X, 0, forward.Y);
+        bool duel = Enemies.Count == 1;
+        var side = new Vector3(-dir.Z, 0, dir.X);
+        var look = hero + dir * 39 + Vector3.UnitY * (duel ? 47 : 28);
+        look.Y += Math.Clamp((enemy.Y - hero.Y) * .4f, -24, 24);
+        var eye = hero - dir * (duel ? 178 : 183) + side * (duel ? 90 : 0)
+            + Vector3.UnitY * (duel ? 126 : 148);
+        eye.Y = Math.Max(eye.Y, _scene.HeightAt(eye.X, eye.Z) + 24);
+        return (eye, look);
+    }
+
+    internal static Pal5Battle? Create(Pal5ScriptContext context, Pal5Team team, bool practice,
+        Pal5NpcState? fieldMonster = null, Pal5FollowCamera? camera = null)
     {
         if (context.Scene == null || !context.Players.TryGetValue(context.MainPlayerId, out var player) ||
             player.ModelId <= 0 || team.Members.Length == 0) return null;
@@ -303,7 +362,7 @@ public sealed class Pal5Battle
             float radius = Math.Clamp(row.Scale.X * (team.Boss && team.Members.Length == 1 ? 16 : 9), 12, 42);
             enemies.Add(new(context.Data.RoleIndex, row.ModelId, row.Name, row.Scale, hp, radius) { IsBoss = bossLife > 0 });
         }
-        return new(context, team, player, enemies, balance, practice);
+        return new(context, team, player, enemies, balance, practice, fieldMonster, camera);
     }
 
     public void Reset() => Reset(null);

@@ -260,6 +260,8 @@ namespace Pal5.Core.Game
                 RestoreMapEntry(probe, save.Map);
                 context.RecoverEventArguments(probe.Context);
             }
+            if (save.Monsters == null && context.MapScript != 0 && (save.Version != 1 || save.Events.Length != 0))
+                RecoverLegacyMonsters(context, save);
 
             var director = RestoreLua(context, save);
             try
@@ -279,6 +281,28 @@ namespace Pal5.Core.Game
             {
                 director.Dispose();
                 throw;
+            }
+        }
+
+        private static void RecoverLegacyMonsters(Pal5ScriptContext context, Pal5Save save)
+        {
+            try
+            {
+                var data = context.Data;
+                if (data.Scripts.ReadSource(data.Vfs, context.MapScript).AsSpan().IndexOf("CreateMonster"u8) < 0) return;
+                // Never replay the map entry on the restored actors. The isolated
+                // context shares the loaded map, but not quest flags or Lua state.
+                using var probe = RestoreLua(context.LegacyMapProbe(save), save);
+                // PAL5 NewGame sets up the opening road at flag 1, then hands
+                // over control at 2. At 2 the same Lua script spawns the revisit wave.
+                if (data.Profile == Pal5Profile.Original && save.Map == 14 && save.Progress == 2)
+                    probe.Context.FlagSet(data.Profile.StoryFlag, 1);
+                RestoreMapEntry(probe, save.Map);
+                context.ImportMonsters(probe.Context);
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                Console.Error.WriteLine($"[PAL5] legacy encounter setup {save.Map}: {error.Message}");
             }
         }
 
@@ -659,6 +683,15 @@ namespace Pal5.Core.Game
             Register("player", "ChangeHP", _ => { });
 
             Register("npc", "Create", a => Context.NpcCreate(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
+            Register("npc", "CreateMonster", a => Context.CreateMonster((int)a.Number(0), (int)a.Number(1),
+                new((float)a.Number(2), (float)a.Number(3))));
+            Register("npc", "SetFightSpace", a => Context.SetFightSpace((int)a.Number(0),
+                (float)a.Number(1), (float)a.Number(2), (float)a.Number(3)));
+            Register("npc", "SetViewSpace", a => Context.SetViewSpace((int)a.Number(0),
+                (float)a.Number(1), (float)a.Number(2)));
+            Register("npc", "SetRefreshTime", a => Context.SetRefreshTime((int)a.Number(0), (float)a.Number(1)));
+            Register("map", "ClearAllMonsters", _ => Context.ClearMonsters());
+            Register("map", "DestroyMonster", a => Context.DestroyMonster((int)a.Number(0)));
             Register("npc", "SetPos", a => Context.NpcSetPos(a.Number(0), a.Number(1), a.Number(2)));
             Register("npc", "SetPos3D", a => Context.NpcSetPos3D(a.Number(0), a.Number(1), a.Number(2), a.Number(3)));
             Register("npc", "MoveTo", a => Context.NpcMoveTo(a.Number(0), a.Number(1), a.Number(2), false));

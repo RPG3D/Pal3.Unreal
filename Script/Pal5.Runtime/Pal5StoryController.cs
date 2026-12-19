@@ -26,6 +26,7 @@ public sealed class Pal5StoryController : IDisposable
     private Pal5DialogInfo _dialog = new(0, null, "", null, 0, false);
     private float _readTime, _afterVoice;
     private bool _hadVoice;
+    private float _encounterGrace;
 
     public Pal5LuaDirector Director { get; private set; }
     public Pal5ScriptContext Context => Director.Context;
@@ -72,7 +73,19 @@ public sealed class Pal5StoryController : IDisposable
     public bool LeaveBattle(bool skip = false)
     {
         if (Battle is not { } battle) return false;
-        if (!battle.Practice && battle.Escaped)
+        if (battle.FieldMonster is { } monster)
+        {
+            // A field encounter does not suspend a Lua battle.Begin. Resume
+            // exploration directly and run only a real outcome's callback.
+            if (!skip && !battle.Won && !battle.Escaped && !(battle.Defeated && battle.Team.Defeat > 0)) return false;
+            Context.EndFieldEncounter(monster, battle.Won);
+            if (battle.Escaped) Context.PlayerSetPos(battle.Hero.Point.X, battle.Hero.Point.Y);
+            _encounterGrace = 3;
+            uint next = battle.Won ? battle.Team.Victory : battle.Defeated ? battle.Team.Defeat : 0;
+            if (next != 0 && Data.Scripts.Find(next) != null) Director.StartScript(next);
+            else Context.SnapFollowCamera();
+        }
+        else if (!battle.Practice && battle.Escaped)
         {
             Context.PlayerSetPos(battle.Hero.Point.X, battle.Hero.Point.Y);
             Director.EscapeBattle();
@@ -99,6 +112,7 @@ public sealed class Pal5StoryController : IDisposable
         Director = ready;
         Director.BeginBattle = BeginBattle;
         Battle = null;
+        _encounterGrace = 1.5f;
         _started.Clear();
         _pending = null;
         AutoStory = false;
@@ -129,15 +143,27 @@ public sealed class Pal5StoryController : IDisposable
         _pending = null;
     }
 
-    public uint? Move(Vector2 axis, float dt)
+    public uint? Move(Vector2 axis, float dt, Pal5FollowCamera? camera = null)
     {
         if (!CanControl) return null;
         var script = Director.MovePlayer(axis, dt);
         if (script.HasValue) _pending = null;
+        else if (InteractiveBattles && CanControl && Director.Finished && dt > 0)
+        {
+            // Map events and direct interactions always get first refusal.
+            _encounterGrace = Math.Max(0, _encounterGrace - Math.Min(.1f, dt));
+            if (Context.UpdateRoamers(dt) is { } npc && _encounterGrace == 0)
+            {
+                var teams = Data.Config.Enemy(npc.NpcId)!.FieldTeams;
+                if (Data.Config.BattleTeam(teams[Random.Shared.Next(teams.Length)]) is { } team)
+                    Battle = Pal5Battle.Create(Context, team, practice: false, fieldMonster: npc, camera: camera);
+                if (Battle != null) Context.PlayerStop();
+            }
+        }
         return script;
     }
 
-    public bool CanInteract(Pal5NpcState npc) => npc.Visible && !npc.Disabled &&
+    public bool CanInteract(Pal5NpcState npc) => npc.Roamer == null && npc.Visible && !npc.Disabled &&
         npc.Appear != 2 && Data.Config.NpcScript(npc.NpcId) is > 0;
 
     private static float DistanceSquared(Pal5ActorState a, Pal5ActorState b)

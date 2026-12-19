@@ -20,18 +20,16 @@
     {"type":"text","id":"boss_notice","anchor":"top_center","position":[344,53],"size":[188,58],"fontSize":27,"color":[1,0.69,0.32,1],"outlineSize":3,"outlineColor":[0.08,0.015,0,1]},
     { "type":"button","id":"battle_pause","anchor":"top_right","position":[-55,48],"size":[150,72],"text":"暂停","fontSize":25,
       "normalColor":[0.05,0.066,0.084,0.68],"hoverColor":[0.16,0.23,0.26,0.92] },
-    { "type":"canvas","id":"warning","anchor":"top_center","position":[0,146],"size":[486,94],"children":[
-      {"type":"border","anchor":"full","cornerRadius":12,"color":[0.016,0.019,0.025,0.86]},
-      {"type":"border","id":"window_glow","anchor":"full","cornerRadius":12,"color":[0.02,0.52,0.38,0.55]},
-      {"type":"text","id":"white","position":[0,2],"size":[486,49],"fontSize":28,"text":"普攻 · 卸势或闪避","color":[0.92,0.98,1,1]},
-      {"type":"text","id":"red","position":[0,2],"size":[486,49],"fontSize":28,"text":"重击 · 卸势或闪避","color":[1,0.28,0.21,1]},
-      {"type":"text","id":"yellow","position":[0,2],"size":[486,49],"fontSize":28,"text":"黄招 · 只能闪避","color":[1,0.76,0.08,1]},
-      {"type":"text","id":"react","position":[0,2],"size":[486,49],"fontSize":31,"outlineSize":2,"outlineColor":[0,0.08,0.06,1]},
-      {"type":"progressbar","id":"windup","position":[23,58],"size":[440,17],"fillColor":[1,0.75,0.39,1]},
-      {"type":"border","position":[287,55],"size":[132,23],"color":[0.05,0.94,0.64,0.45]},
-      {"type":"border","position":[285,51],"size":[4,31],"color":[0.36,1,0.81,1]},
-      {"type":"border","position":[417,51],"size":[4,31],"color":[0.36,1,0.81,1]},
-      {"type":"border","id":"windup_head","position":[20,52],"size":[6,29],"color":[1,1,1,1]}
+    { "type":"canvas","id":"warning","anchor":"top_center","position":[0,140],"size":[486,64],"children":[
+      {"type":"border","position":[20,4],"size":[446,18],"cornerRadius":5,"color":[0.012,0.012,0.016,0.8]},
+      {"type":"progressbar","id":"white","position":[23,7],"size":[440,12],"fillColor":[0.92,0.98,1,1]},
+      {"type":"progressbar","id":"red","position":[23,7],"size":[440,12],"fillColor":[1,0.09,0.06,1]},
+      {"type":"progressbar","id":"yellow","position":[23,7],"size":[440,12],"fillColor":[1,0.71,0.04,1]},
+      {"type":"border","position":[277,3],"size":[20,20],"cornerRadius":10,"color":[0.03,0.025,0.015,1]},
+      {"type":"border","position":[281,7],"size":[12,12],"cornerRadius":6,"color":[1,0.96,0.77,1]},
+      {"type":"border","position":[409,3],"size":[20,20],"cornerRadius":10,"color":[0.03,0.025,0.015,1]},
+      {"type":"border","position":[413,7],"size":[12,12],"cornerRadius":6,"color":[1,0.96,0.77,1]},
+      {"type":"text","id":"react","position":[0,23],"size":[486,40],"fontSize":22,"outlineSize":2,"outlineColor":[0.015,0.015,0.015,1]}
     ]},
     {"type":"text","id":"focus","position":[-30,-20],"size":[60,48],"text":"◆","fontSize":21,"color":[1,0.84,0.41,1],"outlineSize":2,"outlineColor":[0.09,0.05,0.01,1]},
     {"type":"text","id":"feedback","anchor":"top_center","position":[0,250],"size":[518,76],"fontSize":38,"color":[1,0.93,0.69,1],"outlineSize":3,"outlineColor":[0.06,0.03,0.02,1]},

@@ -21,6 +21,7 @@ internal static class Pal5BattleChecks
     public static int Run(Pal5GameData data)
     {
         using var story = new Pal5StoryController(data, new NoWrites()) { InteractiveBattles = true };
+        CheckFieldEncounters(story);
         foreach (int id in new[] { 1203, 1206, 595, 596, 597 })
             Check(data.LoadSound(id) is { Length: > 44 }, $"combat sound {id}");
         var first = data.StorySnapshots[0].Snapshot!;
@@ -287,6 +288,12 @@ internal static class Pal5BattleChecks
                 story.Context.MovieRequested += _ => story.Context.EndMovie();
                 if (gateFps > 0)
                 {
+                    if (gateFps == 10)
+                    {
+                        // Even with a monster on top of the summit trigger, Lua goes first.
+                        for (int i = 0; i < 20; i++) story.Move(Vector2.Zero, .1f);
+                        story.Context.NpcSetPos(6, 2763, 2569);
+                    }
                     story.Context.PlayerSetPos(2763, 2569);
                     Check(story.Move(Vector2.Zero, 1f / 30) == script, "summit map event");
                 }
@@ -353,6 +360,106 @@ internal static class Pal5BattleChecks
         }
         Console.WriteLine("Combat OK " + data.Profile.GameId);
         return 0;
+    }
+
+    private static void CheckFieldEncounters(Pal5StoryController story)
+    {
+        bool prequel = story.Data.Profile == Pal5Profile.Prequel;
+        int handle = prequel ? 323 : 6;
+        var save = story.Data.StorySnapshots[prequel ? 7 : 2].Snapshot!;
+        void Tick()
+        {
+            story.Director.Update(1f / 30);
+            story.Move(Vector2.Zero, 1f / 30);
+        }
+        void Reload() => story.Restore(Pal5Save.Parse(story.Data, story.Director.CaptureSave().Serialize()));
+        foreach (bool escape in new[] { true, false })
+        {
+            story.Restore(save);
+            var c = story.Context;
+            var npc = c.Npcs[handle];
+            Check(c.Npcs.Values.Count(n => n.Roamer != null) == (prequel ? 31 : 14) &&
+                npc.PatrolPoints?.Count == (prequel ? 2 : 3) && !story.CanInteract(npc), "original field layout");
+            var route = npc.PatrolPoints!.ToArray();
+            if (!prequel)
+                Check(story.Data.Config.Enemy(npc.NpcId)!.FieldTeams.SequenceEqual(new[] { 2, 5, 2 }),
+                    "keep duplicate field team entries");
+            var originalPlayer = c.Players[c.MainPlayerId].Position;
+            var start = npc.Position;
+            for (int i = 0; i < 80; i++) Tick();
+            Check(npc.Animation == 201 && Vector3.Distance(start, npc.Position) > 10, "authored patrol");
+            var position = npc.Position;
+            float animationSpeed = npc.AnimationSpeed;
+            Reload();
+            c = story.Context;
+            npc = c.Npcs[handle];
+            Check(animationSpeed == (prequel ? 3f : 1f) && npc.AnimationSpeed == animationSpeed,
+                "patrol animation speed survives reload");
+            Check(npc.Position == position && npc.PatrolPoints!.SequenceEqual(route) &&
+                c.Flags.OrderBy(x => x.Key).SequenceEqual(save.Flags.OrderBy(x => x.Key)), "patrol save");
+            for (int i = 0; i < 50; i++) Tick();
+            var approach = c.Scene!.MoveAndSlide(npc.Position, npc.Facing * (prequel ? 64 : 80));
+            c.PlayerSetPos(approach.X, approach.Z);
+            bool chased = false;
+            for (int i = 0; i < 120 && story.Battle == null; i++)
+            {
+                Tick();
+                chased |= npc.Roamer!.Mode == Pal5RoamMode.Chase;
+            }
+            Check(chased && story.Battle is { FieldMonster: not null, Practice: false } &&
+                !story.Director.AwaitingBattle && !story.CanSave, $"field contact {handle}");
+            var b = story.Battle!;
+            var source = b.FieldMonster!;
+            Check(story.Data.Config.Enemy(source.NpcId)!.FieldTeams.Contains(b.Team.Id), "retail encounter group");
+            if (escape)
+            {
+                Retreat(story);
+                Check(b.Escaped && story.CanControl && source.Visible && c.Npcs.ContainsKey(source.Handle),
+                    "retreat leaves the field actor alive");
+                for (int i = 0; i < 75; i++) Tick();
+                Check(story.Battle == null && source.Roamer!.Mode != Pal5RoamMode.Chase, "safe disengage");
+                continue;
+            }
+            b.Reset(42);
+            FightToEnd(story);
+            Check(b.Won && story.CanControl && c.StoryProgress == save.Progress, "field win");
+            Reload();
+            var restored = story.Context.Npcs.GetValueOrDefault(source.Handle);
+            if (prequel)
+            {
+                Check(restored is { Visible: false, Roamer.RespawnIn: > 0 }, "respawn delay survives load");
+                story.Context.PlayerSetPos(originalPlayer.X, originalPlayer.Z);
+                Check(restored!.Roamer!.RespawnIn == 150, "authored refresh time");
+                for (int i = 0; i < 1502; i++)
+                {
+                    story.Director.Update(.1f);
+                    story.Move(Vector2.Zero, .1f);
+                }
+                Check(restored.Visible && restored.Roamer.RespawnIn == 0 && story.CanControl, "respawn");
+            }
+            else Check(restored == null, "defeated monster stays gone");
+            Console.WriteLine($"field map={save.Map} actor={source.Handle} template={source.NpcId} team={b.Team.Id} OK");
+        }
+        story.Restore(story.Data.StorySnapshots[prequel ? 8 : 0].Snapshot!);
+        Check(story.Context.Npcs.Values.Count(n => n.Roamer != null) == (prequel ? 0 : 1),
+            "night / first visit layout");
+        if (prequel) return;
+
+        // Replay a real retreat endpoint, without rolling another encounter.
+        // Rejoining the trail must obey the movement budget and reach the rescue.
+        var road = story.Context;
+        road.PlayerSetPos(3246.7, 1722.2);
+        var hero = road.Players[road.MainPlayerId];
+        uint? gate = null;
+        for (int i = 0; i < 240 && gate == null; i++)
+        {
+            var before = hero.Position;
+            gate = story.Director.MovePlayer(Vector2.UnitY, 1f / 30);
+            var delta = hero.Position - before;
+            Check(new Vector2(delta.X, delta.Z).Length() <= story.Data.Profile.ManualMoveSpeed / 30 + .001f,
+                "trail snapped after retreat");
+        }
+        Check(gate == 7002, "rescue reachable after retreat");
     }
 
     private static void CheckPartySlots(Pal5StoryController story)

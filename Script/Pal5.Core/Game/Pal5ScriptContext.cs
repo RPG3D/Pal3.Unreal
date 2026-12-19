@@ -38,6 +38,7 @@ namespace Pal5.Core.Game
 
     public sealed class Pal5NpcState : Pal5ActorState
     {
+        public Pal5Roamer? Roamer { get; internal set; }
         public int Handle { get; init; }
         public int NpcId { get; init; }
         public Vector3? MoveTarget;
@@ -422,6 +423,7 @@ namespace Pal5.Core.Game
                 {
                     float y = Scene?.ActorHeightAt((float)x, (float)z) ?? 0f;
                     player.Position = new Vector3((float)x, y, (float)z);
+                    Trail?.Relocate(player.Position);
                 }
                 else
                 {
@@ -1104,6 +1106,8 @@ namespace Pal5.Core.Game
             if (!_npcs.TryGetValue((int)handle, out Pal5NpcState? npc)) return;
             var points = npc.PatrolPoints ??= new();
             points.Add((new Vector2((float)x, (float)z), MathF.Max(0f, (float)wait)));
+            // Some field routes supply points without an explicit patrol type.
+            if (npc.Roamer != null) npc.PatrolConfigured = true;
             // Scripts often call SetPatrolType before AddPatrolPoint.
             if (npc.PatrolConfigured && !npc.PatrolActive && points.Count > 0)
             {
@@ -1726,6 +1730,7 @@ namespace Pal5.Core.Game
             _insideEvents.Clear();
             StoryTrigger = ExitTrigger = null;
             _scriptEffects.Clear();
+            ClearMonsters();
             if (MapScript != 0) _npcs.Clear();
         }
 
@@ -1795,6 +1800,12 @@ namespace Pal5.Core.Game
         {
             foreach (Pal5NpcState npc in _npcs.Values)
             {
+                if (npc.Roamer is { } monster && (monster.RespawnIn > 0 || !npc.Visible)) continue;
+                if (npc.Roamer is { Mode: not Pal5RoamMode.Idle } && npc.MoveTarget == null)
+                {
+                    AdvanceAnimation(npc, deltaSeconds);
+                    continue;
+                }
                 if (npc.TurnTarget is Vector2 facing)
                 {
                     // Approximate TurnTo by rotating on the shortest arc.

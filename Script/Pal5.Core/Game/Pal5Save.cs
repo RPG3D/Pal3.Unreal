@@ -20,6 +20,22 @@ public sealed record Pal5Save(
         int Animation, int Npc = 0, int Appear = 0, Vector3 Formation = default, Dictionary<int, int>? RefItems = null,
         bool Disabled = false);
 
+    // Null means a pre-roaming save. Empty is authoritative: e.g. a cleared area.
+    public sealed record Monster(Actor Actor, Pal5Roamer State, float Speed,
+        (Vector2 Point, float Wait)[]? Route, int Type, int Index, bool Forward, bool Active, float Wait,
+        float AnimationSpeed = 1f)
+    {
+        internal bool Valid() => Actor is { Npc: > 0 } && State != null &&
+            float.IsFinite(Actor.Position.LengthSquared()) && float.IsFinite(Actor.Facing.LengthSquared()) &&
+            float.IsFinite(State.Spawn.LengthSquared()) && float.IsFinite(State.Anchor.LengthSquared()) &&
+            float.IsFinite(State.Destination.LengthSquared()) && Enum.IsDefined(State.Mode) &&
+            float.IsFinite(Speed) && Speed >= 0 && float.IsFinite(Wait) && Wait >= 0 &&
+            AnimationSpeed is >= 0.05f and <= 10f &&
+            (!Active || Route != null && Index >= 0 && Index < Route.Length) &&
+            (Route == null || Route.All(p => float.IsFinite(p.Point.LengthSquared()) && float.IsFinite(p.Wait)));
+    }
+    public Monster[]? Monsters { get; init; }
+
     /// <summary>Party-slot key of the controlled leader (p_id(n) bitmask).</summary>
     public int MainPlayer { get; init; } = 1;
 
@@ -36,6 +52,7 @@ public sealed record Pal5Save(
             !value.Players.Any(a => a is { Id: > 0, Visible: true }) ||
             value.Players.Concat(value.Npcs).Any(a => a == null || a.Model <= 0 ||
                 !float.IsFinite(a.Position.LengthSquared()) || !float.IsFinite(a.Facing.LengthSquared())) ||
+            value.Monsters?.Any(m => m == null || !m.Valid()) == true ||
             value.Events.Any(e => e.Script == 0 || e.Arguments is { Length: > 32 } || !(e.Radius > 0) ||
                 !float.IsFinite(e.Radius) || !float.IsFinite(e.Center.LengthSquared())) ||
             !float.IsFinite(Vector3.DistanceSquared(value.Eye, value.Look)) ||
@@ -136,12 +153,17 @@ public sealed partial class Pal5ScriptContext
             _players.Select(pair => new Pal5Save.Actor(pair.Key, pair.Value.ModelId, pair.Value.Position,
                 pair.Value.Facing, pair.Value.Visible, pair.Value.IdleAnimation,
                 Formation: pair.Value.FormationOffset)).ToArray(),
-            _npcs.Values.Select(n => new Pal5Save.Actor(n.Handle, n.ModelId, n.Position,
+            _npcs.Values.Where(n => n.Roamer == null).Select(n => new Pal5Save.Actor(n.Handle, n.ModelId, n.Position,
                 n.Facing, n.Visible, n.MovingAnimation ? n.IdleAnimation : n.Animation, n.NpcId, n.Appear,
                 RefItems: n.RefItems == null ? null : new(n.RefItems), Disabled: n.Disabled)).ToArray(),
             _events.ToArray(), executed.ToArray(), includes.ToArray())
         {
             MainPlayer = MainPlayerId,
+            Monsters = _npcs.Values.Where(n => n.Roamer != null).Select(n => new Pal5Save.Monster(
+                new(n.Handle, n.ModelId, n.Position, n.Facing, n.Visible, n.IdleAnimation,
+                    n.NpcId, n.Appear, Disabled: n.Disabled), n.Roamer! with { }, n.Speed,
+                n.PatrolPoints?.ToArray(), n.PatrolType, n.PatrolIndex, n.PatrolForward,
+                n.PatrolActive, n.PatrolWait, n.AnimationSpeed)).ToArray()
         };
     }
 
@@ -199,6 +221,30 @@ public sealed partial class Pal5ScriptContext
             npc.Appear = n.Appear;
             if (n.RefItems != null) npc.RefItems = new(n.RefItems);
             PlayAnimation(npc, n.Animation);
+        }
+        if (save.Monsters != null)
+        {
+            foreach (var saved in save.Monsters)
+            {
+                var a = saved.Actor;
+                if (CreateMonster(a.Npc, a.Id, saved.State.Spawn) is not { } npc) continue;
+                npc.Roamer = saved.State with { Cooldown = Math.Max(1.5f, saved.State.Cooldown) };
+                npc.Position = a.Position;
+                npc.Facing = a.Facing;
+                npc.Visible = a.Visible;
+                npc.Appear = a.Appear;
+                npc.Disabled = a.Disabled;
+                npc.Speed = saved.Speed;
+                npc.AnimationSpeed = saved.AnimationSpeed;
+                npc.PatrolPoints = saved.Route?.ToList();
+                npc.PatrolConfigured = saved.Route != null;
+                npc.PatrolType = saved.Type;
+                npc.PatrolIndex = saved.Index;
+                npc.PatrolForward = saved.Forward;
+                npc.PatrolActive = saved.Active;
+                npc.PatrolWait = saved.Wait;
+                if (saved.Active && saved.Wait <= 0 && saved.State.Mode == Pal5RoamMode.Idle) StartPatrolLeg(npc);
+            }
         }
         QuestId = save.Quest;
         _mainQuestId = save.MainQuest;

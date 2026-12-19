@@ -17,13 +17,21 @@ public sealed class Pal5Trail
     {
         _points = SampleRoad(scene, path);
         _distance = new float[_points.Length];
+        for (int i = 1; i < _points.Length; i++)
+            _distance[i] = _distance[i - 1] + Vector2.Distance(_points[i - 1], _points[i]);
+        Relocate(spawn);
+    }
+
+    // A battle can end far from the point where exploration stopped.
+    internal void Relocate(Vector3 spawn)
+    {
         Vector2 start = new(spawn.X, spawn.Z);
         float best = float.MaxValue;
+        _along = 0;
         for (int i = 1; i < _points.Length; i++)
         {
             Vector2 delta = _points[i] - _points[i - 1];
             float length = delta.Length();
-            _distance[i] = _distance[i - 1] + length;
             if (length < 0.001f) continue;
             Vector2 tangent = delta / length;
             float offset = Math.Clamp(Vector2.Dot(start - _points[i - 1], tangent), 0, length);
@@ -92,7 +100,12 @@ public sealed class Pal5Trail
         float side = Math.Clamp(_side + step.X, -55, 55);
         var target = At(_along) + Right * side;
         var start = new Vector2(from.X, from.Z);
-        var moved = scene.MoveAndSlide(from, target - start);
+        // An escape can also end outside the corridor. Rejoin it at walking
+        // speed, even when the projected lateral offset exceeds its width.
+        var delta = target - start;
+        if (delta.LengthSquared() > step.LengthSquared())
+            delta = Vector2.Normalize(delta) * step.Length();
+        var moved = scene.MoveAndSlide(from, delta);
         var actual = new Vector2(moved.X, moved.Z);
         if (Vector2.DistanceSquared(target, actual) > 0.0001f)
         {

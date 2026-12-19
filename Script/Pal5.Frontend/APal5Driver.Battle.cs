@@ -1,4 +1,5 @@
 using System.Numerics;
+using Pal5.Core.Game;
 using Pal5.Runtime;
 using UnrealSharp.Engine;
 using UnrealSharp.InputCore;
@@ -47,7 +48,7 @@ public partial class APal5Driver
         _audio?.StopLoop();
         _audio?.StopVoice();
         _audio?.PlayMusic(b.Team.Boss ? 108 : 101, 75);
-        UnrealLogger.Log("Pal5", $"[combat] begin team={b.Team.Id} practice={b.Practice} actors={b.Poses.Count}");
+        UnrealLogger.Log("Pal5", $"[combat] begin team={b.Team.Id} practice={b.Practice} field={b.FieldMonster?.Handle} actors={b.Poses.Count}");
     }
 
     private void ReleaseBattleView(bool resume = true)
@@ -181,17 +182,8 @@ public partial class APal5Driver
     private (Vector3 Eye, Vector3 Look) BattleCamera(Pal5Battle b, float dt)
     {
         var hero = b.Hero.Pose.Position;
-        var dir = new Vector3(b.Forward.X, 0, b.Forward.Y);
-        // Frame a duel over the shoulder, keeping the attacker's windup
-        // visible to the side of the hero. Group fights use a higher boom.
-        bool duel = b.Enemies.Count == 1;
-        var side = new Vector3(-dir.Z, 0, dir.X);
-        var look = hero + dir * 39 + Vector3.UnitY * (duel ? 47 : 28);
-        look.Y += Math.Clamp((b.Target.Pose.Position.Y - hero.Y) * .4f, -24, 24);
-        var eye = hero - dir * (duel ? 178 : 183) + side * (duel ? 90 : 0)
-            + Vector3.UnitY * (duel ? 126 : 148);
+        var (eye, look) = b.CameraPose();
         var scene = _context!.Scene!;
-        eye.Y = Math.Max(eye.Y, scene.HeightAt(eye.X, eye.Z) + 24);
         if (_avoidObstacles) _sceneView?.ResolveCamera(hero, scene, dt, ref eye, ref look);
         if (b.FeedbackTime < .14f && b.Feedback is BattleEvent.Hurt or BattleEvent.Deflected or BattleEvent.Hit)
             eye.Y += MathF.Sin(b.FeedbackTime * 95) * (1 - b.FeedbackTime / .14f) * 2;
@@ -218,6 +210,22 @@ public partial class APal5Driver
         string[] p = argument.Trim().ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (_story == null) return "unavailable";
         string op = p.FirstOrDefault() ?? "status";
+        if (op == "roam")
+        {
+            var mobs = _story.Context.Npcs.Values.Where(n => n.Roamer != null);
+            if (p.Length > 1)
+            {
+                if (!int.TryParse(p[1], out int handle)) return "usage: combat roam [handle]";
+                mobs = mobs.Where(n => n.Handle == handle);
+            }
+            return string.Join("\n", mobs.OrderBy(n => n.Handle).Select(n =>
+            {
+                var m = n.Roamer!;
+                string mode = m.RespawnIn > 0 ? "Respawn" :
+                    m.Mode == Pal5RoamMode.Idle && n.PatrolPoints?.Count > 0 && n.IsMoving ? "Patrol" : m.Mode.ToString();
+                return FormattableString.Invariant($"handle={n.Handle} template={n.NpcId} model={n.ModelId} pos={n.Position.X:F1},{n.Position.Z:F1} mode={mode} patrol={n.PatrolPoints?.Count ?? 0} anim={n.Animation} visible={n.Visible} respawn={m.RespawnIn:F1} view={_npcViews.ContainsKey(n.Handle)}");
+            }));
+        }
         if (op == "start")
         {
             if (!CanOpenMenu || _titleMenu != null || _pauseMenu != null || p.Length != 2 ||
@@ -231,7 +239,7 @@ public partial class APal5Driver
             return FormattableString.Invariant($"team={b.Team.Id} practice={b.Practice} paused={_battlePaused} hero={b.Hero.Health} phase={b.Hero.Phase} target={b.Target.Name} hp={b.Target.Health} remaining={b.Remaining} warning={threat?.Phase.ToString() ?? "none"} impact={threat?.Impact - threat?.Time ?? 0:F3} feedback={b.Feedback} skill={b.SkillCooldown:F2} won={b.Won} views={_fighters.Count} gpu={_actorStats.Gpu}") +
                 FormattableString.Invariant($" actor={b.Hero.Name} reserves={b.Reserves} defeated={b.Defeated} ability={b.Hero.SkillName} anim={b.Hero.Pose.Animation} progress={threat?.Warning ?? 0:F3} window={threat?.DefenseWindow ?? false} defense={b.Defense} damage={b.DamageTaken} stamina={b.Stamina} parryCd={b.ParryCooldown:F3} pursuit={b.CanPursue}") +
                 FormattableString.Invariant($" canEscape={b.CanEscape} escaped={b.Escaped} distance={b.DistanceFromStart:F1}") +
-                FormattableString.Invariant($" enraged={b.Target.Enraged} redCd={b.RedCooldown:F2} yellowCd={b.YellowCooldown:F2} skillRefresh={b.SkillRefreshed} bossRefresh={b.BossRefreshed}");
+                FormattableString.Invariant($" enraged={b.Target.Enraged} redCd={b.RedCooldown:F2} yellowCd={b.YellowCooldown:F2} skillRefresh={b.SkillRefreshed} bossRefresh={b.BossRefreshed} field={b.FieldMonster?.Handle ?? -1}");
         }
         if (_capturePaused) return "frozen";
         if (op == "pause" && !b.Over) _battlePaused = true;

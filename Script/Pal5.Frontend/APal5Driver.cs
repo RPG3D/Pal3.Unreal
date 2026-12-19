@@ -719,10 +719,19 @@ public partial class APal5Driver : AActor
                     .Where(other => other.ModelId == state.ModelId && other.Visible)
                     .Select(other => other.Animation).Prepend(state.Animation)
                     .Concat([state.IdleAnimation, 200, 201, 202]);
-                if (_story?.Battle != null || context.Players.Values.Any(p => p.ModelId == state.ModelId))
+                // The first visible instance owns the mesh for the whole map,
+                // even when a different actor with this model starts the fight.
+                bool party = context.Players.Values.Any(p => p.ModelId == state.ModelId);
+                if (_story?.Battle != null || party ||
+                    context.Npcs.Values.Any(n => n.ModelId == state.ModelId && n.Roamer != null))
+                {
+                    var skill = _data!.Profile == Pal5Profile.Original && modelId == _data.Config.PartyModel(2)
+                        ? BattleSkill.SpiritSpin : BattleSkill.Whirlwind;
+                    actions = actions.Concat(BattleFighter.ResolveClips(_data.RoleIndex, state.ModelId, skill));
+                }
+                // Keep additional scripted actions for the party.
+                if (party)
                     actions = actions.Concat([1, 2, 3, 5, 6, 10, 11, 13, 14, 15, 25, 28, 101, 105, 106, 115]);
-                if (_data!.Profile == Pal5Profile.Original && modelId == _data.Config.PartyModel(2))
-                    actions = actions.Append(BattleSkill.SpiritSpin.Clip);
                 mesh = new Pal5ActorMesh(_data!, modelId, actions.Where(id => id >= 0).Distinct().ToArray(), _skins);
                 _actorMeshes.Add(modelId, mesh);
             }
@@ -1574,7 +1583,7 @@ public partial class APal5Driver : AActor
             dt = Math.Min(dt, _remoteSeconds);
             _remoteSeconds -= dt;
         }
-        if (_story!.Move(axis, dt) is uint script)
+        if (_story!.Move(axis, dt, _avoidObstacles ? _sceneView?.FollowCamera : null) is uint script)
         {
             _remoteSeconds = 0;
             _manualRoad = false;

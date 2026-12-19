@@ -8,13 +8,19 @@ namespace Pal5.Core.Formats
     using System.Text.RegularExpressions;
     using Pal5.Core.Archive;
 
-    public sealed record Pal5Enemy(int Id, int ModelId, string Name, int Hp, Vector3 Scale);
+    public sealed record Pal5Enemy(int Id, int ModelId, string Name, int Hp, Vector3 Scale)
+    {
+        // msdata rows used by CreateMonster point to teams, not directly to
+        // the combatants. Keep repeated choices, e.g. 5702 -> 2, 5, 2.
+        public int[] FieldTeams { get; init; } = Array.Empty<int>();
+    }
     public sealed record Pal5PartyMember(int ModelId, string Name, int WeaponModel);
     public sealed record Pal5Team(int Id, int[] Members, uint Victory, uint Defeat, bool Boss)
     {
         // Lua may consume a one-shot trigger before battle.Begin. Without a
         // retreat continuation we must resolve its outcome before returning.
-        public bool AllowsEscape => !Boss && Victory == 0 && Defeat == 0 && EscapeRate > 0;
+        public bool AllowsEscape => AllowsFieldEscape && Victory == 0 && Defeat == 0;
+        public bool AllowsFieldEscape => !Boss && EscapeRate > 0;
         internal int EscapeRate { get; init; }
     }
 
@@ -212,6 +218,7 @@ namespace Pal5.Core.Formats
             const string monsters = "/Config/Data/msdata.xml";
             if (!vfs.Exists(monsters)) return;
             var health = new Regex(@"\shp=""(?<value>[^""]*)""");
+            var group = new Regex(@"\s怪物组[1-3]=""(?<id>\d+)""");
             foreach (Match row in RowRegex.Matches(Pal5Gbk.Decode(vfs.ReadAllBytes(monsters))))
             {
                 string attrs = row.Groups["attrs"].Value;
@@ -219,7 +226,12 @@ namespace Pal5.Core.Formats
                     !TryAttribute(NpcModelRegex, attrs, out int model) || model <= 0) continue;
                 TryAttribute(health, attrs, out int hp);
                 TryAttribute(NpcNameRegex, attrs, out string name);
-                _enemies[id] = new(id, model, WebUtility.HtmlDecode(name), hp, ReadScale(attrs));
+                var choices = new List<int>(3);
+                foreach (Match match in group.Matches(attrs))
+                    if (int.TryParse(match.Groups["id"].Value, out int choice) &&
+                        BattleTeam(choice) is { Members.Length: > 0 }) choices.Add(choice);
+                _enemies[id] = new(id, model, WebUtility.HtmlDecode(name), hp, ReadScale(attrs))
+                    { FieldTeams = choices.ToArray() };
             }
         }
 

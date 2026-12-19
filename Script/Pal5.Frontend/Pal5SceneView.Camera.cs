@@ -33,6 +33,8 @@ internal sealed partial class Pal5SceneView
     public void ResolveCamera(Vector3 player, Pal5Scene scene, float dt, ref Vector3 eye, ref Vector3 look) =>
         _follow.ResolveCamera(player, scene, dt, ref eye, ref look);
 
+    public Pal5FollowCamera FollowCamera => _follow;
+
     public void ResetCameraArm() => _follow.ResetCameraArm();
     public float CameraArm => _follow.CameraArm;
     public float ClearArm => _follow.ClearArm;

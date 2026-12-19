@@ -114,6 +114,10 @@ public sealed class Pal5FollowCamera
         return Math.Clamp(clear, 0.24f, 1f);
     }
 
+    // Test proposed cuts without changing the current camera's smoothing state.
+    public float Clearance(Vector3 actor, Vector3 eye, Vector3 look, Pal5Scene scene) =>
+        ClearCameraArm(actor + Vector3.UnitY * 24, eye, look, scene.CollisionMesh);
+
     public void ResolveCamera(Vector3 player, Pal5Scene scene, float dt, ref Vector3 eye, ref Vector3 look)
     {
         Vector3 target = player + Vector3.UnitY * 24;

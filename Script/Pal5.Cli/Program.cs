@@ -795,7 +795,7 @@ namespace Pal5.Cli
                 context.MainPlayerId != save.MainPlayer ||
                 !context.Players.Keys.OrderBy(key => key).SequenceEqual(
                     save.Players.Select(p => p.Id).OrderBy(key => key)) ||
-                !context.Npcs.Keys.OrderBy(key => key).SequenceEqual(
+                !context.Npcs.Values.Where(n => n.Roamer == null).Select(n => n.Handle).OrderBy(key => key).SequenceEqual(
                     save.Npcs.Select(n => n.Id).OrderBy(key => key)) ||
                 save.Players.FirstOrDefault(p => p.Id == save.MainPlayer) is not { } savedLeader ||
                 !context.Players.TryGetValue(context.MainPlayerId, out var leader) ||

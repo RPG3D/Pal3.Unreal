@@ -76,12 +76,9 @@ internal sealed class Pal5BattleHud : IDisposable
 
     private static string DefenseHint(Pal5Battle battle, BattleFighter enemy)
     {
-        if (battle.Defense != BattleAction.None && battle.Miss == DefenseMiss.None)
-            return battle.Defense == BattleAction.Parry ? "卸势" : "闪避";
         bool canRoll = battle.Stamina >= Pal5Battle.DodgeCost;
-        if (!enemy.ActiveAttack!.CanParry) return canRoll ? "黄招 · 立即闪避" : "黄招 · 耐力不足";
-        if (!battle.CanParry) return canRoll ? "立即闪避" : "耐力不足";
-        return canRoll ? "现在卸势或闪避" : "立即卸势";
+        if (!enemy.ActiveAttack!.CanParry || !battle.CanParry) return canRoll ? "准备闪避" : "耐力不足";
+        return canRoll ? "准备卸势、闪避" : "准备卸势";
     }
 
     public void Draw(Pal5Battle b, bool paused, Vector2? target, Vector2? damagePoint)
@@ -130,16 +127,18 @@ internal sealed class Pal5BattleHud : IDisposable
         }
         if (b.Threat is { } enemy && !modal)
         {
-            bool ready = enemy.DefenseWindow;
+            string bar = enemy.Phase switch
+            {
+                BattlePhase.Red => "red",
+                BattlePhase.Yellow => "yellow",
+                _ => "white"
+            };
             Show("warning", true);
-            Show("white", !ready && enemy.Phase == BattlePhase.White);
-            Show("red", !ready && enemy.Phase == BattlePhase.Red);
-            Show("yellow", !ready && enemy.Phase == BattlePhase.Yellow);
-            Show("window_glow", ready);
-            Show("react", ready);
-            if (ready) Text("react", DefenseHint(b, enemy));
-            _widget.SetElementProgress("windup", enemy.Warning);
-            _widget.SetElementRenderTranslation("windup_head", new FVector2D(440 * enemy.Warning, 0));
+            Show("white", bar == "white");
+            Show("red", bar == "red");
+            Show("yellow", bar == "yellow");
+            Text("react", b.Defense == BattleAction.None ? DefenseHint(b, enemy) : "");
+            _widget.SetElementProgress(bar, enemy.Warning);
         }
         else Show("warning", false);
         Show("damage", damagePoint != null && !paused);
