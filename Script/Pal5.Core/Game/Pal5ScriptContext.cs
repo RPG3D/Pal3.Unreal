@@ -155,12 +155,13 @@ namespace Pal5.Core.Game
 
         public Pal5ScriptContext(Pal5GameData data)
         {
-            Data = data;
+            _data = data;
             CameraEye = new Vector3(0f, 0f, 0f);
             CameraLook = new Vector3(0f, 0f, 1f);
         }
 
-        public Pal5GameData Data { get; }
+        private Pal5GameData? _data;
+        public Pal5GameData Data => _data ?? throw new ObjectDisposedException(nameof(Pal5ScriptContext));
         public Pal5Scene? Scene { get; private set; }
         public IReadOnlyDictionary<int, Pal5NpcState> Npcs => _npcs;
         public IReadOnlyDictionary<int, Pal5PlayerState> Players => _players;
@@ -229,6 +230,36 @@ namespace Pal5.Core.Game
         public event Action<int>? MovieRequested;
         public event Action<int, float>? CameraSeRequested;
         public event Action? SceneChanged;
+
+        // A retired Lua thread may still hold a host delegate. Detach the
+        // session without mutating map/data objects shared by a save probe.
+        internal void ReleaseRuntime()
+        {
+            MusicRequested = null;
+            MusicFadeInRequested = MusicFadeOutRequested = null;
+            SoundRequested = SoundLoopRequested = null;
+            MessageRequested = null;
+            VoiceRequested = null;
+            VoiceStopRequested = null;
+            MovieRequested = null;
+            CameraSeRequested = null;
+            SceneChanged = null;
+            ChoiceSelector = null;
+            Dialog = null;
+            Choice = null;
+            FollowAnchor = null;
+            _npcs.Clear();
+            _players.Clear();
+            _flags.Clear();
+            _items.Clear();
+            _events.Clear();
+            _insideEvents.Clear();
+            _savedCameras.Clear();
+            _scriptEffects.Clear();
+            ChoicesMade.Clear();
+            Scene = null;
+            _data = null;
+        }
 
         public void MarkFinished()
         {

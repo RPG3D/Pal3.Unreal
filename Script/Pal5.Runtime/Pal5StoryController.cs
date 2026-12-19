@@ -31,7 +31,8 @@ public sealed class Pal5StoryController : IDisposable
     public Pal5LuaDirector Director { get; private set; }
     public Pal5ScriptContext Context => Director.Context;
     public Pal5GameData Data => Context.Data;
-    public Pal5SaveSlots Saves { get; }
+    private Pal5SaveSlots? _saves;
+    public Pal5SaveSlots Saves => _saves ?? throw new ObjectDisposedException(nameof(Pal5StoryController));
     public bool AutoDialogue { get; set; } = true;
     public bool AutoStory { get; private set; }
     public float DialogSeconds { get; set; }
@@ -42,7 +43,7 @@ public sealed class Pal5StoryController : IDisposable
 
     public Pal5StoryController(Pal5GameData data, IPal5SaveFiles files)
     {
-        Saves = new(data, files);
+        _saves = new(data, files);
         Director = new Pal5LuaDirector(new Pal5ScriptContext(data));
         Director.BeginBattle = BeginBattle;
     }
@@ -123,7 +124,15 @@ public sealed class Pal5StoryController : IDisposable
         _autoSaved = (save.Map, save.Progress);
     }
 
-    public void Dispose() => Director.Dispose();
+    public void Dispose()
+    {
+        _saves = null;
+        Battle = null;
+        _line = _displayLine = null;
+        _displaySpeaker = null;
+        _dialog = default;
+        Director.Dispose();
+    }
 
     /// <returns>True only when this call wrote slot zero.</returns>
     public bool AutoSave()

@@ -186,7 +186,7 @@ namespace Pal5.Core.Game
         private readonly LuaState _script = LuaState.Create();
         private readonly LuaStack _results = new();
         private LuaState? _coroutine;
-        private bool _disposed;
+        private Pal5ScriptContext? _context;
         private Pal5Team? _battle;
         public Func<Pal5Team, bool>? BeginBattle { get; set; }
         public bool AwaitingBattle { get; private set; }
@@ -214,7 +214,7 @@ namespace Pal5.Core.Game
 
         private Pal5LuaDirector(Pal5ScriptContext context, bool fastForward, uint? titleScript)
         {
-            Context = context;
+            _context = context;
             FastForward = fastForward;
             if (titleScript.HasValue) _titleTimers = new();
             try
@@ -351,11 +351,23 @@ namespace Pal5.Core.Game
 
         public void Dispose()
         {
-            if (_disposed) return;
-            _disposed = true;
-            Context.MovieRequested -= OnMovieRequested;
-            ReleaseCoroutine();
-            _script.Dispose();
+            if (_context is not { } context) return;
+            _context = null;
+            context.MovieRequested -= OnMovieRequested;
+            BeginBattle = null;
+            AwaitingBattle = false;
+            _battle = null;
+            _titleTimers?.Clear();
+            _timerCallbacks.Clear();
+            try
+            {
+                ReleaseCoroutine();
+                _script.Dispose();
+            }
+            finally
+            {
+                context.ReleaseRuntime();
+            }
         }
 
         private void ReleaseCoroutine()
@@ -379,7 +391,7 @@ namespace Pal5.Core.Game
         }
 
         public Exception? Error { get; private set; }
-        public Pal5ScriptContext Context { get; }
+        public Pal5ScriptContext Context => _context ?? throw new ObjectDisposedException(nameof(Pal5LuaDirector));
         public bool FastForward { get; set; }
         public IReadOnlySet<uint> ExecutedScripts => _executedScripts;
         /// <summary>Scripts invoked by another script through CallScript/Include.</summary>

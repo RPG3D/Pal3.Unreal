@@ -61,7 +61,7 @@ public partial class APal5Driver : AActor
     private Vector2 _remoteMove;
     private float _remoteSeconds;
     private bool _manualRoad;
-    // PAL5 interaction is click/tap on an NPC (or E / the HUD 交互 button when
+    // PAL5 interaction is click/tap on an NPC (or F / the HUD 交互 button when
     // one is in range). Track raw touch taps like PalTouchStick tracks drags.
     private readonly bool[] _touchWasDown = new bool[10];
     private readonly float[] _touchStartX = new float[10];
@@ -1600,7 +1600,7 @@ public partial class APal5Driver : AActor
         {
             if (freeCamera)
             {
-                float keyboard = (pc.IsInputKeyDown(Keys.R) ? 1 : 0) - (pc.IsInputKeyDown(Keys.Q) ? 1 : 0);
+                float keyboard = (pc.IsInputKeyDown(Keys.E) ? 1 : 0) - (pc.IsInputKeyDown(Keys.Q) ? 1 : 0);
                 float turn = keyboard * 120 + (MathF.Abs(stick.CameraX) < 0.2f ? 0 : stick.CameraX * 200);
                 if (turn != 0) _context!.TurnCamera(turn * (MathF.PI / 180) * dt);
             }
@@ -1654,7 +1654,7 @@ public partial class APal5Driver : AActor
     private bool TickInteractionInput(APlayerController pc)
     {
         bool interacted = false;
-        if (pc.WasInputKeyJustPressed(Keys.E) || (_hud?.ConsumeInteractClick() ?? false))
+        if (pc.WasInputKeyJustPressed(Keys.F) || (_hud?.ConsumeInteractClick() ?? false))
             interacted |= TryInteractNearest();
         if (pc.WasInputKeyJustPressed(Keys.LeftMouseButton) &&
             pc.GetMousePosition(out float mx, out float my))

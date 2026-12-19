@@ -20,6 +20,64 @@ internal static class Pal5RuntimeChecks
         }
     }
 
+    public static int CheckDisposal(string path)
+    {
+        var weak = new List<(string Name, WeakReference Target)>();
+        // Keep the retired entry points alive to simulate Lua retaining a host
+        // closure, even on runtimes that collect the suspended thread promptly.
+        var retired = RetireSessions(path, weak);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        var survivors = weak.Where(x => x.Target.IsAlive).Select(x => x.Name).ToArray();
+        GC.KeepAlive(retired);
+        if (survivors.Length != 0)
+            throw new InvalidDataException("Retained PAL5 state: " + string.Join(", ", survivors));
+        Console.WriteLine($"Released {weak.Count} references across title/story/restore checks");
+        return 0;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static List<object> RetireSessions(string path, List<(string, WeakReference)> weak)
+    {
+        var data = Pal5GameData.Load(path);
+        var retired = new List<object>();
+        weak.Add(("game data", new(data)));
+        void Watch(string stage, Pal5LuaDirector director)
+        {
+            retired.Add(director);
+            weak.Add((stage + " context", new(director.Context)));
+            if (director.Context.Scene is { } scene) weak.Add((stage + " scene", new(scene)));
+            var host = new object();
+            director.Context.SoundRequested += (_, _) => GC.KeepAlive(host);
+            weak.Add((stage + " callback", new(host)));
+        }
+
+        if (data.Profile.ScriptedTitle)
+        {
+            using var title = Pal5LuaDirector.CreateTitle(data);
+            title.Update(0);
+            if (title.Context.Scene == null || title.Error != null) throw new InvalidDataException("Title load failed");
+            Watch("title", title);
+        }
+
+        using var story = new Pal5StoryController(data, new MemoryFiles());
+        retired.Add(story);
+        story.Director.Update(0);
+        if (story.Director.YieldCount == 0 || story.Director.Error != null)
+            throw new InvalidDataException("Expected suspended new game");
+        Watch("new game", story.Director);
+        for (int i = 0; i < 3; i++)
+        {
+            story.Restore(data.StorySnapshots[i].Snapshot!);
+            if (story.Context.Scene == null || story.Director.Error != null)
+                throw new InvalidDataException($"Restore {i} failed");
+            Watch($"restore {i}", story.Director);
+        }
+        story.Dispose(); // The enclosing using must be safe too.
+        return retired;
+    }
+
     public static void Run(Pal5GameData data)
     {
         static void Check(bool ok, string name)

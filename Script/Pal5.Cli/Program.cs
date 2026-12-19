@@ -37,6 +37,7 @@ namespace Pal5.Cli
                     "check-saves" => CheckSaves(data, rest.Skip(1).ToArray()),
                     "check-snapshots" => CheckSnapshots(data, rest.Skip(1).ToArray()),
                     "check-actors" => CheckActors(data),
+                    "check-disposal" => Pal5RuntimeChecks.CheckDisposal(data),
                     "check-combat" => Pal5BattleChecks.Run(Pal5GameData.Load(data)),
                     "check-textures" => CheckTextures(data),
                     "check-spatial" => Pal5SpatialChecks.Run(data),
@@ -87,6 +88,7 @@ namespace Pal5.Cli
                     --start <index>             skip the first N story points
                   check-snapshots <file>        restore every recorded quest-update snapshot from JSON
                   check-actors                  opening positions, clips and animation transitions
+                  check-disposal                check Lua title, suspended story and restore ownership after GC
                   check-combat                  real-time defence, animation and Lua battle handoff
                   check-textures                verify DDS paths, case and ambiguous fallbacks
                   check-spatial                 validate terrain seams, CTR files and BVH hits
