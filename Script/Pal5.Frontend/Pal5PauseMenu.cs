@@ -8,6 +8,7 @@ internal sealed class Pal5PauseMenu(Pal5StoryController story, bool fromTitle) :
 {
     public Pal5MenuController Controller { get; } = new(story, fromTitle);
     private URuntimeJsonWidget? _widget;
+    private URuntimeJsonWidget? _practice;
     private PresentationMenu? _presentation;
     public string Page { get; private set; } = "";
     private SaveMenuView? _saveView;
@@ -29,12 +30,16 @@ internal sealed class Pal5PauseMenu(Pal5StoryController story, bool fromTitle) :
     public void Main()
     {
         Show("main", MenuLayouts.CreatePause(140));
+        if (!fromTitle && story.InteractiveBattles)
+            _practice = URuntimeJsonWidgetLibrary.CreateJsonWidgetFromFile(
+                "Script/Pal5.Frontend/Layouts/Pal5Practice.json", 141, true);
         RefreshToggles();
         MenuLayouts.SetLabel(_widget!, "pal4_menu_maze", "host.back_to_list", "返回游戏列表");
     }
 
     public void RefreshToggles()
     {
+        _practice?.SetElementVisible("battle_practice", story.CanPractice);
         MenuLayouts.SetAutoDialogue(_widget!, story.AutoDialogue);
         MenuLayouts.SetLabel(_widget!, "pal4_menu_diagnostics", story.AutoStory ? "menu.story_auto_on" : "menu.story_auto_off",
             story.AutoStory ? "自动剧情（调试） · 开" : "自动剧情（调试） · 关");
@@ -87,6 +92,7 @@ internal sealed class Pal5PauseMenu(Pal5StoryController story, bool fromTitle) :
 
     public string? Click()
     {
+        if (_practice != null && _practice.ConsumeClickedButton(out var practice)) return practice.ToString();
         if (_presentation != null) return _presentation.TryConsumeAction(out string action) ? action : null;
         return _widget != null && _widget.ConsumeClickedButton(out var id) ? id.ToString() : null;
     }
@@ -103,6 +109,8 @@ internal sealed class Pal5PauseMenu(Pal5StoryController story, bool fromTitle) :
         _storyView = null;
         _presentation?.Dispose();
         _presentation = null;
+        if (_practice != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_practice);
+        _practice = null;
         if (_widget != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_widget);
         _widget = null;
     }

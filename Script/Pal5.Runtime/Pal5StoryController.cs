@@ -34,13 +34,51 @@ public sealed class Pal5StoryController : IDisposable
     public bool AutoDialogue { get; set; } = true;
     public bool AutoStory { get; private set; }
     public float DialogSeconds { get; set; }
-    public bool CanSave => Director.Error == null && Context.CanSave;
-    public bool CanControl => !AutoStory && Director.Error == null && Context.CanExplore;
+    public bool CanSave => Battle == null && Director.Error == null && Context.CanSave;
+    public bool CanControl => Battle == null && !AutoStory && Director.Error == null && Context.CanExplore;
+    public bool InteractiveBattles { get; set; }
+    public Pal5Battle? Battle { get; private set; }
 
     public Pal5StoryController(Pal5GameData data, IPal5SaveFiles files)
     {
         Saves = new(data, files);
         Director = new Pal5LuaDirector(new Pal5ScriptContext(data));
+        Director.BeginBattle = BeginBattle;
+    }
+
+    private bool BeginBattle(Pal5Team team)
+    {
+        if (!InteractiveBattles || AutoStory) return false;
+        Battle = Pal5Battle.Create(Context, team, practice: false);
+        return Battle != null;
+    }
+
+    public bool CanPractice => InteractiveBattles && CanControl && CanSave;
+
+    public bool Practice(int teamId = 502)
+    {
+        if (!CanPractice || Data.Config.BattleTeam(teamId) is not { } team) return false;
+        Battle = Pal5Battle.Create(Context, team, practice: true);
+        return Battle != null;
+    }
+
+    public void UpdateBattle(float dt, BattleInput input)
+    {
+        if (Battle is not { } battle) return;
+        battle.Tick(dt, input);
+        if (battle.Won && battle.EndTime >= .95f) LeaveBattle();
+    }
+
+    public bool LeaveBattle(bool skip = false)
+    {
+        if (Battle is not { } battle) return false;
+        if (!battle.Practice)
+        {
+            if (!skip && !battle.Won && !(battle.Hero.Dead && battle.Team.Defeat > 0)) return false;
+            Director.ResolveBattle(skip || battle.Won);
+        }
+        Battle = null;
+        return true;
     }
 
     // Construct the new Lua context before retiring any part of the live one.
@@ -54,6 +92,8 @@ public sealed class Pal5StoryController : IDisposable
         ready.Context.ChoiceSelector = null;
         Director.Dispose();
         Director = ready;
+        Director.BeginBattle = BeginBattle;
+        Battle = null;
         _started.Clear();
         _pending = null;
         AutoStory = false;
@@ -142,7 +182,7 @@ public sealed class Pal5StoryController : IDisposable
 
     public uint? Interact(int handle)
     {
-        if (!Context.CanExplore || Director.Error != null ||
+        if (Battle != null || !Context.CanExplore || Director.Error != null ||
             !Context.Npcs.TryGetValue(handle, out var npc) || !CanInteract(npc) ||
             Data.Config.NpcScript(npc.NpcId) is not uint script) return null;
         if (!Director.StartScript(script, new double[] { handle })) return null;
@@ -235,7 +275,7 @@ public sealed class Pal5StoryController : IDisposable
     /// <summary>Debug playback only. Turning it off during the delay leaves all flags untouched.</summary>
     public uint? AdvanceStory(float dt)
     {
-        if (!AutoStory || Director.Error != null) return null;
+        if (Battle != null || !AutoStory || Director.Error != null) return null;
         if (!Director.Finished)
         {
             _pending = null;
@@ -260,6 +300,7 @@ public sealed class Pal5StoryController : IDisposable
 
     public bool StartScript(uint id, bool resolveMap = true)
     {
+        if (Battle != null) return false;
         if (resolveMap && Pal5MapResolver.Resolve(Data, id, Context.Scene?.MapId ?? 0) is int map &&
             Context.Scene?.MapId != map) Context.MapChange(0, map);
         if (!Director.StartScript(id)) return false;

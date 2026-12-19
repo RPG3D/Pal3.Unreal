@@ -1,0 +1,237 @@
+using System.Numerics;
+using Pal5.Runtime;
+using UnrealSharp.Engine;
+using UnrealSharp.InputCore;
+using UnrealSharp.Log;
+using UnrealSharp.UMG;
+
+namespace ManagedSharpDemo;
+
+public partial class APal5Driver
+{
+    private readonly Dictionary<int, ActorEntry> _fighters = new();
+    private Pal5BattleHud? _battleHud;
+    private Pal5BattleFx? _battleFx;
+    private bool _battlePaused, _battleUnavailable;
+    private BattleAction _remoteAction;
+    private int _battleRevision;
+    private float _hitStop;
+
+    // Suspends the UE presentation of the Lua cast. Keep the actual views and
+    // their caches alive: Lua can refer to the same handles after the fight.
+    private void EnterBattle(Pal5Battle b)
+    {
+        _battleHud = new Pal5BattleHud();
+        _battlePaused = false;
+        _battleUnavailable = false;
+        _remoteSeconds = 0;
+        _manualRoad = false;
+        _hitStop = 0;
+        _battleRevision = b.Revision;
+        _dialogWidget?.Clear();
+        _shownDialogRevision = -1;
+        _mapNameEffect?.Dispose();
+        _mapNameEffect = null;
+        _cameraSeEffect?.Dispose();
+        _cameraSeEffect = null;
+        _effects?.HideAll();
+        _hud?.SetVisible(false);
+        _filterWidget?.SetElementVisible("filter", false);
+        UpdateFade("fade", 0, ref _blackOpacity);
+        UpdateFade("fade_white", 0, ref _whiteOpacity);
+        _sceneView?.ResetCameraArm();
+        foreach (var entry in _npcViews.Values) entry.View.SetVisible(false);
+        foreach (var entry in _playerViews.Values) entry.View.SetVisible(false);
+        _audio?.StopLoop();
+        _audio?.StopVoice();
+        _audio?.PlayMusic(b.Team.Boss ? 108 : 101, 75);
+        UnrealLogger.Log("Pal5", $"[combat] begin team={b.Team.Id} practice={b.Practice} actors={b.Poses.Count}");
+    }
+
+    private void ReleaseBattleView(bool resume = true)
+    {
+        if (_battleHud == null) return;
+        _battleHud.Dispose();
+        _battleHud = null;
+        _battleFx?.Dispose();
+        _battleFx = null;
+        foreach (var entry in _fighters.Values) entry.Dispose();
+        _fighters.Clear();
+        _remoteAction = BattleAction.None;
+        _remoteSeconds = 0;
+        _battlePaused = false;
+        if (!resume) return;
+        _sceneView?.ResetCameraArm();
+        if (UGameplayStatics.GetPlayerController(0) is { } pc) _stick.Tick(pc, false, false);
+        _hud?.SetVisible(true);
+        if (_shownFilterId > 0 && _filterTexture != null) _filterWidget?.SetElementVisible("filter", true);
+        if (_context != null) _audio?.PlayMusic(_context.MusicId, _context.MusicVolume);
+        UnrealLogger.Log("Pal5", "[combat] release");
+    }
+
+    private bool TickBattle(float dt)
+    {
+        if (_story?.Battle is not { } b || _sceneLoading || _dismissSceneCover ||
+            _context!.SceneVersion != _shownSceneVersion) return false;
+        try
+        {
+            bool opening = _battleHud == null;
+            if (opening) EnterBattle(b);
+            var pc = UGameplayStatics.GetPlayerController(0);
+            var action = _battleHud!.Poll(pc, out string? button);
+            if (_battleUnavailable)
+            {
+                if (button == "battle_resume") _story.LeaveBattle(skip: true);
+                else if (button == "battle_leave") _returnToLauncher = true;
+                return true;
+            }
+            if (button != null) BattleMenu(b, button);
+            if (_story.Battle == null) return true;
+            if (!opening && _remoteAction != BattleAction.None)
+            {
+                action = _remoteAction;
+                _remoteAction = BattleAction.None;
+            }
+            bool enabled = !_battlePaused && !b.Over;
+            Vector2 axis = pc == null ? default : _stick.Tick(pc, enabled, false).Movement;
+            if (enabled && pc != null)
+            {
+                axis.X += (pc.IsInputKeyDown(Keys.D) ? 1 : 0) - (pc.IsInputKeyDown(Keys.A) ? 1 : 0);
+                axis.Y += (pc.IsInputKeyDown(Keys.W) ? 1 : 0) - (pc.IsInputKeyDown(Keys.S) ? 1 : 0);
+                if (_remoteSeconds > 0)
+                {
+                    axis = _remoteMove;
+                    _remoteSeconds -= dt;
+                }
+            }
+            if (!opening && !_battlePaused)
+            {
+                _hitStop = Math.Max(0, _hitStop - dt);
+                _story.UpdateBattle(_hitStop > 0 ? dt * .1f : dt, new(axis, action));
+            }
+            if (_story.Battle == null) return true;
+            _actorStats = default;
+            SyncViews(b.Poses, _fighters);
+            if (_fighters.Count != b.Poses.Count)
+                throw new InvalidDataException("Missing combat model");
+            if (opening)
+            {
+                try { _battleFx = new Pal5BattleFx(this); }
+                catch (Exception ex) { UnrealLogger.LogWarning("Pal5", $"[combat] effects unavailable: {ex.Message}"); }
+            }
+            if (_battleRevision != b.Revision)
+            {
+                _battleRevision = b.Revision;
+                int sound = b.Feedback switch
+                {
+                    BattleEvent.Swing => 504,
+                    BattleEvent.Skill => 518,
+                    BattleEvent.Dodge => 510,
+                    BattleEvent.Parry => 511,
+                    BattleEvent.Deflected => 595,
+                    BattleEvent.Hit or BattleEvent.Won => 501,
+                    BattleEvent.Hurt or BattleEvent.Lost => 514,
+                    _ => 0
+                };
+                if (sound != 0) _audio?.PlaySound(sound, 82);
+                _hitStop = b.Feedback switch
+                {
+                    BattleEvent.Deflected => .088f,
+                    BattleEvent.Hit or BattleEvent.Hurt or BattleEvent.Won => .048f,
+                    _ => 0
+                };
+            }
+            _audio?.Tick(dt);
+            UpdateCamera(_battlePaused ? 0 : dt);
+            _battleFx?.Update(b);
+            var target = b.Target.Pose.Position + Vector3.UnitY * (38 + b.Target.Radius);
+            _battleHud.Draw(b, _battlePaused, pc == null ? null : ProjectNpc(pc, target));
+        }
+        catch (Exception error)
+        {
+            UnrealLogger.LogError("Pal5", $"[combat] cannot present battle {b.Team.Id}: {error}");
+            // A missing mesh must not silently award a story victory.
+            if (b.Practice) _story.LeaveBattle();
+            else if (_battleHud != null)
+            {
+                _battleUnavailable = true;
+                _battleHud.ShowFailure();
+            }
+            else _returnToLauncher = true;
+        }
+        finally
+        {
+            if (_story.Battle == null) ReleaseBattleView();
+        }
+        return true;
+    }
+
+    private (Vector3 Eye, Vector3 Look) BattleCamera(Pal5Battle b, float dt)
+    {
+        var hero = b.Hero.Pose.Position;
+        var dir = new Vector3(b.Forward.X, 0, b.Forward.Y);
+        // Frame a duel over the shoulder, keeping the attacker's windup
+        // visible to the side of the hero. Group fights use a higher boom.
+        bool duel = b.Enemies.Count == 1;
+        var side = new Vector3(-dir.Z, 0, dir.X);
+        var look = hero + dir * 39 + Vector3.UnitY * (duel ? 47 : 28);
+        look.Y += Math.Clamp((b.Target.Pose.Position.Y - hero.Y) * .4f, -24, 24);
+        var eye = hero - dir * (duel ? 178 : 183) + side * (duel ? 90 : 0)
+            + Vector3.UnitY * (duel ? 126 : 148);
+        var scene = _context!.Scene!;
+        eye.Y = Math.Max(eye.Y, scene.HeightAt(eye.X, eye.Z) + 24);
+        if (_avoidObstacles) _sceneView?.ResolveCamera(hero, scene, dt, ref eye, ref look);
+        if (b.FeedbackTime < .14f && b.Feedback is BattleEvent.Hurt or BattleEvent.Deflected or BattleEvent.Hit)
+            eye.Y += MathF.Sin(b.FeedbackTime * 95) * (1 - b.FeedbackTime / .14f) * 2;
+        return (eye, look);
+    }
+
+    private void BattleMenu(Pal5Battle b, string button)
+    {
+        if (button == "battle_pause" && !b.Over) _battlePaused = !_battlePaused;
+        else if (button == "battle_resume")
+        {
+            if (b.Hero.Dead) b.Reset();
+            _battlePaused = false;
+        }
+        else if (button == "battle_leave" && (_battlePaused || b.Hero.Dead))
+        {
+            if (!_story!.LeaveBattle()) _returnToLauncher = true;
+        }
+    }
+
+    // GameHost RC and the mobile file client feed the same action queue as the HUD.
+    private string BattleCommand(string argument)
+    {
+        string[] p = argument.Trim().ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (_story == null) return "unavailable";
+        string op = p.FirstOrDefault() ?? "status";
+        if (op == "start")
+        {
+            if (!CanOpenMenu || _titleMenu != null || _pauseMenu != null || p.Length != 2 ||
+                !int.TryParse(p[1], out int id) || !_story.Practice(id)) return "unavailable";
+            return "ok";
+        }
+        if (_story.Battle is not { } b) return "inactive";
+        if (op == "status")
+        {
+            var threat = b.Threat;
+            return FormattableString.Invariant($"team={b.Team.Id} practice={b.Practice} paused={_battlePaused} hero={b.Hero.Health} phase={b.Hero.Phase} target={b.Target.Name} hp={b.Target.Health} remaining={b.Remaining} warning={threat?.Phase.ToString() ?? "none"} impact={threat?.Impact - threat?.Time ?? 0:F3} feedback={b.Feedback} skill={b.SkillCooldown:F2} won={b.Won} views={_fighters.Count} gpu={_actorStats.Gpu}");
+        }
+        if (_capturePaused) return "frozen";
+        if (op == "pause" && !b.Over) _battlePaused = true;
+        else if (op == "resume") _battlePaused = false;
+        else if (op == "retry" && b.Hero.Dead) b.Reset();
+        else if (op == "leave" && (b.Practice || b.Hero.Dead && b.Team.Defeat != 0))
+        {
+            _story.LeaveBattle();
+            ReleaseBattleView();
+        }
+        else if (op == "move" && !_battlePaused && !b.Over)
+            return MoveInput(string.Join(" ", p.Skip(1)));
+        else if (!_battlePaused && !b.Over && op is "attack" or "skill" or "dodge" or "parry")
+            _remoteAction = Enum.Parse<BattleAction>(op, true);
+        else return "unavailable";
+        return "ok";
+    }
+}

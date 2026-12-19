@@ -150,7 +150,7 @@ public partial class APal5Driver : AActor
             if (_capturePaused || UGameplayStatics.IsGamePaused()) return;
             float dt = Math.Min(deltaTime, 0.1f);
             _elapsed += dt;
-            _tips.Tick(dt, _titleBuild != null || _titleMenu != null || _pauseMenu != null ||
+            _tips.Tick(dt, _story?.Battle != null || _titleBuild != null || _titleMenu != null || _pauseMenu != null ||
                 _sceneLoading || _actorLoading || _loading != null || _context.MoviePlaying ||
                 _context.IsChoiceOpen || _context.FadeAlpha >= 1f);
             if (_diag)
@@ -216,7 +216,8 @@ public partial class APal5Driver : AActor
 
             // Resume map setup once. The resulting NPC list must stay
             // stable while meshes are built behind the loading screen.
-            if (!_actorLoading) _director.Update(dt);
+            if (!_actorLoading && _story?.Battle == null) _director.Update(dt);
+            if (TickBattle(dt)) return;
             SyncChoiceMenu();
             // RC fast-forward can finish a script before its new scene is
             // built. Never enqueue a follow-up during that handoff.
@@ -308,7 +309,7 @@ public partial class APal5Driver : AActor
         _audio = new Pal5AudioPlayback(_data);
         _movies = new Pal5MoviePlayback(_data);
         _saves = new Pal5SaveStore(data);
-        _story = new Pal5StoryController(data, _saves);
+        _story = new Pal5StoryController(data, _saves) { InteractiveBattles = true };
         _volumes = _saves.ReadAudio();
         ApplyVolumes(false);
         BindStoryEvents();
@@ -467,6 +468,7 @@ public partial class APal5Driver : AActor
     private void BeginSceneLoad()
     {
         if (_data == null || _context?.Scene is not { } scene) return;
+        ReleaseBattleView();
         _mapNameEffect?.Dispose();
         _mapNameEffect = null;
         _cameraSeEffect?.Dispose();
@@ -716,8 +718,10 @@ public partial class APal5Driver : AActor
                 var actions = context.Npcs.Values.Cast<Pal5ActorState>().Concat(context.Players.Values)
                     .Where(other => other.ModelId == state.ModelId && other.Visible)
                     .Select(other => other.Animation).Prepend(state.Animation)
-                    .Concat([state.IdleAnimation, 200, 201, 202]).Where(id => id >= 0).Distinct().ToArray();
-                mesh = new Pal5ActorMesh(_data!, modelId, actions, _skins);
+                    .Concat([state.IdleAnimation, 200, 201, 202]);
+                if (_story?.Battle != null || context.Players.Values.Any(p => p.ModelId == state.ModelId))
+                    actions = actions.Concat([1, 2, 3, 5, 6, 10, 11, 13, 14, 15, 25, 28, 101, 105, 106, 115]);
+                mesh = new Pal5ActorMesh(_data!, modelId, actions.Where(id => id >= 0).Distinct().ToArray(), _skins);
                 _actorMeshes.Add(modelId, mesh);
             }
             var view = new Pal5ActorView(actor, mesh, _textures!, _data!, _skins);
@@ -760,7 +764,11 @@ public partial class APal5Driver : AActor
         if (_context == null || _camera == null) return;
         Vector3 eye = _context.CameraEye;
         Vector3 look = _context.CameraLook;
-        if (_avoidObstacles && !_titleOrbit && _sceneView != null && _context.Scene is { } scene &&
+        if (_story?.Battle is { } battle)
+        {
+            (eye, look) = BattleCamera(battle, deltaTime);
+        }
+        else if (_avoidObstacles && !_titleOrbit && _sceneView != null && _context.Scene is { } scene &&
             _context.FollowAnchor is Vector3 follow)
         {
             // Some prompts use a visible stand-in at the trigger center and
@@ -780,7 +788,7 @@ public partial class APal5Driver : AActor
             _sceneView.ResolveCamera(follow, scene, deltaTime, ref eye, ref look);
         }
         else _sceneView?.ResetCameraArm();
-        if (_context.ShakeSeconds > 0f)
+        if (_story?.Battle == null && _context.ShakeSeconds > 0f)
         {
             float t = _elapsed * 31f;
             float amount = _context.ShakeStrength;
@@ -796,6 +804,12 @@ public partial class APal5Driver : AActor
         if (_cameraLens != null)
         {
             float fov = _context.CameraFieldOfView;
+            if (_story?.Battle != null)
+            {
+                var viewport = UWidgetLayoutLibrary.ViewportSize;
+                float aspect = (float)(viewport.X / Math.Max(1, viewport.Y));
+                fov = Math.Clamp(2 * MathF.Atan(.44f * aspect) * 180 / MathF.PI, 72, 98);
+            }
             if (_titleOrbit && _titleCameraData && _titleFov > 10f) fov = _titleFov;
             if (_titleOrbit && float.TryParse(Environment.GetEnvironmentVariable("PAL5_TITLE_FOV"),
                 System.Globalization.NumberStyles.Float,
@@ -1535,6 +1549,7 @@ public partial class APal5Driver : AActor
             _remoteSeconds = 0;
             return false;
         }
+        if (pc?.WasInputKeyJustPressed(Keys.T) == true && _story!.Practice()) return true;
 
         if (pc != null && TickInteractionInput(pc))
             return true;
@@ -1658,7 +1673,7 @@ public partial class APal5Driver : AActor
 
     private string MoveInput(string argument)
     {
-        if (!_manualRoad || _pauseMenu != null || _capturePaused) return "player control unavailable";
+        if ((!_manualRoad && _story?.Battle == null) || _pauseMenu != null || _capturePaused) return "player control unavailable";
         var parts = argument.Split([' ', ','], StringSplitOptions.RemoveEmptyEntries);
         Span<float> values = stackalloc float[3];
         if (parts.Length != 3) return "usage: move right forward seconds";
@@ -1720,6 +1735,10 @@ public partial class APal5Driver : AActor
     {
         try
         {
+            if (command == "combat") return BattleCommand(argument);
+            if (_story?.Battle != null && command is "step" or "skip" or "story" or "scene" or "warp"
+                or "advance" or "interact" or "game-menu" or "pause" or "camera" or "flag" or "auto-story")
+                return "battle active";
             if (_capturePaused && command is "advance" or "skip" or "step" or "pause" or "scene" or "story"
                 or "camera" or "warp" or "choice-pick" or "choice-demo" or "weather" or "filter" or "flag")
                 return "error: resume with freeze 0 before changing simulation";
@@ -2031,7 +2050,7 @@ public partial class APal5Driver : AActor
                $"events={_context.EventCount} choices={_context.Choice?.Options.Count ?? 0} menu={_pauseMenu?.Page ?? "none"} " +
                $"quest={_context.QuestId} party={_context.Players.Count} trigger={_context.StoryTrigger ?? 0} exit={_context.ExitTrigger ?? 0} " +
                (_director?.Error is { } error ? $"error='{error.Message}' " : "") +
-               $"control={(_manualRoad ? 1 : 0)} {player} loading={(_sceneLoading || _dismissSceneCover || _titleBuild != null ? 1 : 0)} {CaptureStatus()}";
+               $"control={(_manualRoad ? 1 : 0)} {player} loading={(_sceneLoading || _dismissSceneCover || _titleBuild != null ? 1 : 0)} {CaptureStatus()} battle={_story?.Battle?.Team.Id ?? 0}";
     }
 
     private string Step(int frames)
@@ -2042,7 +2061,7 @@ public partial class APal5Driver : AActor
         for (int i = 0; i < Math.Clamp(frames, 1, 100000); i++)
         {
             _director.Update(1f / 30f);
-            if (_context.IsDialogOpen || _context.Finished) break;
+            if (_context.IsDialogOpen || _context.Finished || _director.AwaitingBattle) break;
         }
         _context.AutoAdvanceDialogs = previous;
         return Status();
@@ -2123,6 +2142,7 @@ public partial class APal5Driver : AActor
 
     private void DisposeSession()
     {
+        ReleaseBattleView(resume: false);
         if (_capturePaused) SetCapturePause(false);
         if (_director != null)
         {

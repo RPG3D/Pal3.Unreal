@@ -73,7 +73,7 @@ public partial class APal5Driver
         _hud?.PlayAutoSave();
     }
 
-    private bool CanOpenMenu => !_sceneLoading && !_dismissSceneCover && !_actorLoading &&
+    private bool CanOpenMenu => _story?.Battle == null && !_sceneLoading && !_dismissSceneCover && !_actorLoading &&
         _titleBuild == null && !_capturePaused && _context is { Dialog: null, Choice: null, MoviePlaying: false } &&
         (_titleMenu != null || _context.Scene != null && _shownSceneVersion == _context.SceneVersion);
 
@@ -175,6 +175,7 @@ public partial class APal5Driver
             var result = menu.Controller.Dispatch(menu.Page, action);
             switch (result.Action)
             {
+                case Pal5MenuAction.Practice: ClosePause(); break;
                 case Pal5MenuAction.Main: menu.Main(); break;
                 case Pal5MenuAction.Close: ClosePause(); break;
                 case Pal5MenuAction.Settings: menu.Settings(_volumes, () => ApplyVolumes(true), _stick); break;

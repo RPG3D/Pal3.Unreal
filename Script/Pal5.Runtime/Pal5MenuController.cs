@@ -5,7 +5,7 @@ namespace Pal5.Runtime;
 
 public enum Pal5MenuAction
 {
-    None, Main, Close, Settings, Presentation, Title, Launcher, Toggles,
+    None, Main, Close, Settings, Presentation, Title, Launcher, Toggles, Practice,
     Saves, Selection, ScrollUp, ScrollDown, Confirm, Saved, Load, Stories, StoryPage, StartStory
 }
 
@@ -79,6 +79,8 @@ public sealed class Pal5MenuController(Pal5StoryController story, bool fromTitle
         switch (page)
         {
             case "main":
+                if (!fromTitle && action == "battle_practice")
+                    return story.Practice() ? new(Pal5MenuAction.Practice) : new(Pal5MenuAction.None, "unavailable");
                 switch (command)
                 {
                     case PauseAction.ToggleDialogue:

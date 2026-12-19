@@ -76,6 +76,12 @@ internal sealed class Pal5EffectView : IDisposable
         return text.ToString();
     }
 
+    public void HideAll()
+    {
+        foreach (var effect in _runtime.Values)
+            foreach (var entry in effect.Entries) Hide(entry);
+    }
+
     public void Tick(Pal5ScriptContext context, float deltaTime)
     {
         _live.Clear();

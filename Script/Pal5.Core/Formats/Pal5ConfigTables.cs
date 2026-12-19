@@ -8,6 +8,9 @@ namespace Pal5.Core.Formats
     using System.Text.RegularExpressions;
     using Pal5.Core.Archive;
 
+    public sealed record Pal5Enemy(int Id, int ModelId, string Name, int Hp, Vector3 Scale);
+    public sealed record Pal5Team(int Id, int[] Members, uint Victory, uint Defeat, bool Boss);
+
     /// <summary>
     /// Small GBK config tables shipped under <c>Config/Data</c>: NPC id to
     /// model/name, dialogue strings, audio path lists and terrain texture ids.
@@ -18,7 +21,10 @@ namespace Pal5.Core.Formats
         private static readonly Regex IdRegex = new(@"\bid=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex NumberRegex = new(@"编号=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex BattleEndRegex = new(@"\s结束脚本=""(?<value>[^""]*)""", RegexOptions.Compiled);
-        private readonly Dictionary<int, uint> _battleEndScripts = new();
+        private readonly Dictionary<int, Pal5Team> _teams = new();
+        private readonly Dictionary<int, Pal5Enemy> _enemies = new();
+        public Pal5Team? BattleTeam(int id) => _teams.GetValueOrDefault(id);
+        public Pal5Enemy? Enemy(int id) => _enemies.GetValueOrDefault(id);
         private static readonly Regex NpcModelRegex = new(@"模型id=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex NpcIdleRegex = new(@"默认动作=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex ScaleX = new(@"x缩放=""(?<value>[^""]*)""", RegexOptions.Compiled);
@@ -60,7 +66,7 @@ namespace Pal5.Core.Formats
             tables.LoadScriptStrings(vfs);
             tables.LoadMapNames(vfs);
             tables.LoadQuestHints(vfs);
-            tables.LoadBattleEnds(vfs);
+            tables.LoadBattles(vfs);
             tables.LoadPathList(vfs, "/Config/Data/music.lst", tables.MusicPaths);
             tables.LoadPathList(vfs, "/Config/Data/sound.lst", tables.SoundPaths);
             tables.LoadTerrainTextures(vfs);
@@ -92,11 +98,7 @@ namespace Pal5.Core.Formats
             {
                 string attrs = row.Groups["attrs"].Value;
                 if (!TryAttribute(NumberRegex, attrs, out int id)) continue;
-                // Retail percentages include fractional values (e.g. 26.46).
-                float Scale(Regex key) => TryAttribute(key, attrs, out string raw) &&
-                    float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) &&
-                    float.IsFinite(value) && value > 0 ? value / 100f : 1f;
-                NpcScales[id] = new Vector3(Scale(ScaleX), Scale(ScaleY), Scale(ScaleZ));
+                NpcScales[id] = ReadScale(attrs);
                 if (TryAttribute(NpcIdleRegex, attrs, out int idle)) NpcIdleAnimations[id] = idle;
                 if (TryAttribute(NpcModelRegex, attrs, out int model)) NpcModels[id] = model;
                 if (TryAttribute(NpcScriptRegex, attrs, out int script) && script > 0) NpcScripts[id] = (uint)script;
@@ -134,18 +136,44 @@ namespace Pal5.Core.Formats
 
         public string? QuestHint(int id) => _questHints.TryGetValue(id, out var hint) ? hint : null;
 
-        internal uint BattleEnd(int team) => _battleEndScripts.GetValueOrDefault(team);
+        // Retail percentages include fractional values (e.g. 26.46).
+        private static Vector3 ReadScale(string attrs)
+        {
+            float Scale(Regex key) => TryAttribute(key, attrs, out string raw) &&
+                float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) &&
+                float.IsFinite(value) && value > 0 ? value / 100f : 1f;
+            return new(Scale(ScaleX), Scale(ScaleY), Scale(ScaleZ));
+        }
 
-        private void LoadBattleEnds(Pal5Vfs vfs)
+        private void LoadBattles(Pal5Vfs vfs)
         {
             const string path = "/Config/Data/mstteam.xml";
             if (!vfs.Exists(path)) return;
+            var members = new Regex(@"\s怪物[1-5]=""(?<id>\d+)""");
+            var defeat = new Regex(@"\s失败脚本=""(?<value>\d+)""");
             foreach (Match row in RowRegex.Matches(Pal5Gbk.Decode(vfs.ReadAllBytes(path))))
             {
                 string attrs = row.Groups["attrs"].Value;
-                if (TryAttribute(NumberRegex, attrs, out int team) &&
-                    TryAttribute(BattleEndRegex, attrs, out int script) && script > 0)
-                    _battleEndScripts[team] = (uint)script;
+                if (!TryAttribute(NumberRegex, attrs, out int team)) continue;
+                TryAttribute(BattleEndRegex, attrs, out int win);
+                TryAttribute(defeat, attrs, out int lose);
+                var ids = new List<int>(5);
+                foreach (Match m in members.Matches(attrs))
+                    if (int.TryParse(m.Groups["id"].Value, out int id) && id > 0) ids.Add(id);
+                _teams[team] = new(team, ids.ToArray(), (uint)Math.Max(0, win), (uint)Math.Max(0, lose),
+                    attrs.Contains("挑战=\"1\"", StringComparison.Ordinal));
+            }
+            const string monsters = "/Config/Data/msdata.xml";
+            if (!vfs.Exists(monsters)) return;
+            var health = new Regex(@"\shp=""(?<value>[^""]*)""");
+            foreach (Match row in RowRegex.Matches(Pal5Gbk.Decode(vfs.ReadAllBytes(monsters))))
+            {
+                string attrs = row.Groups["attrs"].Value;
+                if (!TryAttribute(NumberRegex, attrs, out int id) ||
+                    !TryAttribute(NpcModelRegex, attrs, out int model) || model <= 0) continue;
+                TryAttribute(health, attrs, out int hp);
+                TryAttribute(NpcNameRegex, attrs, out string name);
+                _enemies[id] = new(id, model, WebUtility.HtmlDecode(name), hp, ReadScale(attrs));
             }
         }
 

@@ -187,7 +187,9 @@ namespace Pal5.Core.Game
         private readonly LuaStack _results = new();
         private LuaState? _coroutine;
         private bool _disposed;
-        private uint _battleEnd;
+        private Pal5Team? _battle;
+        public Func<Pal5Team, bool>? BeginBattle { get; set; }
+        public bool AwaitingBattle { get; private set; }
         private bool _startingGame;
         private bool _mapScriptPending;
         private bool _mapScriptRunning;
@@ -358,7 +360,7 @@ namespace Pal5.Core.Game
         public IReadOnlySet<uint> ExecutedScripts => _executedScripts;
         /// <summary>Scripts invoked by another script through CallScript/Include.</summary>
         public IReadOnlySet<uint> NestedScripts => _nestedScripts;
-        public bool Finished => Context.Finished || _coroutine == null;
+        public bool Finished => !AwaitingBattle && (Context.Finished || _coroutine == null);
         /// <summary>
         /// True while the deferred map initialization script is the active
         /// coroutine. The frontend keeps the loading cover up for this one
@@ -370,6 +372,7 @@ namespace Pal5.Core.Game
 
         public void Update(float deltaSeconds)
         {
+            if (AwaitingBattle) return;
             Context.Update(deltaSeconds);
             if (_titleTimers != null && Error == null)
             {
@@ -407,25 +410,15 @@ namespace Pal5.Core.Game
                 {
                     _mapScriptRunning = false;
                     ReleaseCoroutine();
-                    // Finish the calling script's cleanup before resuming victory Lua.
-                    if (_battleEnd != 0)
+                    // Some callers remove prop weapons after battle.Begin. Let them
+                    // finish, then hold the handoff without keeping a Lua stack alive.
+                    if (_battle != null && !FastForward && BeginBattle?.Invoke(_battle) == true)
                     {
-                        uint next = _battleEnd;
-                        _battleEnd = 0;
-                        if (!StartScript(next)) throw new InvalidDataException($"Missing battle end script {next}");
+                        Context.ResetFinished();
+                        AwaitingBattle = true;
                         return;
                     }
-                    if (_mapScriptPending)
-                    {
-                        _mapScriptPending = false;
-                        uint setup = Context.MapScript;
-                        if (setup != 0 && StartScript(setup))
-                        {
-                            _mapScriptRunning = true;
-                            return;
-                        }
-                    }
-                    Context.MarkFinished();
+                    ContinueAfterScript(_battle?.Victory ?? 0);
                     return;
                 }
 
@@ -444,9 +437,39 @@ namespace Pal5.Core.Game
             }
         }
 
+        public void ResolveBattle(bool won)
+        {
+            if (!AwaitingBattle || _battle == null) throw new InvalidOperationException("No pending battle");
+            if (!won && _battle.Defeat == 0) throw new InvalidOperationException("This battle requires a retry");
+            AwaitingBattle = false;
+            ContinueAfterScript(won ? _battle.Victory : _battle.Defeat);
+        }
+
+        private void ContinueAfterScript(uint next)
+        {
+            _battle = null;
+            if (next != 0)
+            {
+                if (StartScript(next)) return;
+                Error = new InvalidDataException($"Missing battle end script {next}");
+            }
+            else if (_mapScriptPending)
+            {
+                _mapScriptPending = false;
+                uint setup = Context.MapScript;
+                if (setup != 0 && StartScript(setup))
+                {
+                    _mapScriptRunning = true;
+                    return;
+                }
+            }
+            Context.MarkFinished();
+        }
+
         /// <summary>Runs the whole story with no real-time waits (CLI/debug).</summary>
         public void RunToCompletion(int maxResumes = 200000)
         {
+            if (AwaitingBattle) throw new InvalidOperationException("Resolve the pending battle before fast-forwarding");
             FastForward = true;
             int guard = 0;
             while (!Finished && guard++ < maxResumes) Update(1f / 30f);
@@ -543,8 +566,7 @@ namespace Pal5.Core.Game
             void RegisterNumber(string ns, string name, Func<Arguments, double> handler) =>
                 Ns(ns)[name] = Number(handler);
 
-            // Skip combat, but preserve the authored post-battle sequence.
-            Register("battle", "Begin", a => _battleEnd = Context.Data.Config.BattleEnd((int)a.Number(1)));
+            Register("battle", "Begin", a => _battle = Context.Data.Config.BattleTeam((int)a.Number(1)));
             if (_titleTimers != null)
             {
                 // No completed save yet. Use the first of the authored dock
@@ -846,6 +868,7 @@ namespace Pal5.Core.Game
 
         public bool StartScript(uint scriptId, double[]? arguments = null)
         {
+            if (AwaitingBattle) return false;
             try
             {
                 if (!_timerCallbacks.TryGetValue(scriptId, out var function))
@@ -864,7 +887,7 @@ namespace Pal5.Core.Game
                 var next = _script.CreateCoroutine(function);
                 ReleaseCoroutine();
                 _mapScriptRunning = false;
-                _battleEnd = 0;
+                _battle = null;
                 _startingGame = scriptId == NewGameScriptId;
                 _coroutine = next;
                 Error = null;

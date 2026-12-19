@@ -1,0 +1,38 @@
+{
+  "root": { "type": "canvas", "children": [
+    { "type":"border", "anchor":"top_left", "position":[50,40], "size":[380,90], "cornerRadius":14, "color":[0.015,0.038,0.045,0.82],
+      "child":{"type":"canvas","children":[
+        {"type":"text","id":"hero","align":"left","position":[20,7],"size":[340,44],"fontSize":25,"color":[0.88,1,0.94,1]},
+        {"type":"progressbar","id":"hp","position":[20,59],"size":[340,13],"fillColor":[0.16,0.91,0.65,1]}
+      ]} },
+    { "type":"border", "anchor":"top_center", "position":[0,39], "size":[486,94], "cornerRadius":14, "color":[0.055,0.02,0.018,0.82],
+      "child":{"type":"canvas","children":[
+        {"type":"text","id":"target","position":[12,6],"size":[462,48],"fontSize":26,"color":[1,0.89,0.71,1]},
+        {"type":"progressbar","id":"enemy_hp","position":[21,61],"size":[444,13],"fillColor":[0.91,0.21,0.13,1]}
+      ]} },
+    { "type":"button","id":"battle_pause","anchor":"top_right","position":[-55,48],"size":[150,72],"text":"暂停","fontSize":25,
+      "normalColor":[0.05,0.066,0.084,0.68],"hoverColor":[0.16,0.23,0.26,0.92] },
+    { "type":"canvas","id":"warning","anchor":"top_center","position":[0,152],"size":[384,76],"children":[
+      {"type":"border","anchor":"full","cornerRadius":12,"color":[0.025,0.02,0.02,0.75]},
+      {"type":"text","id":"white","position":[0,2],"size":[384,49],"fontSize":26,"text":"普攻 · 可卸势","color":[0.92,0.98,1,1]},
+      {"type":"text","id":"red","position":[0,2],"size":[384,49],"fontSize":26,"text":"重击 · 可卸势","color":[1,0.28,0.21,1]},
+      {"type":"text","id":"yellow","position":[0,2],"size":[384,49],"fontSize":26,"text":"黄招 · 只能闪避","color":[1,0.76,0.08,1]},
+      {"type":"progressbar","id":"windup","position":[16,56],"size":[352,8],"fillColor":[1,0.83,0.53,1]}
+    ]},
+    {"type":"text","id":"focus","position":[-30,-20],"size":[60,48],"text":"◆","fontSize":21,"color":[1,0.84,0.41,1],"outlineSize":2,"outlineColor":[0.09,0.05,0.01,1]},
+    {"type":"text","id":"feedback","anchor":"top_center","position":[0,250],"size":[518,76],"fontSize":38,"color":[1,0.93,0.69,1],"outlineSize":3,"outlineColor":[0.06,0.03,0.02,1]},
+    {"type":"canvas","id":"actions","anchor":"bottom_right","position":[-60,-64],"size":[407,282],"children":[
+      {"type":"button","id":"battle_skill","position":[0,12],"size":[182,106],"text":"回风斩","fontSize":29,"normalColor":[0.05,0.26,0.27,0.82],"hoverColor":[0.12,0.45,0.42,0.93]},
+      {"type":"button","id":"battle_attack","position":[198,0],"size":[209,140],"text":"普攻","fontSize":33,"normalColor":[0.40,0.12,0.055,0.89],"hoverColor":[0.62,0.26,0.095,0.94]},
+      {"type":"button","id":"battle_dodge","position":[0,148],"size":[182,118],"text":"闪避","fontSize":29,"normalColor":[0.07,0.15,0.22,0.82],"hoverColor":[0.18,0.33,0.48,0.93]},
+      {"type":"button","id":"battle_parry","position":[210,158],"size":[187,106],"text":"卸势","fontSize":29,"normalColor":[0.28,0.16,0.075,0.82],"hoverColor":[0.49,0.32,0.17,0.93]}
+    ]},
+    {"type":"text","id":"keys","anchor":"bottom_center","position":[0,-42],"size":[772,46],"fontSize":21,"text":"WASD  移动     J  普攻     K  回风斩     空格  闪避     L  卸势","outlineSize":2,"outlineColor":[0,0,0,1]},
+    {"type":"border","id":"result","anchor":"center","size":[662,242],"color":[0.02,0.034,0.05,0.93],"cornerRadius":20,
+      "child":{"type":"canvas","children":[
+        {"type":"text","id":"result_text","position":[0,28],"size":[662,75],"fontSize":36,"color":[1,0.85,0.55,1]},
+        {"type":"button","id":"battle_resume","position":[54,128],"size":[260,80],"fontSize":27,"text":"继续","normalColor":[0.05,0.26,0.27,0.95]},
+        {"type":"button","id":"battle_leave","position":[348,128],"size":[260,80],"fontSize":27,"text":"结束切磋","normalColor":[0.24,0.13,0.09,0.95]}
+      ]}}
+  ] }
+}
