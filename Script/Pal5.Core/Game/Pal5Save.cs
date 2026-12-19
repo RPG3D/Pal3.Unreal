@@ -41,6 +41,14 @@ public sealed record Pal5Save(
             !float.IsFinite(Vector3.DistanceSquared(value.Eye, value.Look)) ||
             !float.IsFinite(value.WeatherSpeed) || !float.IsFinite(value.MusicVolume))
             throw new InvalidDataException("存档损坏、版本不兼容或游戏不匹配。");
+        // Deserialize into a new array, so the snapshot catalog and round-trip
+        // checks see the same corrected party as a restored game.
+        for (int i = 0; i < value.Players.Length; i++)
+        {
+            var actor = value.Players[i];
+            int model = data.Config.PartyModel(actor.Id, actor.Model);
+            if (model != actor.Model) value.Players[i] = actor with { Model = model };
+        }
         return value;
     }
 
@@ -175,7 +183,7 @@ public sealed partial class Pal5ScriptContext
         foreach (var g in save.Events) MapAddEvent(g.Center.X, g.Center.Y, g.Radius, g.Script, g.Arguments);
         foreach (var p in save.Players)
         {
-            var player = new Pal5PlayerState { ModelId = p.Model, Position = p.Position,
+            var player = new Pal5PlayerState { ModelId = Data.Config.PartyModel(p.Id, p.Model), Position = p.Position,
                 Facing = p.Facing, Visible = p.Visible, FormationOffset = p.Formation };
             _players.Add(p.Id, player);
             PlayAnimation(player, player.IdleAnimation);

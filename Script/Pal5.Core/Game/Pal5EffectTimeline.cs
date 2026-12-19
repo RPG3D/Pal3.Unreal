@@ -48,6 +48,9 @@ public sealed class Pal5EffectTimeline
         return Age < End;
     }
 
+    // Battle effects follow the fixed-step action clock, including pause and hit stop.
+    public void Seek(float seconds) => Age = float.IsFinite(seconds) ? Math.Max(0, seconds) : 0;
+
     public static bool ResolveOrigin(Pal5ScriptEffect source, IReadOnlyDictionary<int, Pal5NpcState> npcs,
         out Vector3 origin)
     {

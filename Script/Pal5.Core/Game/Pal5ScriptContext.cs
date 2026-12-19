@@ -22,6 +22,11 @@ namespace Pal5.Core.Game
         public int Animation = -1;
         public float AnimationTime;
         public float AnimationSpeed = 1f;
+        public Dictionary<int, int>? RefItems { get; internal set; }
+        public void AttachItem(int slot, int modelId)
+        {
+            if (modelId > 0) (RefItems ??= new())[slot] = modelId;
+        }
         public bool AnimationDone = true;
         internal Pal5AnimationBinding? Clip;
         /// <summary>False when the current animation id has no role-index clip
@@ -35,7 +40,6 @@ namespace Pal5.Core.Game
     {
         public int Handle { get; init; }
         public int NpcId { get; init; }
-        public Dictionary<int, int>? RefItems { get; internal set; }
         public Vector3? MoveTarget;
         /// <summary>Script speed multiplier from npc.SetSpeed (retail default 1).</summary>
         public float Speed = 1f;
@@ -160,20 +164,6 @@ namespace Pal5.Core.Game
         public IReadOnlyDictionary<int, Pal5NpcState> Npcs => _npcs;
         public IReadOnlyDictionary<int, Pal5PlayerState> Players => _players;
         public IReadOnlyList<Pal5ScriptEffect> ScriptEffects => _scriptEffects;
-
-        // Script-side player ids are party-slot bitmasks (p_id(n) = 2^(n-1)),
-        // while the actor model comes from the NPC config row for slot n.
-        // The original game's slots 1..4 happen to equal models 1/2/4/8; the
-        // prequel remaps them (slot 2 = Xia model 4, slot 5 = Xie model 11).
-        private int PlayerModelId(int slotId)
-        {
-            if (slotId > 0 && (slotId & (slotId - 1)) == 0)
-            {
-                int slot = System.Numerics.BitOperations.Log2((uint)slotId) + 1;
-                if (Data.Config.NpcModel(slot) is int model && model > 0) return model;
-            }
-            return slotId;
-        }
 
         /// <summary>Script id of the currently controlled party member.</summary>
         public int MainPlayerId => _players.ContainsKey(_mainPlayer)
@@ -415,7 +405,7 @@ namespace Pal5.Core.Game
         {
             int slot = (int)modelId;
             var position = new Vector3((float)x, Scene?.ActorHeightAt((float)x, (float)z) ?? 0f, (float)z);
-            var player = new Pal5PlayerState { ModelId = PlayerModelId(slot), Position = position };
+            var player = new Pal5PlayerState { ModelId = Data.Config.PartyModel(slot), Position = position };
             _players[slot] = player;
             _formationDirty = true;
             PlayAnimation(player, player.IdleAnimation);
@@ -855,7 +845,7 @@ namespace Pal5.Core.Game
 
             // Adding the selected player back can change MainPlayerId. Resolve
             // that first so the leader gets the exact Lua position.
-            var player = new Pal5PlayerState { ModelId = PlayerModelId(id) };
+            var player = new Pal5PlayerState { ModelId = Data.Config.PartyModel(id) };
             _players.Add(id, player);
             if (id != MainPlayerId) player.FormationOffset = FreeFormationOffset();
             float fx = (float)x + player.FormationOffset.X, fz = (float)z + player.FormationOffset.Z;
@@ -954,8 +944,7 @@ namespace Pal5.Core.Game
 
         public void NpcAddRefItem(double handle, double slot, double modelId)
         {
-            if (modelId > 0 && _npcs.TryGetValue((int)handle, out var npc))
-                (npc.RefItems ??= new())[(int)slot] = (int)modelId;
+            if (_npcs.TryGetValue((int)handle, out var npc)) npc.AttachItem((int)slot, (int)modelId);
         }
 
         public void NpcRemoveRefItem(double handle, double slot)

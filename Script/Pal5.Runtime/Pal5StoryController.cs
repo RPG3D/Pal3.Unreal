@@ -66,15 +66,20 @@ public sealed class Pal5StoryController : IDisposable
     {
         if (Battle is not { } battle) return;
         battle.Tick(dt, input);
-        if (battle.Won && battle.EndTime >= .95f) LeaveBattle();
+        if (battle.Won && battle.EndTime >= .95f || battle.Escaped && battle.EndTime >= .5f) LeaveBattle();
     }
 
     public bool LeaveBattle(bool skip = false)
     {
         if (Battle is not { } battle) return false;
-        if (!battle.Practice)
+        if (!battle.Practice && battle.Escaped)
         {
-            if (!skip && !battle.Won && !(battle.Hero.Dead && battle.Team.Defeat > 0)) return false;
+            Context.PlayerSetPos(battle.Hero.Point.X, battle.Hero.Point.Y);
+            Director.EscapeBattle();
+        }
+        else if (!battle.Practice)
+        {
+            if (!skip && !battle.Won && !(battle.Defeated && battle.Team.Defeat > 0)) return false;
             Director.ResolveBattle(skip || battle.Won);
         }
         Battle = null;

@@ -721,6 +721,8 @@ public partial class APal5Driver : AActor
                     .Concat([state.IdleAnimation, 200, 201, 202]);
                 if (_story?.Battle != null || context.Players.Values.Any(p => p.ModelId == state.ModelId))
                     actions = actions.Concat([1, 2, 3, 5, 6, 10, 11, 13, 14, 15, 25, 28, 101, 105, 106, 115]);
+                if (_data!.Profile == Pal5Profile.Original && modelId == _data.Config.PartyModel(2))
+                    actions = actions.Append(BattleSkill.SpiritSpin.Clip);
                 mesh = new Pal5ActorMesh(_data!, modelId, actions.Where(id => id >= 0).Distinct().ToArray(), _skins);
                 _actorMeshes.Add(modelId, mesh);
             }

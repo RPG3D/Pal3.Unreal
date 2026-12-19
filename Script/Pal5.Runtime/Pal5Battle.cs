@@ -6,8 +6,19 @@ namespace Pal5.Runtime;
 
 public enum BattleAction { None, Attack, Skill, Dodge, Parry }
 public enum BattlePhase { Idle, Run, Slash, Combo, Skill, Dodge, Parry, White, Red, Yellow, Hit, Broken, Dead }
-public enum BattleEvent { None, Swing, Skill, Dodge, Parry, Evaded, Deflected, Hit, Hurt, Won, Lost }
-public readonly record struct BattleInput(Vector2 Axis, BattleAction Action = BattleAction.None);
+public enum BattleEvent { None, Swing, Skill, Dodge, Parry, Evaded, Deflected, Hit, Hurt, Won, Lost, Relay, Exhausted, Whiff, Escaped }
+public enum DefenseMiss { None, Early, Late, Unparryable }
+public readonly record struct BattleInput(Vector2 Axis, BattleAction Action = BattleAction.None)
+{
+    // A render frame may deliver touch, keyboard and RC together, or there
+    // may be more than one input frame before the next fixed step.
+    public static BattleAction Prefer(BattleAction pending, BattleAction next) => next switch
+    {
+        BattleAction.Dodge or BattleAction.Parry => next,
+        BattleAction.Skill when pending is not (BattleAction.Dodge or BattleAction.Parry) => next,
+        _ => pending == BattleAction.None ? next : pending
+    };
+}
 
 // Actors here are detached from the Lua cast. A fight never moves the saved
 // party, changes an NPC handle, or fires a map trigger while dodging.
@@ -15,28 +26,38 @@ public sealed class BattleFighter
 {
     public Pal5PlayerState Pose { get; }
     public string Name { get; }
-    public int Health { get; internal set; }
-    public int MaxHealth { get; }
+    public BattleSkill Skill { get; }
+    public string SkillName => Skill.Name;
+    public BattleSkill? ActiveAttack { get; private set; }
+    internal BattleAbilitySystem Abilities { get; }
+    public int Health => Abilities.Attributes.Health;
+    public int MaxHealth => Abilities.Attributes.MaxHealth;
+    public bool IsBoss { get; init; }
+    public bool Enraged => IsBoss && !Dead && Health * 2 <= MaxHealth;
     public float Radius { get; }
     public Vector2 Point => new(Pose.Position.X, Pose.Position.Z);
     public BattlePhase Phase { get; private set; }
-    public bool Windup => !Impacted && Phase is BattlePhase.White or BattlePhase.Red or BattlePhase.Yellow;
+    public bool Windup => !Impacted && ActiveAttack is { EnemyAttack: true };
     public float Time { get; private set; }
     public float Duration { get; private set; }
-    public float Impact { get; private set; }
-    public float Warning => Windup ? Math.Clamp(Time / Impact, 0, 1) : 0;
+    public float Impact => ActiveAttack is { } a ? a.Impact + a.ExtraWindup : 0;
+    public float Warning => Windup ? Math.Clamp(ActiveAttack!.AnimationTime(Time) / ActiveAttack.Impact, 0, 1) : 0;
+    public bool DefenseWindow => Warning is >= BattleSkill.WindowStart and <= BattleSkill.WindowEnd;
     public bool Free => Phase is BattlePhase.Idle or BattlePhase.Run;
     public bool Dead => Health == 0;
+    public bool HitByLastStrike { get; internal set; }
     internal bool Impacted { get; private set; }
     private readonly Pal5RoleIndex _index;
     private readonly int[] _clips = new int[Enum.GetValues<BattlePhase>().Length];
 
-    internal BattleFighter(Pal5RoleIndex index, int model, string name, Vector3 scale, int hp, float radius)
+    internal BattleFighter(Pal5RoleIndex index, int model, string name, Vector3 scale, int hp, float radius,
+        BattleSkill? skill = null)
     {
         _index = index;
         Pose = new Pal5PlayerState { ModelId = model, Scale = scale };
         Name = name;
-        Health = MaxHealth = hp;
+        Skill = skill ?? BattleSkill.Whirlwind;
+        Abilities = new(hp);
         Radius = radius;
         int Pick(params int[] ids)
         {
@@ -48,7 +69,7 @@ public sealed class BattleFighter
         _clips[(int)BattlePhase.Run] = Pick(202, 201, 3, 4);
         _clips[(int)BattlePhase.Slash] = Pick(5, 105, 10);
         _clips[(int)BattlePhase.Combo] = Pick(6, 106, 5);
-        _clips[(int)BattlePhase.Skill] = Pick(10, 110, 15, 5);
+        _clips[(int)BattlePhase.Skill] = Pick(Skill.Clip, 10, 110, 15, 5);
         _clips[(int)BattlePhase.Dodge] = Pick(14, 3, 201);
         _clips[(int)BattlePhase.Parry] = Pick(13, 113, 2);
         _clips[(int)BattlePhase.White] = Pick(5, 105, 6);
@@ -60,13 +81,19 @@ public sealed class BattleFighter
         Set(BattlePhase.Idle);
     }
 
-    internal void Set(BattlePhase phase, float duration = 0, float impact = 0)
+    internal void Use(BattleSkill attack)
+    {
+        Set(attack.Phase, attack.Duration + attack.ExtraWindup);
+        ActiveAttack = attack;
+    }
+
+    internal void Set(BattlePhase phase, float duration = 0)
     {
         if (phase == Phase && Free && Pose.Animation >= 0) return;
         Phase = phase;
         Time = 0;
         Duration = duration;
-        Impact = impact;
+        ActiveAttack = null;
         Impacted = false;
         Pose.Animation = _clips[(int)phase];
         Pose.AnimationTime = _index.Animation((uint)Pose.ModelId, Pose.Animation)?.Start ?? 0;
@@ -78,8 +105,8 @@ public sealed class BattleFighter
         if (_index.Animation((uint)Pose.ModelId, Pose.Animation) is { } clip && clip.End > clip.Start)
         {
             float span = clip.End - clip.Start;
-            Pose.AnimationTime = clip.Start + (Free ? Time * clip.Speed % span
-                : Math.Min(Time / Duration, 0.999f) * span);
+            float progress = ActiveAttack is { } a ? a.AnimationTime(Time) / a.Duration : Free ? 0 : Time / Duration;
+            Pose.AnimationTime = clip.Start + (Free ? Time * clip.Speed % span : Math.Min(progress, .999f) * span);
         }
         if (Dead) return false;
         if (Impact > 0 && !Impacted && Time >= Impact)
@@ -99,49 +126,91 @@ public sealed class Pal5Battle
 {
     public Pal5Team Team { get; }
     public bool Practice { get; }
-    public BattleFighter Hero { get; }
+    private readonly List<BattleFighter> _party = [];
+    private readonly Dictionary<int, Pal5PlayerState> _poses = new();
+    private int _active;
+    public BattleFighter Hero => _party[_active];
+    public int Reserves => _party.Count - _active - 1;
     public IReadOnlyList<BattleFighter> Enemies { get; }
-    public IReadOnlyDictionary<int, Pal5PlayerState> Poses { get; }
+    public IReadOnlyDictionary<int, Pal5PlayerState> Poses => _poses;
     public BattleFighter Target { get; private set; }
     public BattleFighter? Threat => _attacker is { Windup: true } ? _attacker : null;
     public Vector2 Forward { get; private set; }
-    public float SkillCooldown { get; private set; }
-    public float DodgeCooldown { get; private set; }
-    public float ParryCooldown { get; private set; }
+    private readonly BattleEffects _enemyCooldowns = new();
+    public float SkillCooldown => Hero.Abilities.Effects[BattleEffect.SkillCooldown];
+    public float RedCooldown => _enemyCooldowns[BattleEffect.RedCooldown];
+    public float YellowCooldown => _enemyCooldowns[BattleEffect.YellowCooldown];
+    public bool SkillRefreshed => Hero.Phase == BattlePhase.Skill && Hero.Abilities.Refreshed;
+    public bool BossRefreshed => Threat?.Abilities.Refreshed == true;
+    public const int MaxStamina = BattleAttributes.MaxStamina, DodgeCost = BattleAbilitySystem.DodgeCost;
+    public int Stamina => Hero.Abilities.Attributes.Stamina;
+    public float ParryCooldown => Hero.Abilities.Effects[BattleEffect.ParryLock];
+    public bool CanParry => ParryCooldown == 0 && !(Defense == BattleAction.Parry && Threat != null);
     public bool Won { get; private set; }
-    public bool Over => Hero.Dead || Won;
+    public bool Escaped { get; private set; }
+    public bool CanEscape => !Team.Boss && (Practice || Team.AllowsEscape);
+    public const float ArenaRadius = 640, ChaseRadius = 280, EscapeDistance = 220;
+    public float DistanceFromStart => Vector2.Distance(Hero.Point, Center);
+    private Vector2 Center => new(_origin.X, _origin.Z);
+    private float _away;
+    public bool Defeated => Hero.Dead && Reserves == 0;
+    public bool Over => Defeated || Won || Escaped;
+    public bool CanAct => !Hero.Dead && !Over;
+    public bool CanPursue => CanAct && Hero.Abilities.Effects.Has(BattleEffect.Pursuit) && (Hero.Free || Hero.Phase == BattlePhase.Dodge);
     public float EndTime { get; private set; }
     public int Remaining { get; private set; }
     public BattleEvent Feedback { get; private set; }
     public int Amount { get; private set; }
     public float FeedbackTime { get; private set; }
     public int Revision { get; private set; }
+    public BattleAction Defense { get; private set; }
+    public DefenseMiss Miss { get; private set; }
+    public int DamageTaken { get; private set; }
+    public float DamageAge { get; private set; }
     private readonly Pal5Scene _scene;
     private readonly Vector3 _origin;
     private readonly Vector2 _initialForward;
     private BattleFighter? _attacker;
-    private float _delay, _combo, _buffer, _accumulator;
+    private float _delay, _buffer, _accumulator;
+    private Vector2 _approachStart;
+    private float _approachTime;
     private int _turn;
+    private int _sequence;
     private Random _attackRandom = Random.Shared;
+    private Random _cooldownRandom = Random.Shared;
     private Vector2 _roll;
+    private bool _pursuing;
     private BattleAction _queued;
     private const float Step = 1f / 60;
     private float SpawnDistance => Team.Boss ? 148 : 118;
 
     private Pal5Battle(Pal5ScriptContext context, Pal5Team team, Pal5PlayerState player,
-        List<BattleFighter> enemies, bool practice)
+        List<BattleFighter> enemies, BossBalance balance, bool practice)
     {
         _scene = context.Scene!;
         Team = team;
         Practice = practice;
         var index = context.Data.RoleIndex;
-        string name = context.Data.Config.NpcName(BitOperations.Log2((uint)context.MainPlayerId) + 1) ?? "主角";
-        Hero = new(index, player.ModelId, name, player.Scale, 100, 12);
+        // Lua hides the entire party during some encounters. Membership, not
+        // visibility or the staged NPC cast, decides who may take over.
+        int leader = context.MainPlayerId;
+        var party = context.Players.Where(p => p.Key == leader ||
+            (BitOperations.IsPow2(p.Key) && index.Find((uint)p.Value.ModelId) != null))
+            .OrderBy(p => p.Key == leader ? 0 : p.Key).ToArray();
+        int memberLife = balance.MemberLife(party.Length);
+        foreach (var (slot, member) in party)
+        {
+            var role = context.Data.Config.PartyMember(slot);
+            string name = role is { Name.Length: > 0 } ? role.Name : "主角";
+            bool yurou = context.Data.Profile == Pal5Profile.Original && slot == 2;
+            var ally = new BattleFighter(index, member.ModelId, name, member.Scale, memberLife, 12,
+                yurou ? BattleSkill.SpiritSpin : BattleSkill.Whirlwind);
+            if (yurou && role != null) ally.Pose.AttachItem('1', role.WeaponModel);
+            _party.Add(ally);
+        }
         Enemies = enemies;
         Target = enemies[0];
-        var poses = new Dictionary<int, Pal5PlayerState> { [0] = Hero.Pose };
-        for (int i = 0; i < enemies.Count; ++i) poses.Add(i + 1, enemies[i].Pose);
-        Poses = poses;
+        for (int i = 0; i < enemies.Count; ++i) _poses.Add(i + 1, enemies[i].Pose);
         var staged = !practice && !player.Visible ? StagedStart(context, player) : null;
         _origin = staged?.Origin ?? player.Position;
         if (!staged.HasValue) _origin.Y = _scene.ActorHeightAt(_origin.X, _origin.Z);
@@ -222,15 +291,19 @@ public sealed class Pal5Battle
         if (context.Scene == null || !context.Players.TryGetValue(context.MainPlayerId, out var player) ||
             player.ModelId <= 0 || team.Members.Length == 0) return null;
         List<BattleFighter> enemies = [];
+        var balance = team.Boss
+            ? BossBalance.From(team.Members.Select(id => context.Data.Config.Enemy(id)?.Hp ?? 0).ToArray())
+            : default;
         foreach (int id in team.Members)
         {
             if (context.Data.Config.Enemy(id) is not { } row ||
                 context.Data.RoleIndex.Find((uint)row.ModelId) == null) return null;
-            int hp = Math.Clamp((int)(MathF.Sqrt(Math.Max(1, row.Hp)) * 8), 66, team.Boss ? 720 : 240);
+            int bossLife = balance.Life(row.Hp);
+            int hp = bossLife > 0 ? bossLife : Math.Clamp((int)(MathF.Sqrt(Math.Max(1, row.Hp)) * 8), 66, team.Boss ? 720 : 240);
             float radius = Math.Clamp(row.Scale.X * (team.Boss && team.Members.Length == 1 ? 16 : 9), 12, 42);
-            enemies.Add(new(context.Data.RoleIndex, row.ModelId, row.Name, row.Scale, hp, radius));
+            enemies.Add(new(context.Data.RoleIndex, row.ModelId, row.Name, row.Scale, hp, radius) { IsBoss = bossLife > 0 });
         }
-        return new(context, team, player, enemies, practice);
+        return new(context, team, player, enemies, balance, practice);
     }
 
     public void Reset() => Reset(null);
@@ -238,15 +311,15 @@ public sealed class Pal5Battle
     // A seed lets the CLI replay the same fight at different frame rates.
     public void Reset(int? seed)
     {
-        Hero.Pose.Position = _origin;
-        Hero.Health = Hero.MaxHealth;
-        Hero.Set(BattlePhase.Idle);
-        Hero.Pose.Facing = Forward = _initialForward;
+        foreach (var ally in _party) ally.Abilities.Reset();
+        Forward = _initialForward;
+        EnterHero(0, _origin, Forward);
         Remaining = Enemies.Count;
         for (int i = 0; i < Remaining; i++)
         {
             var e = Enemies[i];
-            e.Health = e.MaxHealth;
+            e.Abilities.Reset();
+            e.HitByLastStrike = false;
             e.Set(BattlePhase.Idle);
             e.Pose.Visible = true;
             // Fan out on reachable ground; do not teleport through a wall.
@@ -269,25 +342,41 @@ public sealed class Pal5Battle
         }
         Target = Enemies[Enemies.Count / 2];
         Hero.Pose.Facing = Direction(Target.Point - Hero.Point, Forward);
-        _queued = BattleAction.None;
         _turn = Enemies.Count / 2;
         _attackRandom = seed.HasValue ? new Random(seed.Value) : Random.Shared;
+        _cooldownRandom = seed.HasValue ? new Random(seed.Value ^ 0x5A17) : Random.Shared;
+        _enemyCooldowns.Clear();
+        _sequence = 0;
+        _accumulator = EndTime = 0;
+        Won = Escaped = false;
+        Signal(BattleEvent.None);
+    }
+
+    private void EnterHero(int index, Vector3 position, Vector2 facing)
+    {
+        _active = index;
+        _poses[0] = Hero.Pose;
+        Hero.Pose.Position = position;
+        Hero.Pose.Facing = facing;
+        Hero.Set(BattlePhase.Idle);
+        _queued = BattleAction.None;
+        Defense = BattleAction.None;
+        Miss = DefenseMiss.None;
+        DamageTaken = 0;
         _attacker = null;
         _delay = .85f;
-        _buffer = _combo = _accumulator = EndTime = FeedbackTime = 0;
-        DodgeCooldown = ParryCooldown = SkillCooldown = 0;
-        Won = false;
-        Signal(BattleEvent.None);
+        _away = _buffer = 0;
+        _pursuing = false;
     }
 
     public void Tick(float dt, BattleInput input)
     {
         if (!float.IsFinite(dt) || dt <= 0) return;
-        // A held basic attack must not crowd out a queued defensive tap.
-        if (input.Action != BattleAction.None && (input.Action != BattleAction.Attack || _queued == BattleAction.None))
+        var action = BattleInput.Prefer(_queued, input.Action);
+        if (CanAct && action != _queued)
         {
-            _queued = input.Action;
-            _buffer = .18f;
+            _queued = action;
+            _buffer = CanPursue && action is (BattleAction.Attack or BattleAction.Skill) ? .32f : .18f;
         }
         _accumulator += Math.Min(dt, .25f);
         while (_accumulator >= Step)
@@ -300,23 +389,37 @@ public sealed class Pal5Battle
     private void Simulate(Vector2 axis)
     {
         FeedbackTime += Step;
+        DamageAge += Step;
+        if (Hero.Dead && !Defeated)
+        {
+            Hero.Advance(Step);
+            if (Hero.Time >= Hero.Duration)
+            {
+                EnterHero(_active + 1, Hero.Pose.Position, Direction(Target.Point - Hero.Point, Forward));
+                Signal(BattleEvent.Relay);
+            }
+            return;
+        }
         if (Over)
         {
             EndTime += Step;
-            if (Hero.Dead) Hero.Advance(Step);
+            // Finish the winning pose and its effects without resolving any
+            // more impacts, movement, inputs or ability timers.
+            Hero.Advance(Step);
             foreach (var e in Enemies) if (e.Dead) e.Advance(Step);
             return;
         }
-        SkillCooldown = Math.Max(0, SkillCooldown - Step);
-        ParryCooldown = Math.Max(0, ParryCooldown - Step);
-        DodgeCooldown = Math.Max(0, DodgeCooldown - Step);
-        _combo -= Step;
+        Hero.Abilities.Advance(Step);
+        _enemyCooldowns.Advance(Step);
+        foreach (var enemy in Enemies) enemy.Abilities.Advance(Step);
         Target = _attacker is { Dead: false } ? _attacker : Nearest();
         var dir = Direction(Target.Point - Hero.Point, Forward);
         float angle = MathF.Atan2(Forward.X * dir.Y - Forward.Y * dir.X, Vector2.Dot(Forward, dir));
         Forward = Vector2.Transform(Forward, Matrix3x2.CreateRotation(Math.Clamp(angle, -Step * 3, Step * 3)));
         if (axis.LengthSquared() > 1) axis = Vector2.Normalize(axis);
         var move = new Vector2(-Forward.Y, Forward.X) * axis.X + Forward * axis.Y;
+        // Defense commits before Advance can cross the impact frame. Set
+        // clears the pending attack, but never rolls back an earlier Strike.
         HandleInput(move);
         if (Hero.Phase == BattlePhase.Dodge && Hero.Time < .32f)
             Move(Hero, _roll * (245 * Step));
@@ -326,10 +429,10 @@ public sealed class Pal5Battle
             Hero.Pose.Facing = Direction(move, dir);
             Move(Hero, move * (134 * Step));
         }
-        else if (!Hero.Impacted && Hero.Phase is BattlePhase.Slash or BattlePhase.Combo or BattlePhase.Skill)
+        else if (!Hero.Impacted && Hero.ActiveAttack is { Area: not BattleArea.All })
         {
             float distance = Vector2.Distance(Target.Point, Hero.Point) - Target.Radius - Hero.Radius;
-            if (distance > 6) Move(Hero, Hero.Pose.Facing * Math.Min(distance - 6, 174 * Step));
+            if (distance > 6) Move(Hero, Hero.Pose.Facing * Math.Min(distance - 6, (_pursuing ? 340 : 174) * Step));
         }
         if (Hero.Advance(Step)) Strike();
         if (Won) return;
@@ -340,44 +443,77 @@ public sealed class Pal5Battle
             if (e.Dead && e.Time > .9f) e.Pose.Visible = false;
         }
         Separate();
+        if (CanEscape && !Hero.Dead) CheckRetreat();
+    }
+
+    private void CheckRetreat()
+    {
+        // A monster at the leash cannot initiate a strike past this radius.
+        // Don't leave a band where ranged attacks are safe indefinitely.
+        float fromStart = Vector2.DistanceSquared(Hero.Point, Center);
+        foreach (var enemy in Enemies)
+        {
+            if (enemy.Dead) continue;
+            float limit = ChaseRadius + AttackDistance(enemy);
+            if (enemy.Windup || (fromStart <= limit * limit &&
+                Vector2.DistanceSquared(Hero.Point, enemy.Point) <= EscapeDistance * EscapeDistance))
+            {
+                _away = 0;
+                return;
+            }
+        }
+        _away += Step;
+        if (_away < .5f) return;
+        Escaped = true;
+        _attacker = null;
+        Hero.Set(BattlePhase.Idle);
+        Signal(BattleEvent.Escaped);
     }
 
     private void HandleInput(Vector2 move)
     {
         if (_queued == BattleAction.None) return;
         if ((_buffer -= Step) < 0) { _queued = BattleAction.None; return; }
-        bool canCancel = Hero.Free || Hero.Phase is BattlePhase.Slash or BattlePhase.Combo or BattlePhase.Skill;
-        if (!canCancel) return;
+        // Only attacks may wait in the buffer. A defensive tap is judged at
+        // the displayed progress before advancing the next fixed step.
+        var action = _queued;
+        if (action is BattleAction.Dodge or BattleAction.Parry) _queued = BattleAction.None;
+        // A timed dodge can flow into an attack as soon as the roll stops moving.
+        bool canAttack = Hero.Free || (CanPursue && Hero.Time >= .32f);
+        bool canDefend = Hero.Free || Hero.ActiveAttack != null;
+        if (!canDefend && action is (BattleAction.Dodge or BattleAction.Parry)) return;
         var toTarget = Direction(Target.Point - Hero.Point, Forward);
-        if (_queued == BattleAction.Dodge && DodgeCooldown <= 0)
+        if (action == BattleAction.Dodge)
         {
+            if (!Hero.Abilities.TryCommit(BattlePhase.Dodge, _cooldownRandom))
+            {
+                Signal(BattleEvent.Exhausted);
+                return;
+            }
+            CommitDefense(action);
             _roll = Direction(move, -toTarget);
             Hero.Pose.Facing = -_roll;
             Hero.Set(BattlePhase.Dodge, .50f);
-            DodgeCooldown = .76f;
             Signal(BattleEvent.Dodge);
         }
-        else if (_queued == BattleAction.Parry && ParryCooldown <= 0)
+        else if (action == BattleAction.Parry && CanParry && Hero.Abilities.TryCommit(BattlePhase.Parry, _cooldownRandom))
         {
+            // A whiff starts the penalty now. A committed parry resolves at impact.
+            bool committed = CommitDefense(action);
+            if (!committed) Hero.Abilities.MissParry();
             Hero.Pose.Facing = toTarget;
             Hero.Set(BattlePhase.Parry, .46f);
-            ParryCooldown = .60f;
-            Signal(BattleEvent.Parry);
+            Signal(committed ? BattleEvent.Parry : BattleEvent.Whiff);
         }
-        else if (_queued == BattleAction.Skill && SkillCooldown <= 0 && Hero.Free)
+        else if (canAttack && action is (BattleAction.Attack or BattleAction.Skill))
         {
+            var attack = action == BattleAction.Skill ? Hero.Skill : Hero.Abilities.BasicAttack;
+            bool pursuit = CanPursue;
+            if (!Hero.Abilities.TryCommit(attack.Phase, _cooldownRandom)) return;
+            _pursuing = pursuit;
             Hero.Pose.Facing = toTarget;
-            Hero.Set(BattlePhase.Skill, .86f, .39f);
-            SkillCooldown = 4;
-            Signal(BattleEvent.Skill);
-        }
-        else if (_queued == BattleAction.Attack && Hero.Free)
-        {
-            bool second = _combo > 0;
-            _combo = second ? 0 : 1.04f;
-            Hero.Pose.Facing = toTarget;
-            Hero.Set(second ? BattlePhase.Combo : BattlePhase.Slash, second ? .54f : .45f, .21f);
-            Signal(BattleEvent.Swing);
+            Hero.Use(attack);
+            Signal(action == BattleAction.Skill ? BattleEvent.Skill : BattleEvent.Swing);
         }
         else return;
         _queued = BattleAction.None;
@@ -385,19 +521,14 @@ public sealed class Pal5Battle
 
     private void Strike()
     {
-        bool skill = Hero.Phase == BattlePhase.Skill;
+        var attack = Hero.ActiveAttack!;
         int sum = 0;
         foreach (var e in Enemies)
         {
-            if (e.Dead) continue;
-            var delta = e.Point - Hero.Point;
-            if (delta.Length() > e.Radius + (skill ? 111 : 58) ||
-                (!skill && Vector2.Dot(Direction(delta, Hero.Pose.Facing), Hero.Pose.Facing) < .32f)) continue;
-            int damage = skill ? 58 : Hero.Phase == BattlePhase.Combo ? 28 : 20;
-            if (e.Phase == BattlePhase.Broken) damage *= 2;
-            damage = Math.Min(e.Health, damage);
-            e.Health -= damage;
-            sum += damage;
+            e.HitByLastStrike = false;
+            if (e.Dead || !attack.Covers(Hero, e)) continue;
+            e.HitByLastStrike = true;
+            sum += e.Abilities.TakeDamage(attack.Damage);
             if (e.Dead)
             {
                 e.Set(BattlePhase.Dead, .8f);
@@ -409,35 +540,68 @@ public sealed class Pal5Battle
         if (sum > 0) Signal(Won ? BattleEvent.Won : BattleEvent.Hit, sum);
     }
 
+    private static float AttackDistance(BattleFighter enemy) => enemy.Radius + 45;
+
+    private void AssignAttacker()
+    {
+        if (_attacker is { Dead: true }) _attacker = null;
+        if (_delay > 0 || _attacker is { Windup: true }) return;
+
+        // A wall or another monster can block the current approach. Ignore
+        // small separation jitter, and never transfer a telegraphed attack.
+        if (_attacker is { } current)
+        {
+            if (Remaining <= 1) return;
+            _approachTime += Step;
+            if (_approachTime < .75f) return;
+            // Compare both positions to the same target point. A player
+            // running away can increase the gap even during a healthy chase.
+            float distance = Vector2.Distance(current.Point, Hero.Point);
+            if (distance <= AttackDistance(current) || Vector2.Distance(_approachStart, Hero.Point) - distance > 4)
+            {
+                _approachStart = current.Point;
+                _approachTime = 0;
+                return;
+            }
+            _attacker = null;
+        }
+
+        // Keep round-robin order within each group: in reach first, then
+        // approaching. The cursor advances only for the selected fighter.
+        int pick = -1;
+        for (int i = 0; i < Enemies.Count; ++i)
+        {
+            int index = (_turn + i) % Enemies.Count;
+            var candidate = Enemies[index];
+            if (!candidate.Free || candidate.Dead) continue;
+            if (pick < 0) pick = index;
+            if (Vector2.Distance(candidate.Point, Hero.Point) > AttackDistance(candidate)) continue;
+            pick = index;
+            break;
+        }
+        if (pick < 0) return;
+        Target = _attacker = Enemies[pick];
+        _turn = (pick + 1) % Enemies.Count;
+        _approachStart = _attacker.Point;
+        _approachTime = 0;
+    }
+
     private void EnemyTurn()
     {
         _delay -= Step;
-        if (_attacker is { Dead: true }) _attacker = null;
-        if (_attacker == null && _delay <= 0)
-        {
-            for (int i = 0; i < Enemies.Count; ++i)
-            {
-                var candidate = Enemies[_turn++ % Enemies.Count];
-                if (candidate.Free) { _attacker = candidate; break; }
-            }
-        }
+        AssignAttacker();
         foreach (var e in Enemies)
         {
             if (e.Dead || !e.Free) continue;
             var delta = Hero.Point - e.Point;
             e.Pose.Facing = Direction(delta, e.Pose.Facing);
-            float reach = e.Radius + 45;
+            float reach = AttackDistance(e);
             if (e == _attacker && delta.Length() <= reach)
             {
                 // Roll once when the attack starts, never while approaching or telegraphing.
-                BattlePhase kind = _attackRandom.Next(100) switch
-                {
-                    < 15 => BattlePhase.Yellow,
-                    < 50 => BattlePhase.Red,
-                    _ => BattlePhase.White
-                };
-                float windup = kind switch { BattlePhase.Yellow => .96f, BattlePhase.Red => .62f, _ => .78f };
-                e.Set(kind, windup + .61f, windup);
+                Defense = BattleAction.None;
+                Miss = DefenseMiss.None;
+                e.Use(e.Abilities.CommitEnemyAttack(_enemyCooldowns, _attackRandom, _cooldownRandom, e.IsBoss));
                 continue;
             }
             float remaining = delta.Length() - (e == _attacker ? reach - 4 : reach + 26);
@@ -446,37 +610,72 @@ public sealed class Pal5Battle
         }
     }
 
+    private bool CommitDefense(BattleAction action)
+    {
+        if (Threat is not { } enemy) return false;
+        // A roll may cross into the hit volume after the button press. Cover
+        // the pending strike through its impact tick, regardless of direction.
+        if (action == BattleAction.Dodge && enemy.DefenseWindow)
+            Hero.Abilities.ArmEvasion(enemy.Impact - enemy.Time + Step);
+        else if (!enemy.ActiveAttack!.Covers(enemy, Hero)) return false;
+        if (Defense == BattleAction.Parry && action == BattleAction.Dodge)
+            Hero.Abilities.MissParry();
+        Defense = action;
+        Miss = action == BattleAction.Parry && !enemy.ActiveAttack!.CanParry ? DefenseMiss.Unparryable :
+            enemy.DefenseWindow ? DefenseMiss.None :
+            enemy.Warning < BattleSkill.WindowStart ? DefenseMiss.Early : DefenseMiss.Late;
+        return true;
+    }
+
     private void Impact(BattleFighter e)
     {
         _attacker = null;
         _delay = Team.Boss ? .80f : .92f;
-        if (Hero.Phase == BattlePhase.Dodge && Hero.Time < .40f)
+        if (e.IsBoss)
+        {
+            // Leave a punish window after a pair, then use triples after half HP.
+            if (++_sequence >= (e.Enraged ? 3 : 2))
+            {
+                _sequence = 0;
+                _delay = 1.65f;
+            }
+            else _delay = e.Enraged ? .65f : .95f;
+        }
+        // Walking out of reach still works. Once committed in range, the tap
+        // decides this attack, independent of roll distance or animation length.
+        var attack = e.ActiveAttack!;
+        if (Defense == BattleAction.None && !attack.Covers(e, Hero)) return;
+        if (Defense == BattleAction.Dodge && Hero.Abilities.TryEvade())
         {
             Signal(BattleEvent.Evaded);
             return;
         }
-        var delta = Hero.Point - e.Point;
-        if (delta.Length() > e.Radius + (e.Phase == BattlePhase.Yellow ? 101 : 72) ||
-            (e.Phase != BattlePhase.Yellow && Vector2.Dot(Direction(delta, e.Pose.Facing), e.Pose.Facing) < .25f)) return;
-        if (Hero.Phase == BattlePhase.Parry && Hero.Time < .28f && e.Phase != BattlePhase.Yellow)
+        if (Defense == BattleAction.Parry && Miss == DefenseMiss.None)
         {
-            e.Set(BattlePhase.Broken, 1.32f);
+            Hero.Abilities.OnDeflect(e.Abilities);
+            e.Set(BattlePhase.Broken, e.Abilities.Effects[BattleEffect.Vulnerable]);
             Hero.Set(BattlePhase.Idle);
             Signal(BattleEvent.Deflected);
             return;
         }
-        int damage = Math.Min(Hero.Health, e.Phase switch { BattlePhase.Yellow => 27, BattlePhase.Red => 22, _ => 15 });
-        Hero.Health -= damage;
+        if (Defense == BattleAction.Parry) Hero.Abilities.MissParry();
+        int damage = Hero.Abilities.TakeDamage(attack.Damage);
+        DamageTaken = damage;
+        DamageAge = 0;
         Hero.Set(Hero.Dead ? BattlePhase.Dead : BattlePhase.Hit, Hero.Dead ? .9f : .23f);
-        Signal(Hero.Dead ? BattleEvent.Lost : BattleEvent.Hurt, damage);
+        Signal(Defeated ? BattleEvent.Lost : BattleEvent.Hurt, damage);
     }
 
     private void Move(BattleFighter f, Vector2 delta)
     {
         if (delta == Vector2.Zero) return;
-        var offset = f.Point - new Vector2(_origin.X, _origin.Z) + delta;
-        if (offset.LengthSquared() > 320 * 320) delta += Vector2.Normalize(offset) * 320 - offset;
-        f.Pose.Position = _scene.MoveAndSlide(f.Pose.Position, delta);
+        float limit = CanEscape ? (f == Hero ? float.PositiveInfinity : ChaseRadius) : ArenaRadius;
+        var offset = f.Point - Center + delta;
+        if (offset.LengthSquared() > limit * limit) delta += Vector2.Normalize(offset) * limit - offset;
+        var next = _scene.MoveAndSlide(f.Pose.Position, delta);
+        // Sliding along a wall can redirect the clamped step out of the arena.
+        if (Vector2.DistanceSquared(new(next.X, next.Z), Center) <= limit * limit + 1)
+            f.Pose.Position = next;
     }
 
     private void Separate()
@@ -518,6 +717,10 @@ public sealed class Pal5Battle
 
     private void Signal(BattleEvent kind, int amount = 0)
     {
+        // The view polls once per frame. Starting a buffered counterattack can
+        // occur in the very same Tick as the parry and must not mask its cue.
+        if (FeedbackTime < .20f && Feedback is (BattleEvent.Deflected or BattleEvent.Evaded) &&
+            kind is (BattleEvent.Swing or BattleEvent.Skill or BattleEvent.Parry or BattleEvent.Dodge)) return;
         Feedback = kind;
         Amount = amount;
         FeedbackTime = 0;

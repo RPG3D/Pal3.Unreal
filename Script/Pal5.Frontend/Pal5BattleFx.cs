@@ -1,4 +1,5 @@
 using System.Numerics;
+using Pal5.Core.Game;
 using Pal5.Runtime;
 using UnrealSharp;
 using UnrealSharp.Core;
@@ -9,18 +10,21 @@ using UnrealSharp.SharpDemo;
 
 namespace ManagedSharpDemo;
 
-// Two reusable annuli. Only their transforms and tint change during play.
+// Reuse the warning and swing meshes and keep skill effects separate from Lua.
 internal sealed class Pal5BattleFx : IDisposable
 {
     private static readonly FName Tint = new("Tint");
     private readonly AActor _owner;
     private readonly UTexture2D _texture;
     private readonly Band _warning, _swing;
+    private readonly Pal5EffectView _skills;
+    private bool _spinning;
     private sealed record Band(UStaticMeshComponent Mesh, UMaterialInstanceDynamic Material);
 
-    public Pal5BattleFx(AActor owner)
+    public Pal5BattleFx(AActor owner, Pal5TextureCache textures, Pal5GameData data)
     {
         _owner = owner;
+        _skills = new(owner, textures, data);
         var pixels = new byte[64 * 64 * 4];
         for (int i = 0; i < 4096; i++)
         {
@@ -88,6 +92,22 @@ internal sealed class Pal5BattleFx : IDisposable
     public void Update(Pal5Battle b)
     {
         var hero = b.Hero;
+        bool spin = hero.Phase == BattlePhase.Skill && hero.Skill == BattleSkill.SpiritSpin;
+        if (spin)
+        {
+            // Retail chain 543 runs for nine seconds. Keep the caster's opening
+            // (542) and each target's impact (550) on our one-second action.
+            _skills.Sample(0, 542, hero.Pose.Position, hero.Time * 3, .48f);
+            if (hero.Time >= hero.Impact)
+                for (int i = 0; i < b.Enemies.Count; ++i)
+                {
+                    var victim = b.Enemies[i];
+                    if (victim.HitByLastStrike)
+                        _skills.Sample(i + 1, 550, victim.Pose.Position, hero.Time - hero.Impact);
+                }
+        }
+        else if (_spinning) _skills.HideAll();
+        _spinning = spin;
         if (b.Threat is { } e && !b.Over)
         {
             var tint = e.Phase switch
@@ -98,11 +118,11 @@ internal sealed class Pal5BattleFx : IDisposable
             };
             Place(_warning, e, e.Radius + 10 + 35 * (1 - e.Warning), 8 + 13 * e.Warning, 0, tint);
         }
-        else if (hero.Phase == BattlePhase.Skill && hero.Time < hero.Impact)
+        else if (!spin && hero.Phase == BattlePhase.Skill && hero.Time < hero.Impact)
             Place(_warning, hero, 28 + 85 * hero.Time / hero.Impact, 10, 0, new FLinearColor(.1f, 2.6f, 2, .9f));
         else _warning.Mesh.SetVisibility(false);
 
-        if (hero.Phase is BattlePhase.Slash or BattlePhase.Combo or BattlePhase.Skill)
+        if (!spin && hero.Phase is BattlePhase.Slash or BattlePhase.Combo or BattlePhase.Skill)
         {
             bool skill = hero.Phase == BattlePhase.Skill;
             float t = (hero.Time / hero.Duration - .2f) * 1.65f;
@@ -118,6 +138,7 @@ internal sealed class Pal5BattleFx : IDisposable
 
     public void Dispose()
     {
+        _skills.Dispose();
         _warning?.Mesh.DestroyComponent(_owner);
         _swing?.Mesh.DestroyComponent(_owner);
         UPal3AssetHelper.ReleaseTransientAsset(_texture);

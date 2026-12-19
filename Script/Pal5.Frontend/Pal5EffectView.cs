@@ -92,9 +92,7 @@ internal sealed class Pal5EffectView : IDisposable
             if (_finished.Contains(source.Serial)) continue;
             if (!_runtime.TryGetValue(source.Serial, out var effect))
             {
-                var timeline = new Pal5EffectTimeline(source.EffectId, context.Data.EffectTable.Find);
-                var entries = timeline.Entries.Select(e => new RuntimeEntry { ModelId = e.Component.Id }).ToList();
-                effect = new RuntimeEffect { Source = source, Entries = entries, Timeline = timeline };
+                effect = Create(source);
                 _runtime.Add(source.Serial, effect);
             }
             if (!effect.Timeline.Advance(deltaTime))
@@ -104,7 +102,8 @@ internal sealed class Pal5EffectView : IDisposable
                 _finished.Add(source.Serial);
                 continue;
             }
-            UpdateEffect(context, effect);
+            bool visible = Pal5EffectTimeline.ResolveOrigin(source, context.Npcs, out var origin);
+            UpdateEffect(effect, origin, visible);
         }
         _remove.Clear();
         foreach (int serial in _runtime.Keys)
@@ -117,10 +116,29 @@ internal sealed class Pal5EffectView : IDisposable
         _finished.IntersectWith(_live);
     }
 
-    private void UpdateEffect(Pal5ScriptContext context, RuntimeEffect effect)
+    private RuntimeEffect Create(Pal5ScriptEffect source)
+    {
+        var timeline = new Pal5EffectTimeline(source.EffectId, _data.EffectTable.Find);
+        var entries = timeline.Entries.Select(e => new RuntimeEntry { ModelId = e.Component.Id }).ToList();
+        return new RuntimeEffect { Source = source, Entries = entries, Timeline = timeline };
+    }
+
+    // A separate view owns the reusable combat slots. Never add temporary casts to Lua.
+    public void Sample(int slot, int effectId, Vector3 origin, float time, float scale = 1)
+    {
+        if (_runtime.TryGetValue(slot, out var effect) && effect.Source.EffectId != effectId)
+        {
+            DisposeRuntime(effect);
+            effect = null;
+        }
+        effect ??= _runtime[slot] = Create(new Pal5ScriptEffect { Serial = slot, EffectId = effectId, Scale = scale });
+        effect.Timeline.Seek(time);
+        UpdateEffect(effect, origin, true);
+    }
+
+    private void UpdateEffect(RuntimeEffect effect, Vector3 origin, bool visible)
     {
         var source = effect.Source;
-        bool visible = Pal5EffectTimeline.ResolveOrigin(source, context.Npcs, out var origin);
         for (int i = 0; i < effect.Entries.Count; ++i)
         {
             var entry = effect.Entries[i];

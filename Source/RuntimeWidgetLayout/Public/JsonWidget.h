@@ -60,7 +60,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "RuntimeWidgetLayout|Animation")
 	bool IsJsonAnimationActive(FName AnimationName) const;
 
-	/** Returns true once per click and stores the JSON element id in OutElementId. */
+	/** Pop the oldest pending id. JSON clickQueueSize defaults to 1 (latest click only). */
 	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout")
 	bool ConsumeClickedButton(FName& OutElementId);
 
@@ -108,7 +108,7 @@ public:
 		float U0 = 0.0f, float V0 = 0.0f, float U1 = 1.0f, float V1 = 1.0f);
 
 	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout")
-	FName GetLastClickedButton() const { return FName(*LastClickedId); }
+	FName GetLastClickedButton() const { return PendingClicks.IsEmpty() ? NAME_None : PendingClicks.Last(); }
 
 	/** Called by UJsonButton when the user clicks it. */
 	void NotifyButtonClicked(const FString& ElementId);
@@ -158,7 +158,11 @@ private:
 	TMap<FString, TObjectPtr<UWidget>> ElementsById;
 	TMap<FName, FString> KeyActions;
 
-	FString LastClickedId;
-	FString LastNotifiedId;
+	void QueueClick(const FString& ElementId, bool bMouseFallback);
+	void ClearClicks();
+	TArray<FName> PendingClicks;
+	FName LastNotifiedId;
+	uint8 ClickQueueSize = 1;
+	bool bLastMouseFallback = false;
 	double LastNotifySeconds = 0.0;
 };

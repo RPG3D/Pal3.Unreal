@@ -9,7 +9,14 @@ namespace Pal5.Core.Formats
     using Pal5.Core.Archive;
 
     public sealed record Pal5Enemy(int Id, int ModelId, string Name, int Hp, Vector3 Scale);
-    public sealed record Pal5Team(int Id, int[] Members, uint Victory, uint Defeat, bool Boss);
+    public sealed record Pal5PartyMember(int ModelId, string Name, int WeaponModel);
+    public sealed record Pal5Team(int Id, int[] Members, uint Victory, uint Defeat, bool Boss)
+    {
+        // Lua may consume a one-shot trigger before battle.Begin. Without a
+        // retreat continuation we must resolve its outcome before returning.
+        public bool AllowsEscape => !Boss && Victory == 0 && Defeat == 0 && EscapeRate > 0;
+        internal int EscapeRate { get; init; }
+    }
 
     /// <summary>
     /// Small GBK config tables shipped under <c>Config/Data</c>: NPC id to
@@ -23,6 +30,17 @@ namespace Pal5.Core.Formats
         private static readonly Regex BattleEndRegex = new(@"\s结束脚本=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private readonly Dictionary<int, Pal5Team> _teams = new();
         private readonly Dictionary<int, Pal5Enemy> _enemies = new();
+        private readonly Dictionary<int, Pal5PartyMember> _party = new();
+        public Pal5PartyMember? PartyMember(int slot) => _party.GetValueOrDefault(slot);
+
+        // Older saves used the ordinal NPC row as the party model. Repair
+        // only that default, preserving explicit variants and unknown slots.
+        public int PartyModel(int slot, int savedModel = 0)
+        {
+            int legacy = BitOperations.IsPow2(slot) ? NpcModel(BitOperations.Log2((uint)slot) + 1) ?? slot : slot;
+            if (savedModel > 0 && savedModel != legacy) return savedModel;
+            return PartyMember(slot)?.ModelId ?? legacy;
+        }
         public Pal5Team? BattleTeam(int id) => _teams.GetValueOrDefault(id);
         public Pal5Enemy? Enemy(int id) => _enemies.GetValueOrDefault(id);
         private static readonly Regex NpcModelRegex = new(@"模型id=""(?<value>[^""]*)""", RegexOptions.Compiled);
@@ -67,6 +85,7 @@ namespace Pal5.Core.Formats
             tables.LoadMapNames(vfs);
             tables.LoadQuestHints(vfs);
             tables.LoadBattles(vfs);
+            tables.LoadParty(vfs);
             tables.LoadPathList(vfs, "/Config/Data/music.lst", tables.MusicPaths);
             tables.LoadPathList(vfs, "/Config/Data/sound.lst", tables.SoundPaths);
             tables.LoadTerrainTextures(vfs);
@@ -145,12 +164,35 @@ namespace Pal5.Core.Formats
             return new(Scale(ScaleX), Scale(ScaleY), Scale(ScaleZ));
         }
 
+        // cdata is keyed by the party bit, not the NPC row or mesh ID.
+        private void LoadParty(Pal5Vfs vfs)
+        {
+            const string characters = "/Config/Data/cdata.xml", weapons = "/Config/Data/weapon.xml";
+            if (!vfs.Exists(characters)) return;
+            var item = new Regex(@"\s武器=""(?<value>\d+)""");
+            var models = new Dictionary<int, int>();
+            string weaponData = vfs.Exists(weapons) ? Pal5Gbk.Decode(vfs.ReadAllBytes(weapons)) : string.Empty;
+            foreach (Match row in RowRegex.Matches(weaponData))
+                if (TryAttribute(NumberRegex, row.Value, out int id) &&
+                    TryAttribute(NpcModelRegex, row.Value, out int model) && model > 0)
+                    models[id] = model;
+            foreach (Match row in RowRegex.Matches(Pal5Gbk.Decode(vfs.ReadAllBytes(characters))))
+            {
+                if (!TryAttribute(NumberRegex, row.Value, out int slot) || !BitOperations.IsPow2(slot) ||
+                    !TryAttribute(NpcModelRegex, row.Value, out int model) || model <= 0) continue;
+                TryAttribute(NpcNameRegex, row.Value, out string name);
+                TryAttribute(item, row.Value, out int weapon);
+                _party[slot] = new(model, WebUtility.HtmlDecode(name), models.GetValueOrDefault(weapon));
+            }
+        }
+
         private void LoadBattles(Pal5Vfs vfs)
         {
             const string path = "/Config/Data/mstteam.xml";
             if (!vfs.Exists(path)) return;
             var members = new Regex(@"\s怪物[1-5]=""(?<id>\d+)""");
             var defeat = new Regex(@"\s失败脚本=""(?<value>\d+)""");
+            var escape = new Regex(@"\s逃跑成功率=""(?<value>\d+)""");
             foreach (Match row in RowRegex.Matches(Pal5Gbk.Decode(vfs.ReadAllBytes(path))))
             {
                 string attrs = row.Groups["attrs"].Value;
@@ -160,8 +202,12 @@ namespace Pal5.Core.Formats
                 var ids = new List<int>(5);
                 foreach (Match m in members.Matches(attrs))
                     if (int.TryParse(m.Groups["id"].Value, out int id) && id > 0) ids.Add(id);
-                _teams[team] = new(team, ids.ToArray(), (uint)Math.Max(0, win), (uint)Math.Max(0, lose),
-                    attrs.Contains("挑战=\"1\"", StringComparison.Ordinal));
+                bool boss = attrs.Contains("挑战=\"1\"", StringComparison.Ordinal);
+                TryAttribute(escape, attrs, out int rate);
+                _teams[team] = new(team, ids.ToArray(), (uint)Math.Max(0, win), (uint)Math.Max(0, lose), boss)
+                {
+                    EscapeRate = rate
+                };
             }
             const string monsters = "/Config/Data/msdata.xml";
             if (!vfs.Exists(monsters)) return;

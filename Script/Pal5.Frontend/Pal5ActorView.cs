@@ -240,7 +240,7 @@ internal sealed class Pal5ActorView : IDisposable
             LogAnimationState(actor.Animation, clip, gpu: false);
             ApplyCpuPose(clip, actor.AnimationTime, ref stats);
         }
-        if (_props.Count != 0 || actor is Pal5NpcState { RefItems.Count: > 0 })
+        if (_props.Count != 0 || actor.RefItems is { Count: > 0 })
             UpdateProps(actor, loadClip);
         SetVisible(true);
         if (_scale != actor.Scale)
@@ -266,7 +266,7 @@ internal sealed class Pal5ActorView : IDisposable
 
     private void UpdateProps(Pal5ActorState actor, Func<uint, int, int, Pal4Animation?> loadClip)
     {
-        var items = (actor as Pal5NpcState)?.RefItems;
+        var items = actor.RefItems;
         foreach (var (slot, prop) in _props)
         {
             if (items != null && items.GetValueOrDefault(slot) == prop.Id) continue;

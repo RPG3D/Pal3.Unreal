@@ -349,8 +349,8 @@ bool URuntimeJsonWidget::BuildFromJson(const FString& Json)
 	JsonPlayer.Reset();
 	WidgetTree->RootWidget = nullptr;
 	ElementsById.Reset();
-	LastClickedId.Reset();
-	LastNotifiedId.Reset();
+	ClearClicks();
+	ClickQueueSize = static_cast<uint8>(FMath::Clamp(GetNumber(Document, TEXT("clickQueueSize"), 1.0), 1.0, 64.0));
 	KeyActions.Reset();
 	const TSharedPtr<FJsonObject>* KeyActionsObject = nullptr;
 	if (Document->TryGetObjectField(TEXT("keyActions"), KeyActionsObject) && KeyActionsObject && KeyActionsObject->IsValid())
@@ -619,16 +619,38 @@ FReply URuntimeJsonWidget::NativeOnPreviewKeyDown(const FGeometry& InGeometry, c
 
 void URuntimeJsonWidget::NotifyButtonClicked(const FString& ElementId)
 {
-	// A click can arrive twice: once from Slate's OnClicked and once from the
-	// NativeTick hit test (used when embedded PIE swallows Slate mouse events).
+	QueueClick(ElementId, false);
+}
+
+void URuntimeJsonWidget::ClearClicks()
+{
+	PendingClicks.Reset();
+	LastNotifiedId = NAME_None;
+	bLastMouseFallback = false;
+	LastNotifySeconds = 0.0;
+}
+
+void URuntimeJsonWidget::QueueClick(const FString& ElementId, bool bMouseFallback)
+{
+	if (ElementId.IsEmpty()) return;
+	const FName Id(*ElementId);
+	// Preserve legacy debounce for single-click layouts. In queued layouts
+	// only suppress duplicates between Slate and the PIE mouse fallback.
 	const double Now = FPlatformTime::Seconds();
-	if (ElementId == LastNotifiedId && Now - LastNotifySeconds < 0.25)
+	if (Id == LastNotifiedId && Now - LastNotifySeconds < 0.25 &&
+		(ClickQueueSize == 1 || bMouseFallback || bLastMouseFallback))
 	{
+		if (!bMouseFallback) bLastMouseFallback = false;
 		return;
 	}
-	LastNotifiedId = ElementId;
+	LastNotifiedId = Id;
+	bLastMouseFallback = bMouseFallback;
 	LastNotifySeconds = Now;
-	LastClickedId = ElementId;
+	if (PendingClicks.Num() >= ClickQueueSize)
+	{
+		PendingClicks.RemoveAt(0, 1, EAllowShrinking::No);
+	}
+	PendingClicks.Add(Id);
 	if (ShouldLogTouch())
 		FPlatformMisc::LowLevelOutputDebugStringf(TEXT("[JsonWidget] click %s"), *ElementId);
 }
@@ -654,7 +676,7 @@ void URuntimeJsonWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 		if (Button && IsActiveButton(Button) &&
 			Button->GetCachedGeometry().IsUnderLocation(CursorPosition))
 		{
-			NotifyButtonClicked(Pair.Key);
+			QueueClick(Pair.Key, true);
 			break;
 		}
 	}
@@ -663,12 +685,12 @@ void URuntimeJsonWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 bool URuntimeJsonWidget::ConsumeClickedButton(FName& OutElementId)
 {
 	OutElementId = NAME_None;
-	if (LastClickedId.IsEmpty())
+	if (PendingClicks.IsEmpty())
 	{
 		return false;
 	}
-	OutElementId = FName(*LastClickedId);
-	LastClickedId.Reset();
+	OutElementId = PendingClicks[0];
+	PendingClicks.RemoveAt(0, 1, EAllowShrinking::No);
 	return true;
 }
 
@@ -769,8 +791,7 @@ bool URuntimeJsonWidget::SetSwitcherPage(const FString& SwitcherId, const FStrin
 	if (Switcher->GetActiveWidget() != Page)
 	{
 		Switcher->SetActiveWidget(Page);
-		LastClickedId.Reset();
-		LastNotifiedId.Reset();
+		ClearClicks();
 	}
 	return true;
 }

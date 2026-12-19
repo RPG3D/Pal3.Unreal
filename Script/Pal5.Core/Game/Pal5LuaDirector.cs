@@ -445,6 +445,15 @@ namespace Pal5.Core.Game
             ContinueAfterScript(won ? _battle.Victory : _battle.Defeat);
         }
 
+        public void EscapeBattle()
+        {
+            if (!AwaitingBattle || _battle is not { AllowsEscape: true })
+                throw new InvalidOperationException("No escapable battle");
+            AwaitingBattle = false;
+            // Neither victory rewards nor a defeat branch apply to a retreat.
+            ContinueAfterScript(0);
+        }
+
         private void ContinueAfterScript(uint next)
         {
             _battle = null;

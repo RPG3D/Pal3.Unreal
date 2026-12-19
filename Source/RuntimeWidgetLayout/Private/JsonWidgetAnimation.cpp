@@ -278,6 +278,7 @@ void URuntimeJsonWidget::TickAnimations(float Delta)
 
 void URuntimeJsonWidget::NativeDestruct()
 {
+	ClearClicks();
 	if (JsonPlayer)
 		for (auto& Item : JsonPlayer->Clips) JsonPlayer->Cancel(Item.Value);
 	Super::NativeDestruct();

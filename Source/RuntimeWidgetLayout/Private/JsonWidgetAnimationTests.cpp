@@ -5,6 +5,46 @@
 #include "Components/Image.h"
 #include "Misc/AutomationTest.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJsonWidgetClickQueueTest, "SharpDemo.Widget.ClickQueue",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::EngineFilter)
+
+bool FJsonWidgetClickQueueTest::RunTest(const FString&)
+{
+	URuntimeJsonWidget* View = NewObject<URuntimeJsonWidget>();
+	FName Id;
+	if (!TestTrue(TEXT("Queue layout"), View->BuildFromJson(TEXT(R"({
+		"clickQueueSize":3,
+		"root":{"type":"switcher","id":"pages","children":[
+			{"type":"canvas","id":"one"},{"type":"canvas","id":"two"}
+		]}
+	})")))) return false;
+
+	View->NotifyButtonClicked(TEXT("oldest"));
+	View->NotifyButtonClicked(TEXT("first"));
+	View->NotifyButtonClicked(TEXT("first"));
+	View->NotifyButtonClicked(TEXT("last"));
+	TestEqual(TEXT("Peek newest"), View->GetLastClickedButton(), FName(TEXT("last")));
+	for (const TCHAR* Expected : { TEXT("first"), TEXT("first"), TEXT("last") })
+	{
+		TestTrue(TEXT("Dequeue"), View->ConsumeClickedButton(Id));
+		TestEqual(TEXT("FIFO"), Id, FName(Expected));
+	}
+	TestFalse(TEXT("Empty"), View->ConsumeClickedButton(Id));
+	TestTrue(TEXT("Reset output"), Id.IsNone());
+	View->NotifyButtonClicked(TEXT("pending"));
+	TestTrue(TEXT("Switch page"), View->SetSwitcherPage(TEXT("pages"), TEXT("two")));
+	TestFalse(TEXT("Page discarded stale events"), View->ConsumeClickedButton(Id));
+	View->NotifyButtonClicked(TEXT("pending"));
+	TestTrue(TEXT("Rebuild legacy layout"), View->BuildFromJson(TEXT(R"({"type":"canvas"})")));
+	TestFalse(TEXT("Rebuild cleared queue"), View->ConsumeClickedButton(Id));
+	View->NotifyButtonClicked(TEXT("first"));
+	View->NotifyButtonClicked(TEXT("last"));
+	TestTrue(TEXT("Legacy read"), View->ConsumeClickedButton(Id));
+	TestEqual(TEXT("Legacy last click wins"), Id, FName(TEXT("last")));
+	TestFalse(TEXT("No backlog"), View->ConsumeClickedButton(Id));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJsonWidgetAnimationTest, "SharpDemo.Widget.JsonAnimation",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::EngineFilter)
 
