@@ -20,6 +20,7 @@ public partial class AGameHostDriver : AActor
     private IGameSession? _session;
     private string? _runningGame;
     private URuntimeJsonWidget? _launcher;
+    private LauncherMusic? _launcherMusic;
     private string? _error;
     private bool _awaitingStoragePermission;
     private FileCommandServer? _fileCommands;
@@ -90,6 +91,7 @@ public partial class AGameHostDriver : AActor
             _launcher.SetElementVisible("host_data", UsesSharedDataFolder);
         }
         if (_launcher == null) return;
+        _launcherMusic ??= new LauncherMusic();
         if (_error != null) _launcher.SetElementText("host_error", _error);
         else
         {
@@ -176,6 +178,7 @@ public partial class AGameHostDriver : AActor
     public override void Tick(float deltaTime)
     {
         base.Tick(deltaTime);
+        _launcherMusic?.Tick();
         // Diagnostic commands execute here on the game thread, including Android.
         if (_fileCommands != null && System.Diagnostics.Stopwatch.GetElapsedTime(_automationLastPoll).TotalMilliseconds >= 100)
         {
@@ -377,6 +380,8 @@ public partial class AGameHostDriver : AActor
     {
         CloseInstallHelp();
         CloseDataFolder();
+        _launcherMusic?.Dispose();
+        _launcherMusic = null;
         if (_launcher == null) return;
         URuntimeJsonWidgetLibrary.RemoveJsonWidget(_launcher);
         _launcher = null;
@@ -392,6 +397,8 @@ public partial class AGameHostDriver : AActor
         StopSession();
         CloseInstallHelp();
         CloseDataFolder();
+        _launcherMusic?.Dispose();
+        _launcherMusic = null;
         if (_launcher != null) URuntimeJsonWidgetLibrary.RemoveJsonWidget(_launcher);
         _launcher = null;
         base.EndPlay(endPlayReason);
