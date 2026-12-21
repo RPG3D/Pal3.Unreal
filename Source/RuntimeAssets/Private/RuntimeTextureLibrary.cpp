@@ -1,5 +1,6 @@
 #include "RuntimeTextureLibrary.h"
 #include "RuntimeTextureDecode.h"
+#include "RuntimeMipProvider.h"
 #include "RuntimeAssetStore.h"
 #include "Async/Async.h"
 #include "Engine/Texture2D.h"
@@ -15,6 +16,9 @@ namespace RuntimeTexture
 {
 	static TAutoConsoleVariable<int32> CVarAllowBC(TEXT("RuntimeTexture.AllowBC"), 1,
 		TEXT("Allow DDS mip uploads when the active RHI supports the compressed format. Applies to future loads."));
+
+	static TAutoConsoleVariable<int32> CVarStreamDDS(TEXT("RuntimeTexture.StreamDDS"), 1,
+		TEXT("Allow opt-in DDS file streaming on subsequent uploads."));
 
 	static FCapabilities Capabilities()
 	{
@@ -49,6 +53,8 @@ namespace RuntimeTexture
 		FPrepared Result;
 		TRACE_CPUPROFILER_EVENT_SCOPE(RuntimeTexture_Prepare);
 		if (!Decode(MoveTemp(Bytes), bTga, Options, Caps, Result)) return {};
+		if (Options.bStreamFromFile && Result.Info.bBlockCompressed && !Options.bTopMipOnly &&
+			Options.Region == FVector4(0,0,0,0)) Result.StreamFile = Path;
 		return Result;
 	}
 
@@ -59,6 +65,28 @@ namespace RuntimeTexture
 		Info = {};
 		if (Prepared.Format == PF_Unknown) return nullptr;
 		int32 W = Prepared.Info.Width, H = Prepared.Info.Height;
+		if (!Prepared.StreamFile.IsEmpty() && CVarStreamDDS.GetValueOnGameThread())
+		{
+			auto ReadRange = [Path=Prepared.StreamFile, Header=Prepared.Offsets[0], End=Prepared.Offsets.Last()]
+				(int32 Offset, FMipTargets Targets)
+			{
+				TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*Path, FILEREAD_Silent));
+				if (!Reader || Reader->TotalSize() < End || Offset < 0 || Offset > End-Header) return false;
+				Reader->Seek(Header+Offset);
+				for (auto Target : Targets)
+				{
+					if (Target.Num() > End-Reader->Tell()) return false;
+					Reader->Serialize(Target.GetData(), Target.Num());
+					if (Reader->IsError()) return false;
+				}
+				return true;
+			};
+			if (auto* Texture = CreateStreamable(Prepared, MoveTemp(ReadRange)))
+			{
+				Info = Prepared.Info;
+				return Texture;
+			}
+		}
 		UTexture2D* Texture = UTexture2D::CreateTransient(W, H, Prepared.Format);
 		if (!Texture) return nullptr;
 		FTexturePlatformData& Platform = *Texture->GetPlatformData();

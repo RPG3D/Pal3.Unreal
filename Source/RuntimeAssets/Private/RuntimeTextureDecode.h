@@ -20,6 +20,9 @@ namespace RuntimeTexture
 		TArray<FImage> Images;
 		TArray<uint8> Blocks;
 		TArray<int32> Offsets;
+		bool bSRGB = true;
+		int32 SourceMipBias = 0;
+		FString StreamFile;
 	};
 
 	bool Decode(TArray<uint8>&& File, bool bTga, const FRuntimeTextureOptions& Options,

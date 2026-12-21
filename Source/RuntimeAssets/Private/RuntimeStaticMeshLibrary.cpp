@@ -90,6 +90,8 @@ static UStaticMesh* BuildTransientMesh(UObject* Outer, bool bQuery, const TArray
 		SlotNames[Group] = Name;
 		Mesh->GetStaticMaterials().Emplace_GetRef(Materials[Slot], Name).UVChannelData = FMeshUVChannelInfo(1.f);
 		const int32 End = Offset + SectionIndexCounts[Slot];
+		const bool bMeasure = UV0.Num() == Count && Materials[Slot] && Materials[Slot]->UseAnyStreamingTexture();
+		double WorldArea = 0, TexArea = 0;
 		int32 Triangles = 0;
 		for (; Offset < End; Offset += 3)
 		{
@@ -97,9 +99,17 @@ static UStaticMesh* BuildTransientMesh(UObject* Outer, bool bQuery, const TArray
 			if (A == B || A == C || B == C) continue;
 			const FVertexInstanceID Corners[] = { FVertexInstanceID(A), FVertexInstanceID(B), FVertexInstanceID(C) };
 			Description.CreateTriangle(Group, Corners);
+			if (bMeasure)
+			{
+				const double U = FMath::Abs(FVector2D::CrossProduct(UV0[B]-UV0[A], UV0[C]-UV0[A]));
+				const double W = FVector::CrossProduct(Positions[B]-Positions[A], Positions[C]-Positions[A]).Size();
+				if (U > UE_SMALL_NUMBER && W > UE_SMALL_NUMBER) { WorldArea += W; TexArea += U; }
+			}
 			++Triangles;
 		}
 		if (!Triangles) return nullptr;
+		if (TexArea > 0)
+			Mesh->GetStaticMaterials()[Slot].UVChannelData.LocalUVDensities[0] = float(FMath::Sqrt(WorldArea / TexArea));
 	}
 
 	UStaticMesh::FBuildMeshDescriptionsParams Params;

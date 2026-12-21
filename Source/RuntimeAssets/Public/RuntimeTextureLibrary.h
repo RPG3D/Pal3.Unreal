@@ -54,6 +54,9 @@ struct RUNTIMEASSETS_API FRuntimeTextureOptions
 	bool bBlackMask = false;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Texture")
 	bool bAllowCompressed = false;
+	/** Let UE stream a directly uploaded DDS from its original file. Requires a stable source path. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Texture")
+	bool bStreamFromFile = false;
 	/** Preserve level-zero sampling for atlases and surfaces without mip filtering. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Texture")
 	bool bTopMipOnly = false;
@@ -92,6 +95,10 @@ class RUNTIMEASSETS_API URuntimeTextureLibrary : public UBlueprintFunctionLibrar
 {
 	GENERATED_BODY()
 public:
+	/** Non-blocking snapshot of runtime texture streaming requests. */
+	UFUNCTION(BlueprintCallable, Category="RuntimeTexture")
+	static int32 GetRuntimeMipActivity(int32& Pending, int32& ResidentLevels);
+
 	UFUNCTION(BlueprintCallable, Category="RuntimeTexture")
 	static UTexture2D* LoadDDS(const FString& Path, FRuntimeTextureOptions Options, FRuntimeTextureInfo& Info);
 	/** Same decoder and ownership as LoadDDS, for an already unpacked archive entry. */
