@@ -285,8 +285,16 @@ public partial class APal4Driver : AActor
         _menuCameraLens = null;
     }
 
+    public override void BeginPlay()
+    {
+        base.BeginPlay();
+        // Keep the capture hotkey available when the world clock is stopped.
+        TickableWhenPaused = true;
+    }
+
     public override void EndPlay(EEndPlayReason endPlayReason)
     {
+        if (_capturePaused) SetCapturePause(false);
         _music?.Dispose();
         _music = null;
         _sounds?.Dispose();
@@ -310,21 +318,54 @@ public partial class APal4Driver : AActor
     }
 
     private readonly Pal4TickProfile _tickProfile = new();
+    private bool _capturePaused;
     private Pal4AutomationController? _automationController;
     private static readonly System.Text.Json.JsonSerializerOptions AutomationJson = new(System.Text.Json.JsonSerializerDefaults.Web) { IncludeFields = true };
 
     public override void Tick(float deltaTime)
     {
         using var trace = _tickProfile.Trace("PAL4.Tick");
+        base.Tick(deltaTime);
+        if (_capturePaused && !UGameplayStatics.IsGamePaused()) _capturePaused = false;
+        if (UGameplayStatics.GetPlayerController(0)?.WasInputKeyJustPressed(Keys.P) == true &&
+            (_capturePaused || CanFreeze()))
+        {
+            SetCapturePause(!_capturePaused);
+            return;
+        }
+        if (_capturePaused || UGameplayStatics.IsGamePaused()) return;
+
         _effects?.BeginFrame(deltaTime);
         long start = _tickProfile.Begin();
         try { TickFrame(deltaTime); }
         finally { _effects?.EndFrame(); _tickProfile.End("total", start); }
     }
 
+    private bool CanFreeze()
+    {
+        var game = _game;
+        if (game == null || game.Scene is not { } scene || game.Block is not { } block) return false;
+        return _titleMenu == null && _gameMenu == null && _saveMenu == null && _storyMenu == null &&
+               _loadMenu == null && _presentationMenu == null && _sceneLoading == null &&
+               !_worldLoadActive && _shownWorld == (scene, block) &&
+               !game.WorldMapOpen && game.PendingMovie == null && game.PendingArenaLoad == null;
+    }
+
+    // P toggles a debug capture freeze (RenderDoc/screenshots); Esc/Tab still
+    // open the normal menus. Match APal5Driver's SetGamePaused semantics.
+    private void SetCapturePause(bool freeze)
+    {
+        bool paused = UGameplayStatics.IsGamePaused();
+        if (!paused) _capturePaused = false;
+        if (freeze == _capturePaused) return;
+        if (freeze && (paused || !CanFreeze())) return;
+        if (!UGameplayStatics.SetGamePaused(freeze)) return;
+        _capturePaused = freeze;
+        UnrealSharp.Log.UnrealLogger.Log("Pal4", freeze ? "[debug] freeze=1" : "[debug] freeze=0");
+    }
+
     private void TickFrame(float deltaTime)
     {
-        base.Tick(deltaTime);
         if (_titleMenu != null)
         {
             HideScreenFade();
@@ -2053,6 +2094,7 @@ public partial class APal4Driver : AActor
 
     private void ReleaseSession()
     {
+        if (_capturePaused) SetCapturePause(false);
         _sceneLoading?.Dispose();
         _sceneLoading = null;
         if (_diagnostics != null)

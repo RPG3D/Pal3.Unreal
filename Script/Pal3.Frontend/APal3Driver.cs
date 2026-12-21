@@ -21,6 +21,8 @@ namespace ManagedSharpDemo
         /// <summary>Set by the menu's "back to game list" action; the host then stops this session.</summary>
         internal bool ReturnToLauncherRequested { get; private set; }
 
+        private bool _capturePaused;
+
         public APal3Driver()
         {
             _startMenu = new(_touchStick, RequestReturnToLauncher);
@@ -30,9 +32,32 @@ namespace ManagedSharpDemo
 
         private void RequestReturnToLauncher() => ReturnToLauncherRequested = true;
 
+        private bool CanFreeze()
+        {
+            if (!Pal3Boot.IsGameReady || Pal3Boot.WaitingForMenuStart || _startMenu.IsOpen) return false;
+            Pal3Game game = Pal3Boot.Game;
+            if (game.Scenes.IsLoading || game.Story.CurrentScene == null || game.Map.IsVisible()) return false;
+            return game.Story.State.GetCurrentState() != GameState.VideoPlaying;
+        }
+
+        // P toggles a debug capture freeze (RenderDoc/screenshots); Esc/Tab still
+        // open the normal menus. Match APal5Driver's SetGamePaused semantics.
+        private void SetCapturePause(bool freeze)
+        {
+            bool paused = UGameplayStatics.IsGamePaused();
+            if (!paused) _capturePaused = false;
+            if (freeze == _capturePaused) return;
+            if (freeze && (paused || !CanFreeze())) return;
+            if (!UGameplayStatics.SetGamePaused(freeze)) return;
+            _capturePaused = freeze;
+            UnrealSharp.Log.UnrealLogger.Log("Pal3", freeze ? "[debug] freeze=1" : "[debug] freeze=0");
+        }
+
         public override void BeginPlay()
         {
             base.BeginPlay();
+            // Keep the capture hotkey available when the world clock is stopped.
+            TickableWhenPaused = true;
 
             // Fresh PIE session: the managed runtime survives world teardown, so drop
             // every static left over from the previous run BEFORE touching anything.
@@ -115,6 +140,14 @@ namespace ManagedSharpDemo
             base.Tick(deltaTime);
 
             var pc = UGameplayStatics.GetPlayerController(0);
+            if (_capturePaused && !UGameplayStatics.IsGamePaused()) _capturePaused = false;
+            if (pc?.WasInputKeyJustPressed(Keys.P) == true && (_capturePaused || CanFreeze()))
+            {
+                SetCapturePause(!_capturePaused);
+                return;
+            }
+            if (_capturePaused || UGameplayStatics.IsGamePaused()) return;
+
             bool menuHasInput = true;
             if (pc != null && !_bootRecovery.Tick(pc, deltaTime))
             {
@@ -268,6 +301,7 @@ namespace ManagedSharpDemo
 
         public override void EndPlay(EEndPlayReason endPlayReason)
         {
+            if (_capturePaused) SetCapturePause(false);
             Engine.Diagnostics.ManagedDiagnostics.StopWatchdog();
             _automation.Stop();
             UnrealSharp.SharpDemo.UPal3AudioHelper.StopAllAudio();
