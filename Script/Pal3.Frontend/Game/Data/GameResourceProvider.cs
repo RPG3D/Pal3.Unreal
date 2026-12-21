@@ -5,6 +5,7 @@
 
 namespace Pal3.Game.Data
 {
+    using Pal3.Core.DataReader.Bink;
     using System;
     using System.Collections;
     using System.Collections.Generic;
@@ -547,6 +548,32 @@ namespace Pal3.Game.Data
             }
         }
 
+        internal readonly record struct VideoSource(string Path, bool NeedsConversion, float Top = 0, float Bottom = 1);
+
+        // Runs in the preparation worker. The optional UV cache contains only
+        // the two vertical limits of the original Bink's active picture.
+        private static (float Top, float Bottom) ProbeVideo(string staged, string metadata)
+        {
+            try
+            {
+                using var stream = File.OpenRead(staged);
+                var bounds = BinkVideoLayout.DetectNormalizedContentBounds(stream);
+                try
+                {
+                    using var writer = new BinaryWriter(File.Create(metadata));
+                    writer.Write(bounds.Top);
+                    writer.Write(bounds.Bottom);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                return (bounds.Top, bounds.Bottom);
+            }
+            catch (Exception error)
+            {
+                EngineLogger.LogWarning($"Could not inspect Bink bounds: {error.Message}");
+                return (0, 1);
+            }
+        }
+
         public string GetVideoCachePath(string videoName)
         {
             if (string.IsNullOrEmpty(videoName) ||
@@ -560,9 +587,35 @@ namespace Pal3.Game.Data
                 videoName.ToLowerInvariant() + ".mp4");
         }
 
-        public (string Path, bool NeedsConversion) PrepareVideoSource(string videoName, string cachePath, bool stageReadyVideo)
+        internal VideoSource PrepareVideoSource(string videoName, string cachePath, bool stageReadyVideo)
         {
             string movieFolder = Path.Combine(_fileSystem.GetRootPath(), FileConstants.MovieFolderName);
+            string metadata = cachePath + ".uv";
+            if (new FileInfo(cachePath) is { Exists: true, Length: > 0 })
+            {
+                try
+                {
+                    if (File.Exists(metadata))
+                    {
+                        using var reader = new BinaryReader(File.OpenRead(metadata));
+                        float top = reader.ReadSingle(), bottom = reader.ReadSingle();
+                        if (top >= 0 && top <= .25f && bottom >= .75f && bottom <= 1)
+                            return new(cachePath, false, top, bottom);
+                    }
+                    // Upgrade pre-existing conversions once without loading the entire movie into RAM.
+                    string staged = StageOriginalVideo(videoName, cachePath, movieFolder);
+                    try
+                    {
+                        var crop = ProbeVideo(staged, metadata);
+                        return new(cachePath, false, crop.Top, crop.Bottom);
+                    }
+                    finally { File.Delete(staged); }
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    return new(cachePath, false);
+                }
+            }
             if (Directory.Exists(movieFolder))
             {
                 string? readyVideo = Directory.EnumerateFiles(movieFolder, "*", SearchOption.AllDirectories)
@@ -571,11 +624,13 @@ namespace Pal3.Game.Data
                 if (readyVideo != null)
                 {
                     // AV Foundation opens the local copy through UE's platform file layer.
-                    return (stageReadyVideo ? StageReadyVideo(readyVideo, cachePath) : readyVideo, false);
+                    return new(stageReadyVideo ? StageReadyVideo(readyVideo, cachePath) : readyVideo, false);
                 }
             }
 
-            return (StageOriginalVideo(videoName, cachePath, movieFolder), true);
+            string source = StageOriginalVideo(videoName, cachePath, movieFolder);
+            var bounds = ProbeVideo(source, metadata);
+            return new(source, true, bounds.Top, bounds.Bottom);
         }
 
         private static readonly object ReadyVideoCacheLock = new();

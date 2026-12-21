@@ -29,9 +29,9 @@ namespace Pal3.Game.Video
         ICommandExecutor<ResetGameStateCommand>,
         ICommandExecutor<GameStateChangedNotification>
     {
-        private sealed class Preparation(Task<(string Path, bool NeedsConversion)> source)
+        private sealed class Preparation(Task<GameResourceProvider.VideoSource> source)
         {
-            public readonly Task<(string Path, bool NeedsConversion)> Source = source;
+            public readonly Task<GameResourceProvider.VideoSource> Source = source;
             public URuntimeBinkConversion? Conversion;
             public string? PlaybackPath;
             public string? Error;
@@ -150,36 +150,28 @@ namespace Pal3.Game.Video
         private IEnumerator PrepareAndPlay(string name, string path, WaitUntilCanceled waiter)
         {
             if (_waiter != waiter) yield break;
-            var cache = new FileInfo(path);
-            if (!cache.Exists || cache.Length == 0)
+            if (!_preparations.TryGetValue(path, out Preparation? preparation))
             {
-                if (!_preparations.TryGetValue(path, out Preparation? preparation))
-                {
-                    string cachePath = path;
-                    bool stageReadyVideo = UnrealSharp.Engine.UGameplayStatics.PlatformName == "IOS";
-                    preparation = new Preparation(Task.Run(() => _resourceProvider.PrepareVideoSource(name, cachePath, stageReadyVideo)));
-                    _preparations.Add(cachePath, preparation);
-                    CoroutineScheduler.Run(PrepareVideo(cachePath, preparation));
-                }
-
-                _activePreparation = preparation;
-                while (_waiter == waiter && preparation.PlaybackPath == null && preparation.Error == null) yield return null;
-                if (_waiter != waiter) yield break;
-                _activePreparation = null;
-                if (preparation.Error != null)
-                {
-                    Fail(waiter, preparation.Error);
-                    yield break;
-                }
-
-                path = preparation.PlaybackPath!;
+                string cachePath = path;
+                bool stageReadyVideo = UnrealSharp.Engine.UGameplayStatics.PlatformName == "IOS";
+                preparation = new Preparation(Task.Run(() => _resourceProvider.PrepareVideoSource(name, cachePath, stageReadyVideo)));
+                _preparations.Add(cachePath, preparation);
+                CoroutineScheduler.Run(PrepareVideo(cachePath, preparation));
             }
 
+            _activePreparation = preparation;
+            while (_waiter == waiter && preparation.PlaybackPath == null && preparation.Error == null) yield return null;
             if (_waiter != waiter) yield break;
-            // Match the PAL4 widget: show the complete frame and letterbox it.
-            // The opening's 640x480 source already carries 60px bands; filling
-            // the viewport used to crop their edges away.
-            _video = URuntimeBinkVideoWidget.OpenVideo(path, 77, new FVector2D(0, 1), false);
+            _activePreparation = null;
+            if (preparation.Error != null)
+            {
+                Fail(waiter, preparation.Error);
+                yield break;
+            }
+
+            var source = preparation.Source.Result;
+            _video = URuntimeBinkVideoWidget.OpenVideo(preparation.PlaybackPath!, 77,
+                new FVector2D(source.Top, source.Bottom), false);
             if (_video == null)
             {
                 Fail(waiter, $"UE could not open {path}");
@@ -199,7 +191,7 @@ namespace Pal3.Game.Video
             }
             else
             {
-                var (source, needsConversion) = preparation.Source.Result;
+                var (source, needsConversion, _, _) = preparation.Source.Result;
                 if (!needsConversion)
                 {
                     preparation.PlaybackPath = source;
