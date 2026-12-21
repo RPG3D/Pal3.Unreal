@@ -7,6 +7,7 @@
 
 class URuntimeJsonWidget;
 class UFont;
+struct FCompositeFont;
 
 UCLASS()
 class RUNTIMEWIDGETLAYOUT_API URuntimeJsonWidgetLibrary : public UBlueprintFunctionLibrary
@@ -32,7 +33,11 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "RuntimeWidgetLayout|Fonts")
 	static void SetDefaultFont(const FString& AliasOrAssetPath);
 
+	/** Overrides the default TTF/OTF file used by JSON text (relative paths start at the project root). */
+	static void SetDefaultFontFile(const FString& FontFilePath);
+
 	static UFont* ResolveFont(const FString& AliasOrAssetPath);
+	static TSharedPtr<const FCompositeFont> ResolveDefaultFontFile();
 	static int32 ResolveFontSize(int32 LayoutSize);
 
 	/** Reads a layout through UE's file layer. Relative paths start at the project root. */

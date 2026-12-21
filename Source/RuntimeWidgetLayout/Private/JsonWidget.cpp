@@ -98,6 +98,22 @@ namespace
 		Font.OutlineSettings.bApplyOutlineToDropShadows = true;
 	}
 
+	FSlateFontInfo ResolveJsonFont(FSlateFontInfo Font, const TSharedPtr<FJsonObject>& Element)
+	{
+		Font.Size = URuntimeJsonWidgetLibrary::ResolveFontSize((int32)GetNumber(Element, TEXT("fontSize"), Font.Size));
+		if (UFont* FontAsset = URuntimeJsonWidgetLibrary::ResolveFont(GetString(Element, TEXT("fontAsset"))))
+		{
+			Font.FontObject = FontAsset;
+			Font.TypefaceFontName = NAME_None;
+		}
+		else if (TSharedPtr<const FCompositeFont> FontFile = URuntimeJsonWidgetLibrary::ResolveDefaultFontFile())
+		{
+			Font = FSlateFontInfo(FontFile, Font.Size, NAME_None, Font.OutlineSettings);
+		}
+		ApplyFontOutline(Element, Font);
+		return Font;
+	}
+
 	bool GetVector2(const TSharedPtr<FJsonObject>& Object, const TCHAR* Field, FVector2D& Out)
 	{
 		const TArray<TSharedPtr<FJsonValue>>* Array = nullptr;
@@ -228,15 +244,7 @@ namespace
 		Element->TryGetBoolField(TEXT("wrap"), bWrap);
 		Text->SetAutoWrapText(bWrap);
 
-		FSlateFontInfo Font = Text->GetFont();
-		Font.Size = URuntimeJsonWidgetLibrary::ResolveFontSize((int32)GetNumber(Element, TEXT("fontSize"), Font.Size));
-		if (UFont* FontAsset = URuntimeJsonWidgetLibrary::ResolveFont(GetString(Element, TEXT("fontAsset"))))
-		{
-			Font.FontObject = FontAsset;
-			Font.TypefaceFontName = NAME_None;
-		}
-		ApplyFontOutline(Element, Font);
-		Text->SetFont(Font);
+		Text->SetFont(ResolveJsonFont(Text->GetFont(), Element));
 
 		FVector2D ShadowOffset;
 		if (GetVector2(Element, TEXT("shadowOffset"), ShadowOffset)) Text->SetShadowOffset(ShadowOffset);
@@ -280,15 +288,7 @@ namespace
 		Element->TryGetBoolField(TEXT("wrap"), bWrap);
 		Text->SetAutoWrapText(bWrap);
 
-		FSlateFontInfo Font = Text->GetDefaultTextStyle().Font;
-		Font.Size = URuntimeJsonWidgetLibrary::ResolveFontSize((int32)GetNumber(Element, TEXT("fontSize"), Font.Size));
-		if (UFont* FontAsset = URuntimeJsonWidgetLibrary::ResolveFont(GetString(Element, TEXT("fontAsset"))))
-		{
-			Font.FontObject = FontAsset;
-			Font.TypefaceFontName = NAME_None;
-		}
-		ApplyFontOutline(Element, Font);
-		Text->SetDefaultFont(Font);
+		Text->SetDefaultFont(ResolveJsonFont(Text->GetDefaultTextStyle().Font, Element));
 
 		FVector2D ShadowOffset;
 		if (GetVector2(Element, TEXT("shadowOffset"), ShadowOffset)) Text->SetDefaultShadowOffset(ShadowOffset);

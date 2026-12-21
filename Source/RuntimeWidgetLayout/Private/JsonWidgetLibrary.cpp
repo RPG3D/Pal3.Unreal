@@ -7,6 +7,8 @@
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
 #include "Engine/World.h"
+#include "Fonts/CompositeFont.h"
+#include "HAL/FileManager.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/ConfigCacheIni.h"
@@ -19,6 +21,8 @@ namespace
 constexpr const TCHAR* FontConfigSection = TEXT("RuntimeWidgetLayout.Fonts");
 TMap<FName, FString> FontMappings;
 FString DefaultFontOverride;
+FString DefaultFontFileOverride;
+TMap<FString, TSharedPtr<const FCompositeFont>> FontFileCache;
 
 URuntimeJsonWidget* CreateWidgetInViewport(UObject* WorldContextObject,
 	const FString& Json, int32 ZOrder, bool bInteractive)
@@ -94,6 +98,54 @@ void URuntimeJsonWidgetLibrary::AddFontMapping(FName Alias, const FString& FontA
 void URuntimeJsonWidgetLibrary::SetDefaultFont(const FString& AliasOrAssetPath)
 {
 	DefaultFontOverride = AliasOrAssetPath;
+}
+
+void URuntimeJsonWidgetLibrary::SetDefaultFontFile(const FString& FontFilePath)
+{
+	DefaultFontFileOverride = FontFilePath;
+	FontFileCache.Reset();
+}
+
+TSharedPtr<const FCompositeFont> URuntimeJsonWidgetLibrary::ResolveDefaultFontFile()
+{
+	FString FontFile = DefaultFontFileOverride;
+	if (FontFile.IsEmpty())
+	{
+		GConfig->GetString(FontConfigSection, TEXT("DefaultFontFile"), FontFile, GGameIni);
+	}
+	if (FontFile.IsEmpty()) return nullptr;
+
+	const FString FullPath = FPaths::IsRelative(FontFile)
+		? FPaths::ConvertRelativePathToFull(FPaths::ProjectDir(), FontFile)
+		: FPaths::ConvertRelativePathToFull(FontFile);
+	if (const TSharedPtr<const FCompositeFont>* Cached = FontFileCache.Find(FullPath))
+	{
+		return *Cached;
+	}
+
+	if (!IFileManager::Get().FileExists(*FullPath))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[RuntimeWidgetLayout] default font file not found: %s"), *FullPath);
+		FontFileCache.Add(FullPath, nullptr);
+		return nullptr;
+	}
+
+	TSharedRef<FCompositeFont> Composite = MakeShared<FCompositeFont>();
+	Composite->DefaultTypeface.Fonts.Emplace(FName(TEXT("Regular")), FullPath,
+		EFontHinting::Default, EFontLoadingPolicy::LazyLoad);
+
+	// Engine's bundled CJK fallback covers glyphs missing from the primary font.
+	const FString FallbackPath = FPaths::ConvertRelativePathToFull(
+		FPaths::EngineContentDir(), TEXT("Slate/Fonts/DroidSansFallback.ttf"));
+	if (IFileManager::Get().FileExists(*FallbackPath))
+	{
+		Composite->FallbackTypeface.Typeface.Fonts.Emplace(FName(TEXT("Regular")), FallbackPath,
+			EFontHinting::Default, EFontLoadingPolicy::LazyLoad);
+	}
+
+	FontFileCache.Add(FullPath, Composite);
+	UE_LOG(LogTemp, Display, TEXT("[RuntimeWidgetLayout] default font file: %s"), *FullPath);
+	return Composite;
 }
 
 UFont* URuntimeJsonWidgetLibrary::ResolveFont(const FString& AliasOrAssetPath)
