@@ -139,6 +139,9 @@ public partial class APal5Driver : AActor
     {
         base.Tick(deltaTime);
         if (!_started || _director == null || _context == null) return;
+        bool sampleStory = Pal.UI.PerformanceProfileHost.Details;
+        long storyStart = sampleStory ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        double storyDirector = 0, storyActors = 0, storyCamera = 0, storyWorld = 0;
         try
         {
             if (_capturePaused && !UGameplayStatics.IsGamePaused()) _capturePaused = false;
@@ -220,7 +223,9 @@ public partial class APal5Driver : AActor
             // The last resume clears MapScriptRunning before returning. A cutscene
             // may already have revealed the map with only its temporary cast.
             bool resumingMap = _director.MapScriptRunning;
+            long directorStart = sampleStory ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             if (!_actorLoading && _story?.Battle == null) _director.Update(dt);
+            storyDirector = StoryElapsedMs(directorStart);
             if (TickBattle(dt)) return;
             SyncChoiceMenu();
             if (resumingMap && !_dismissSceneCover && _context.SceneVersion == _shownSceneVersion &&
@@ -276,7 +281,10 @@ public partial class APal5Driver : AActor
             }
             else if (!_director.MapScriptRunning) _mapSetupWait = 0f;
 
-            if (!SyncActors())
+            long actorStart = sampleStory ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            bool actorsReady = SyncActors();
+            storyActors = StoryElapsedMs(actorStart);
+            if (!actorsReady)
             {
                 _actorLoading = true;
                 int total = _context.Npcs.Count + _context.Players.Count;
@@ -287,8 +295,12 @@ public partial class APal5Driver : AActor
             }
             _actorLoading = false;
             if (_dismissSceneCover) _context.SnapFollowCamera();
+            long worldStart = sampleStory ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             _effects?.Tick(_context, dt);
+            storyWorld = StoryElapsedMs(worldStart);
+            long cameraStart = sampleStory ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             UpdateCamera(dt);
+            storyCamera = StoryElapsedMs(cameraStart);
             SyncOverlays(dt);
             if (_dismissSceneCover)
             {
@@ -306,12 +318,19 @@ public partial class APal5Driver : AActor
                 _sceneView?.Profile.Log(_sceneView.SceneName);
                 _dismissSceneCover = false;
             }
+            if (!sampleStory) return;
+            double totalMs = StoryElapsedMs(storyStart);
+            double storyHud = Math.Max(0, totalMs - storyDirector - storyActors - storyCamera - storyWorld);
+            Pal.UI.PerformanceProfileHost.RecordStory(storyDirector, storyActors, storyCamera, storyWorld, storyHud);
         }
         catch (Exception error)
         {
             UnrealSharp.Log.UnrealLogger.LogError("Pal5", $"[pal5] tick failed: {error}");
         }
     }
+
+    private static double StoryElapsedMs(long start) => start == 0 ? 0 :
+        (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
     public override void EndPlay(EEndPlayReason endPlayReason)
     {

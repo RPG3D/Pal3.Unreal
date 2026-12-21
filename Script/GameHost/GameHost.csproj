@@ -6,6 +6,7 @@
   </PropertyGroup>
   <Import Project="../../Plugins/UnrealSharp/UnrealSharp.Shared.props" />
   <ItemGroup>
+    <ProjectReference Include="../Pal.UI/Pal.UI.csproj" />
     <ProjectReference Include="../GameHost.Contracts/GameHost.Contracts.csproj" />
     <Reference Include="RuntimeWidgetLayout">
       <HintPath>../../Binaries/Managed/net10.0/RuntimeWidgetLayout.dll</HintPath>

@@ -15,6 +15,12 @@ internal static class MenuLayouts
     public static URuntimeJsonWidget CreatePause(int zOrder = 100) =>
         Create(LayoutFolder, "GameMenu.xml", "GameMenuTheme.json", zOrder, fitPause: true);
 
+    public static void SetPerfStats(URuntimeJsonWidget widget)
+    {
+        string mode = (PerformanceProfileHost.Current?.Mode ?? PerformanceProfileMode.Off).ToString().ToLowerInvariant();
+        SetLabel(widget, "perf_stats", "menu.perf_" + mode, "性能统计 · " + PerformanceProfileHost.ModeLabel);
+    }
+
     public static void SetLabel(URuntimeJsonWidget widget, string id, string key, string text)
     {
         using var label = URuntimeJsonWidgetLibrary.GetLocalizedText(key, text);

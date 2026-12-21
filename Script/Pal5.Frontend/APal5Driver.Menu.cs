@@ -172,6 +172,12 @@ public partial class APal5Driver
                 return _pauseMenu == null ? "unavailable" : "ok";
             }
             if (_pauseMenu is not { } menu) return "closed";
+            if (menu.Page == "main" && string.Equals(action, "perf_stats", StringComparison.OrdinalIgnoreCase))
+            {
+                PerformanceProfileHost.Cycle();
+                menu.RefreshToggles();
+                return "ok";
+            }
             var result = menu.Controller.Dispatch(menu.Page, action);
             switch (result.Action)
             {

@@ -25,10 +25,13 @@ public partial class AGameHostDriver : AActor
     private bool _awaitingStoragePermission;
     private FileCommandServer? _fileCommands;
     private long _automationLastPoll;
+    private PerformanceOverlay? _performance;
 
     public override void BeginPlay()
     {
         base.BeginPlay();
+        TickableWhenPaused = true;
+        _performance = new PerformanceOverlay();
         StartAutomation();
         try
         {
@@ -178,6 +181,7 @@ public partial class AGameHostDriver : AActor
     public override void Tick(float deltaTime)
     {
         base.Tick(deltaTime);
+        _performance?.Tick(UGameplayStatics.GetPlayerController(0));
         _launcherMusic?.Tick();
         // Diagnostic commands execute here on the game thread, including Android.
         if (_fileCommands != null && System.Diagnostics.Stopwatch.GetElapsedTime(_automationLastPoll).TotalMilliseconds >= 100)
@@ -394,6 +398,8 @@ public partial class AGameHostDriver : AActor
         try { _fileCommands?.Dispose(); }
         catch (Exception error) { UnrealSharp.Log.UnrealLogger.LogWarning("GameHost", error.Message); }
         _fileCommands = null;
+        _performance?.Dispose();
+        _performance = null;
         StopSession();
         CloseInstallHelp();
         CloseDataFolder();

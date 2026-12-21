@@ -145,6 +145,12 @@ namespace ManagedSharpDemo
 
         private void HandleClick(APlayerController pc, string id)
         {
+            if (_page == Page.Pause && string.Equals(id, "perf_stats", StringComparison.OrdinalIgnoreCase))
+            {
+                PerformanceProfileHost.Cycle();
+                Show(pc, _page);
+                return;
+            }
             if (_page == Page.Pause)
             {
                 switch (Pause.Resolve(id))
@@ -594,6 +600,7 @@ namespace ManagedSharpDemo
         {
             MenuLayouts.SetAutoDialogue(widget, Pal3Boot.AutoDialogueEnabled);
             MenuLayouts.SetDiagnostics(widget, DebugOverlay.IsOverlayVisible);
+            MenuLayouts.SetPerfStats(widget);
             MenuLayouts.SetLabel(widget, "pal4_menu_maze", "menu.more", "更多 · 场景与迷宫");
             foreach (string id in new[] { "pal4_menu_saves", "pal4_menu_story", "pal4_menu_mainmenu" })
                 widget.SetElementRenderOpacity(id, _canTransition ? 1f : .42f);

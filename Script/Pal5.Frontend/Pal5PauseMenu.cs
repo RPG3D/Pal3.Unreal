@@ -43,6 +43,7 @@ internal sealed class Pal5PauseMenu(Pal5StoryController story, bool fromTitle) :
         MenuLayouts.SetAutoDialogue(_widget!, story.AutoDialogue);
         MenuLayouts.SetLabel(_widget!, "pal4_menu_diagnostics", story.AutoStory ? "menu.story_auto_on" : "menu.story_auto_off",
             story.AutoStory ? "自动剧情（调试） · 开" : "自动剧情（调试） · 关");
+        MenuLayouts.SetPerfStats(_widget!);
     }
 
     public void Settings(AudioLevels audio, Action changed, PalTouchStick stick)

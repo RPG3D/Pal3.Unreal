@@ -3,7 +3,7 @@
   <Window Type="DefaultWindow" Name="pal4_menu_root">
     <Window Type="DefaultWindow" Name="pal4_menu_backdrop" />
     <Window Type="DefaultWindow" Name="pal4_menu_panel">
-      <Property Name="UnifiedAreaRect" Value="{{0.5,-584},{0.5,-253},{0.5,584},{0.5,253}}" />
+      <Property Name="UnifiedAreaRect" Value="{{0.5,-584},{0.5,-299},{0.5,584},{0.5,299}}" />
       <Window Type="StaticText" Name="pal4_menu_heading">
         <Property Name="UnifiedAreaRect" Value="{{0,35},{0,24},{1,-35},{0,86}}" />
         <Property Name="Text" Value="游戏菜单" />
@@ -39,6 +39,10 @@
       <Window Type="PushButton" Name="pal4_menu_mainmenu">
         <Property Name="UnifiedAreaRect" Value="{{0,594},{0,391},{0,1134},{0,469}}" />
         <Property Name="Text" Value="返回主菜单" />
+      </Window>
+      <Window Type="PushButton" Name="perf_stats">
+        <Property Name="UnifiedAreaRect" Value="{{0,34},{0,482},{0,1134},{0,560}}" />
+        <Property Name="Text" Value="性能统计 · 关" />
       </Window>
     </Window>
   </Window>

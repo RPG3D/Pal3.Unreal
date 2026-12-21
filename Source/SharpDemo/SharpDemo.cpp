@@ -1,4 +1,21 @@
 #include "SharpDemo.h"
+#include "PalPerformanceHelper.h"
 #include "Modules/ModuleManager.h"
 
-IMPLEMENT_PRIMARY_GAME_MODULE(FDefaultGameModuleImpl, SharpDemo, "SharpDemo");
+class FSharpDemoModule : public FDefaultGameModuleImpl
+{
+public:
+	virtual void StartupModule() override
+	{
+		FDefaultGameModuleImpl::StartupModule();
+		UPalPerformanceHelper::RegisterPhysicsHooks();
+	}
+
+	virtual void ShutdownModule() override
+	{
+		UPalPerformanceHelper::UnregisterPhysicsHooks();
+		FDefaultGameModuleImpl::ShutdownModule();
+	}
+};
+
+IMPLEMENT_PRIMARY_GAME_MODULE(FSharpDemoModule, SharpDemo, "SharpDemo");

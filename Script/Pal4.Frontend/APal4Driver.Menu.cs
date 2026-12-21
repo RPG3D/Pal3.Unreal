@@ -88,6 +88,12 @@ public partial class APal4Driver
 
     private string HandleGameMenuAction(Pal4GameSession game, string action)
     {
+        if (string.Equals(action, "perf_stats", StringComparison.OrdinalIgnoreCase) && _gameMenu != null)
+        {
+            PerformanceProfileHost.Cycle();
+            MenuLayouts.SetPerfStats(_gameMenu);
+            return "ok";
+        }
         switch (PauseCommands.Resolve(action))
         {
             case PauseAction.Open when _gameMenu == null && game.Block != null && game.PendingMovie == null:
@@ -95,6 +101,7 @@ public partial class APal4Driver
                 {
                     _gameMenu = MenuLayouts.CreatePause();
                     MenuLayouts.SetAutoDialogue(_gameMenu, game.AutoDialogueEnabled);
+                    MenuLayouts.SetPerfStats(_gameMenu);
                     // Keep the menu button in sync with RC diagnostics commands.
                     RefreshDiagnosticsLabel();
                     return "ok";

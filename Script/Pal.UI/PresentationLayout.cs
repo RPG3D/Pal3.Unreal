@@ -64,7 +64,11 @@ public static class PresentationLayout
             Offset(panel, "size", -gap, buttons.Length / 2 * step);
             Offset(controls.Single(e => (string?)e?["id"] == "pal4_menu_heading")!, "size", -gap, 0);
             for (int i = 0; i < buttons.Length; i++)
+            {
                 Offset(buttons[i]!, "position", -(i % 2) * gap, (i + 1) / 2 * step);
+                if ((int)buttons[i]!["size"]![0]! > wide-gap)
+                    Offset(buttons[i]!, "size", -gap, 0);
+            }
         }
         Fit(panel, width, height);
         return layout.ToJsonString();
