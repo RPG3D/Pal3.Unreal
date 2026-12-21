@@ -16,6 +16,26 @@
 - 动态材质从提交首个待建 section 起由临时强引用保护。分批创建组件后由网格材质槽接管引用。切图、取消和正常完成都会清理暂存引用。分块提交达到 64,000 个顶点或 128 个 section 后让出一帧，单个大 section 仍可越过该阈值。
 - 透明物件和标题特效按原始顺序添加。树冠、草、水面、天空、水花都用静态网格，水车通过组件绕原始枢轴旋转。天气只建一次四边形，每次更新批量提交实例变换。角色默认用 GPU 蒙皮，CPU 回退通过 UE 的动态网格更新位置。
 - Windows UE 5.9 ES3.1 复测中，狂风寨有 311 个临时静态网格、21 组 ISM、49 个实例。明州街道有 400 个临时静态网格、398 个单体组件、89 组 ISM、458 个实例。切换 CPU/GPU 蒙皮、测试天气，返回选游戏并执行 GC 后，临时静态网格、ISM 和角色动态网格组件均为 0。
+## 运行时 DDS 流送
+
+仙五和前传共用 [Pal5DdsBatch](../../Script/Pal5.Frontend/Pal5NativeTexture.cs)。场景和角色的同步加载与异步预取均设置 `AllowCompressed`、`StreamFromFile`。只对可直接上传、尺寸为二次幂且有多级 Mip 的普通文件启用。UI、草图集裁切、只有一级的文件、需要解码或颜色转换的纹理保留原有上传方式。
+
+- [RuntimeTextureLibrary](../../Source/RuntimeAssets/Private/RuntimeTextureLibrary.cpp) 首次仍读取完整文件，保留透明度检测，上传后仅持有可重读路径和必要的常驻尾部。异步补层时按 DDS 文件头偏移和 UE 需要的连续范围读取。源文件必须在纹理生命周期内可读且内容不变。
+- [RuntimeMipProvider](../../Source/RuntimeAssets/Private/RuntimeMipProvider.cpp) 以原始 Mip 0 为基准，保留最长边 128 像素以下（含 128）的尾部，至少常驻最后一级。原版 1024、512、256 的三级链仅常驻 256，不补造 128 及以下的层。UE 按视图、网格 UV 密度、可见性和预算选择层级。没有固定切换距离，也没有调整几何 LOD。
+- 标题与入场加载保持遮罩，等 UE 完成首轮需求评估及驻留趋稳，额外等待最多 1 秒，超时后继续流送。菜单与游戏内 UI 的性能统计支持 F3 或三指点按。该性能面板的显存估算与下述 RuntimeAssets 纹理统计口径不同。
+- `stat RuntimeMips` 显示各级最高驻留 Mip 的纹理数量，包括固定纹理。`RuntimeAssets.Mips` 另打印 UE 驻留与完整链分配估算。需要固定组对照时在加载前执行 `RuntimeTexture.StreamDDS 0`，恢复用 1。仅诊断缓存时临时执行 `r.Streaming.DropMips 1`，测完恢复为 0，不写入项目配置。
+
+Win64 UE 5.9 DX12 编辑器 1920×1080，开场对白执行 `freeze 1`，在同一机位比较默认缓存和临时丢弃未使用层。两次采样间相机和游戏时间一致，待处理请求及读取失败数均为零。下表仅为 RuntimeAssets 持有纹理的 UE 分配估算，包含固定纹理。不能据此推断手机整机内存或其他地图收益。
+
+| 镜头 | 参与流送 / 总张数 | 完整链 MiB | 默认驻留 MiB | 丢弃多余缓存后 MiB |
+|---|---:|---:|---:|---:|
+| 狂风寨抓鸟 | 114 / 312 | 134.4 | 132.6 | 130.3 |
+| 前传明州账房 | 80 / 105 | 179.4 | 179.4 | 179.4 |
+
+### 同步到 DotNetPal
+
+保留一份 `RuntimeMipProvider`、`FMipReader`、`FMipTargets` 和 `GetRuntimeMipActivity`。如果目标已有通用流送模块，只合入短链校验与首个常驻层选取、普通文件回读、网格 UV 密度、仙五的两条加载入口与预热。保留目标已有的其他读取源、像素格式和颜色空间逻辑。特别注意同步读取与预取结束都必须走同一个 Upload。重新生成目标平台托管绑定，运行 `SharpDemo.RuntimeTexture.StreamChain` 和 `SharpDemo.RuntimeTexture.StreamShortFile`。后者用三级 DDS 验证驻留层数 1 → 3 → 2 → 1。
+
 ## 草片覆盖与 Android 同机位复测
 
 2026-12-13，狂风寨抓鸟对白 51416。原版 D3D9 的草透明度和风摆见[原版记录](PAL5_RETAIL_REFERENCE.md)。本轮只改草片，保留原来的三片交叉、每丛位置、朝向、贴图帧、速度、风幅、光照和投影。无按距离切换的几何或材质。树冠没有调整。

@@ -175,9 +175,18 @@ public partial class APal5Driver : AActor
                         $"player={player.X:0},{player.Y:0},{player.Z:0} stats=[{_actorStats}]");
                 }
             }
+            if (_warmingScene)
+            {
+                if (!WaitForFirstView())
+                {
+                    _warmingScene = false;
+                    RevealScene();
+                }
+                return;
+            }
             if (_titleBuild != null)
             {
-                UpdateTitleCamera(dt);
+                if (_warmStart == 0) UpdateTitleCamera(dt);
                 UpdateCamera(dt);
                 SyncOverlays(dt);
                 StepTitleLoading();
@@ -313,10 +322,8 @@ public partial class APal5Driver : AActor
                         $"look={_context.CameraLook.X:0},{_context.CameraLook.Y:0},{_context.CameraLook.Z:0} " +
                         $"player={leader.X:0},{leader.Y:0},{leader.Z:0} npcs={_context.Npcs.Count} stats=[{_actorStats}]");
                 }
-                _loading?.Dispose();
-                _loading = null;
-                _sceneView?.Profile.Log(_sceneView.SceneName);
-                _dismissSceneCover = false;
+                _warmingScene = WaitForFirstView();
+                if (!_warmingScene) RevealScene();
             }
             if (!sampleStory) return;
             double totalMs = StoryElapsedMs(storyStart);
@@ -1093,12 +1100,47 @@ public partial class APal5Driver : AActor
         }
     }
 
+    private bool _warmingScene;
+    private long _warmStart;
+    private int _warmFrames, _quietFrames, _lastLevels, _cycle;
+
+    // Keep the existing cover up while UE processes the target view. Do not
+    // advance the director or force residency while the streamer is catching up.
+    private bool WaitForFirstView()
+    {
+        int count = UnrealSharp.RuntimeAssets.URuntimeTextureLibrary.GetRuntimeMipActivity(out int pending, out int levels);
+        if (_warmStart == 0)
+        {
+            if (count == 0 || _loading == null) return false;
+            _warmStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            _warmFrames = _quietFrames = _lastLevels = 0;
+            _cycle = 2 + Math.Clamp(SystemLibrary.GetConsoleVariableIntValue("r.Streaming.FramesForFullUpdate"), 1, 60);
+            _loading.SetProgress(.99f, "正在准备首屏纹理");
+        }
+        ++_warmFrames;
+        _quietFrames = pending == 0 && levels == _lastLevels ? _quietFrames + 1 : 0;
+        _lastLevels = levels;
+        double ms = System.Diagnostics.Stopwatch.GetElapsedTime(_warmStart).TotalMilliseconds;
+        if (count > 0 && (_warmFrames <= 3 * _cycle || _quietFrames < _cycle) && ms < 1000) return true;
+        _warmStart = 0;
+        UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] first view {ms:F0}ms textures={count} pending={pending}");
+        return false;
+    }
+
+    private void RevealScene()
+    {
+        _loading?.Dispose();
+        _loading = null;
+        _sceneView?.Profile.Log(_sceneView.SceneName);
+        _dismissSceneCover = false;
+    }
+
     private void StepTitleLoading()
     {
         if (_titleBuild == null || _data == null) return;
         try
         {
-            if (_titleBuild.MoveNext())
+            if (_warmStart == 0 && _titleBuild.MoveNext())
             {
                 var (progress, detail) = _titleBuild.Current;
                 _loading?.SetProgress(progress, detail);
@@ -1109,6 +1151,7 @@ public partial class APal5Driver : AActor
         {
             UnrealSharp.Log.UnrealLogger.LogWarning("Pal5", $"[pal5] title backdrop failed: {error}");
         }
+        if (WaitForFirstView()) return;
         _titleBuild.Dispose();
         _titleBuild = null;
         _loading?.Dispose();

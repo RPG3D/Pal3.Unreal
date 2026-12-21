@@ -58,7 +58,7 @@ internal sealed class Pal5DdsBatch(Pal5DdsBatch? scene = null) : IDisposable
         using (Pal5LoadProfile.Measure("Pal5.Load.Resolve", path)) resolved = data.Vfs.Resolve(path);
         using var measure = Pal5LoadProfile.Measure("Pal5.Load.DdsBegin", path);
         long start = Stopwatch.GetTimestamp();
-        int handle = URuntimeTextureLibrary.BeginLoadDDS(resolved, new() { AllowCompressed = true });
+        int handle = URuntimeTextureLibrary.BeginLoadDDS(resolved, new() { AllowCompressed = true, StreamFromFile = true });
         if (handle != 0) _pending.Add(path, (handle, start));
     }
 
@@ -80,7 +80,7 @@ internal sealed class Pal5DdsBatch(Pal5DdsBatch? scene = null) : IDisposable
         if (TryGet(path, out var cached)) return cached;
         // A synchronous request (e.g. a scripted spawn) can overtake a prefetch.
         if (_pending.Remove(path, out var request)) URuntimeTextureLibrary.CancelLoadDDS(request.Handle);
-        var texture = Pal5NativeTexture.Load(data, path, out var info, new() { AllowCompressed = true });
+        var texture = Pal5NativeTexture.Load(data, path, out var info, new() { AllowCompressed = true, StreamFromFile = true });
         return Store(path, texture, info);
     }
 
