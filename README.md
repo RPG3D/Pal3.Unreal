@@ -1,12 +1,37 @@
-# SharpDemo = UE5 + UnrealSharp + OpenPAL3 + Pal3.Unity
+# SharpDemo · UnrealSharp 移动端移植验证工程
 
 简体中文 | [English](README_EN.md)
 
-[下载 Android APK](https://github.com/RPG3D/Pal3.Unreal/releases)
+**SharpDemo 的核心目标是让 [UnrealSharp](https://github.com/UnrealSharp/UnrealSharp) 在 Android 和 iOS 上运行 C# 游戏逻辑。** 我们用 UE 5.9 验证托管程序集打包、.NET 运行时启动和 C# 与 C++ 互调，并在真机上调试和分析性能。
 
-SharpDemo 是 [UnrealSharp](https://github.com/UnrealSharp/UnrealSharp) 移动端移植的验证工程。我们在 UE 5.9 中用 C# 重现五款《仙剑奇侠传》的场景和剧情，借此验证 C# 与 C++ 的互调、托管程序集打包，以及 Mono 和 CoreCLR 在不同平台上的运行表现。
+**《仙剑奇侠传》系列的后续移植由 DotNetPal 承接。** SharpDemo 回归 UnrealSharp 移动端适配，保留现有五款游戏作为回归用例。
 
-**需要自备原版游戏数据。** APK 和仓库均不包含完整游戏资源。只需准备想玩的那一款，启动后从游戏列表选择即可。
+[UnrealSharp 移动端适配分支](https://github.com/RPG3D/UnrealSharp/tree/mobile20261120) · [下载 Android APK（UE 版，文件名以 `Pal3.Unreal-` 开头）](https://github.com/RPG3D/Pal3.Unreal/releases)
+
+## 为什么选择 UnrealSharp 和 C#
+
+- **编译时就能发现接口错误。** UnrealSharp 为 UE 的类、属性和方法生成强类型 C# 绑定。比如 C++ 改了方法签名，重新生成绑定后，编译器就能指出需要修改的调用点。使用动态类型的 Lua 或 JavaScript 时，这类错误往往要等到执行相应脚本才会暴露。
+- **开发和调试工具成熟。** 使用 .NET SDK 构建，在 Visual Studio、Rider 或装有 C# 扩展的 VS Code 中查找引用、跨项目重构、设断点和检查调用栈。相比之下，在 UE 中嵌入 Lua 或 QuickJS 通常还要为宿主额外接入调试器。
+- **高频调用开销低。** UnrealSharp 在构建时生成 UE API 的绑定代码，C# 通过 `delegate* unmanaged` 函数指针直接调用 C++ 导出入口，减少每帧更新角色、镜头和 UI 时的动态查找与分发开销。
+- **同一套 C# 代码可以跨平台运行。** Android 上的 Mono JIT 将 C# 编译产生的中间语言（IL） 转为机器码，iOS 上的 Mono 解释器可以直接执行同一份 IL。
+- **通过 MVC 解耦玩法与引擎。** 模型（Model）管理游戏数据和状态，控制器（Controller）处理剧情推进、战斗结算和存读档，视图（View）负责对接引擎的渲染、音频、输入和 UI。迁移到同样支持 C# 的 Unity 或 Godot 时，可以复用模型和控制器，集中适配视图层。
+
+## 如何验证移动端适配
+
+| 运行环境 | 默认运行时 | 主要验证内容 |
+|---|---|---|
+| Android | Mono JIT | 在 ARM64 真机上加载托管程序集，执行 C# 逻辑并调用 UE 原生接口 |
+| iOS / iPadOS | Mono 解释器 | 在不使用 JIT 的情况下运行同一套 C# 逻辑 |
+| UE 编辑器 | Mono JIT | 调试 C# 代码、验证热重载，复现和定位真机问题 |
+| Win64 打包游戏 | CoreCLR | 对照桌面与移动端的运行时行为 |
+
+移动端 CoreCLR 也是适配方向，需要单独构建和验证。运行时选择、打包与热重载流程见[构建与工程说明](Docs/MANAGED_GAME_MODULES.md)。
+
+## 为什么用《仙剑奇侠传》做验证
+
+一次切图就会涉及 C# 读取原版资源、调用 C++ 创建网格和贴图、更新 UI，以及释放上一张地图的对象。通过剧情点反复进入同一场景，可以对比不同平台的画面、加载时间和内存占用。
+
+项目从移植 [Pal3.Unity](https://github.com/0x7c13/Pal3.Unity) 起步。它提供了仙三和问情篇的 C# 玩法代码，以及可运行的 Unity 对照版本。[OpenPAL3](https://github.com/dontpanic92/OpenPAL3) 为资源格式和脚本行为提供了参考。五款游戏在 UE 中共用菜单、对白和提示组件。
 
 ## Android 实机画面（Mono JIT）
 
@@ -24,51 +49,11 @@ SharpDemo 是 [UnrealSharp](https://github.com/UnrealSharp/UnrealSharp) 移动�
 |:---:|:---:|
 | <a href="Docs/images/pal4-chenzhou-ipad.png"><img src="Docs/images/pal4-chenzhou-ipad-thumb.jpg" width="400" alt="仙剑奇侠传四在 iPad 上的陈州城剧情画面"></a> | <a href="Docs/images/pal4-ice-sanctum-ipad.png"><img src="Docs/images/pal4-ice-sanctum-ipad-thumb.jpg" width="400" alt="仙剑奇侠传四在 iPad 上的琼华派后山禁地与冰中的玄霄"></a> |
 
-## 准备游戏数据
+## 运行示例
 
-### Android
+**请自备正版游戏数据。** APK 和仓库均不包含完整游戏资源，只需准备想体验的那一款。
 
-安装 APK，将原版数据复制到系统下载目录 `/sdcard/Download/`，保留原有目录结构。首次启动游戏时，按提示在系统设置中授予“所有文件访问”权限，然后返回游戏。
-
-| 游戏 | 目标目录 | 可用来核对路径的文件 |
-|---|---|---|
-| 仙剑三 | `PAL3/` | `basedata/basedata.cpk` |
-| 问情篇 | `PAL3A/` | `basedata/basedata.cpk` |
-| 仙剑四 | `PAL4/gamedata/` | `script.cpk` |
-| 仙剑五 | `PAL5/` | `Config/Data/MapInfo.ini` |
-| 仙剑五前传 | `PAL5Q/` | `Config/Data/MapInfo.ini` |
-
-仙五和前传请分别复制原版安装目录中的数据，保留 `flash/` 下的动画文件。例如，前传的地图配置应位于 `/sdcard/Download/PAL5Q/Config/Data/MapInfo.ini`。
-
-### Windows 与 macOS
-
-启动器会搜索 Steam 主库和其他游戏库。若未找到数据，仙三、问情篇和仙四可在游戏中选择安装目录。仙五和前传可分别设置环境变量 `PAL5_DATA`、`PAL5Q_DATA`，指向包含 `Config` 的安装目录。
-
-### iOS 与 iPadOS
-
-原版数据统一保存在「文件 > 我的 iPad」里的一个共享文件夹（例如 `Downloads`），每款游戏一个子文件夹，目录结构与 Android 的 `/sdcard/Download/` 相同（见上表）。首次使用时打开 SharpDemo 启动器的「数据文件夹」选择该共享文件夹（授权以书签保存）。共享文件夹不属于 SharpDemo，卸载应用不会删除数据，也可以授权给 Godot 版等其他应用共用。
-
-从电脑复制时先传到 SharpDemo 的 `Documents/<游戏>`（仙五和前传分别为 `Documents/PAL5`、`Documents/PAL5Q`），再在启动器的「数据文件夹」中点击「导入 App 内数据」移入共享文件夹；导入完成前请勿卸载应用。已有单游戏书签授权和 `Documents/` 下的数据仍作为兼容回退。
-
-### 从电脑复制到移动设备
-
-仓库中的复制脚本支持 `pal3`、`pal3a` 和 `pal4`，`all` 仅指这三款。脚本会查找 Steam 安装目录，跳过目标端已有的同大小文件。Android 需要 ADB，iOS 需要 Python 和 pymobiledevice3。
-
-| 目标 | Windows | macOS |
-|---|---|---|
-| Android · 仙剑三 | `CopyGameDataToMobile.bat android pal3` | `./CopyGameDataToMobile.sh android pal3` |
-| iOS · 仙剑四 | `CopyGameDataToMobile.bat ios pal4` | `./CopyGameDataToMobile.sh ios pal4` |
-
-## 开发
-
-[Pal3.Unity](https://github.com/0x7c13/Pal3.Unity) 为仙三和问情篇提供了 C# 玩法代码与可运行的对照版本。OpenPAL3 为原版资源格式和脚本行为提供了参考。项目将剧情、存档等逻辑与 UE 渲染和输入分开，五款游戏共用菜单、对白和提示组件。
-
-C# 的静态检查可以在编译时发现类型和接口错误，Visual Studio、Rider 和 VS Code 均可用于调试。UnrealSharp 在构建时生成绑定，通过 `delegate* unmanaged` 调用原生函数，降低跨语言调用开销。
-
-1. 在仓库根目录运行 `git submodule update --init --recursive`。
-2. 安装 .NET 10 SDK，使用 UE 5.9 源码构建版打开 `SharpDemo.uproject`。
-3. 在 Windows 上打包前，确认项目已关联本机引擎，并将 `BuildAndroid.bat` 中的 `ANDROID_HOME` 和 `NDKROOT` 改为本机路径。运行 `BuildAndroid.bat Test` 后，安装包位于 `ArchivedBuilds/Android/SharpDemo-Android-Test-arm64.apk`。
-
-编辑器和移动端默认使用 Mono，Win64 打包版本默认使用 CoreCLR。详见[构建与工程说明](Docs/MANAGED_GAME_MODULES.md)。
+- **Android / iOS**　打开游戏列表中的「安装帮助」，点击「复制」，把提示词发给电脑上的 AI 助手，按提示传输数据并完成授权。
+- **Windows / macOS**　启动器会自动查找 Steam 游戏库。未找到时，仙三、问情篇和仙四可手动选择目录，仙五和前传可分别设置 `PAL5_DATA` 和 `PAL5Q_DATA`，指向包含 `Config/Data/MapInfo.ini` 的游戏目录。
 
 powered by UnrealEngine  UnrealSharp  OpenPAL3  PAL3.Unity

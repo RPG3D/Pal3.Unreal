@@ -1,12 +1,37 @@
-# SharpDemo = UE5 + UnrealSharp + OpenPAL3 + Pal3.Unity
+# SharpDemo · Testing UnrealSharp on Mobile
 
 [简体中文](README.md) | English
 
-[Download the Android APK](https://github.com/RPG3D/Pal3.Unreal/releases)
+**SharpDemo focuses on bringing [UnrealSharp](https://github.com/UnrealSharp/UnrealSharp) to Android and iOS so developers can run C# gameplay code on mobile devices.** We use UE 5.9 to test .NET runtime startup, calls between C# and UE, managed assembly packaging, debugging and performance profiling on real devices.
 
-SharpDemo tests the mobile port of [UnrealSharp](https://github.com/UnrealSharp/UnrealSharp). It recreates scenes and story sequences from five Sword and Fairy games in UE 5.9 using C#. These games exercise C# and C++ interop, managed assembly packaging, and the Mono and CoreCLR runtimes across platforms.
+**DotNetPal is taking over further development of the Sword and Fairy ports.** SharpDemo is refocusing on UnrealSharp for mobile and keeping the five existing games as regression tests.
 
-**Bring your own game data.** The APK and repository do not include the full game assets. Install the data for just the game you want to play, then select it in the launcher.
+[UnrealSharp mobile branch](https://github.com/RPG3D/UnrealSharp/tree/mobile20261120) · [Download the Android APK (UE build, filename starts with `Pal3.Unreal-`)](https://github.com/RPG3D/Pal3.Unreal/releases)
+
+## Why UnrealSharp and C#?
+
+- **Catch API changes at compile time.** UnrealSharp generates strongly typed C# bindings for UE classes, properties and methods. When a C++ method signature changes, rebuilding the bindings lets the compiler flag affected calls. In dynamically typed Lua or JavaScript, these errors often surface only when the script runs.
+- **Use mature development tools.** Build with the .NET SDK, then use Visual Studio, Rider or VS Code with a C# extension to find references, refactor across projects, set breakpoints and inspect call stacks. Embedding Lua or QuickJS in UE typically requires additional debugger integration in the host.
+- **Keep frequent calls inexpensive.** UnrealSharp generates UE API bindings at build time. C# calls exported C++ functions directly through `delegate* unmanaged` function pointers, reducing dynamic lookup and dispatch overhead when updating characters, cameras and UI every frame.
+- **Run the same C# code across platforms.** Mono’s JIT compiles the intermediate language (IL) produced by the C# compiler into machine code on Android. On iOS, Mono can interpret the same IL.
+- **Reuse gameplay code across engines with MVC.** The Model manages game data and state. The Controller handles story progression, combat resolution, saving and loading. The View connects to the engine’s rendering, audio, input and UI APIs. Since Unity and Godot also support C#, a port can reuse the Model and Controller and focus on adapting the View.
+
+## What we test
+
+| Environment | Default runtime | Main checks |
+|---|---|---|
+| Android | Mono JIT | Load managed assemblies, run C# gameplay code and call native UE APIs on ARM64 devices |
+| iOS / iPadOS | Mono interpreter | Run the same C# gameplay code without JIT compilation |
+| UE Editor | Mono JIT | Debug C# code, test hot reload and reproduce issues seen on devices |
+| Packaged Win64 game | CoreCLR | Compare runtime behavior on desktop and mobile |
+
+Mobile CoreCLR support is also under development and requires separate builds and testing. See the [build and project notes](Docs/MANAGED_GAME_MODULES.md) for runtime selection, packaging and hot reload.
+
+## Why Sword and Fairy?
+
+A single map change exercises C# asset loading, C++ mesh and texture creation, UI updates and cleanup of objects from the previous map. Story checkpoints let us revisit the same scene to compare visuals, load times and memory use across platforms.
+
+SharpDemo began as a port of [Pal3.Unity](https://github.com/0x7c13/Pal3.Unity), which provided C# gameplay code and a working Unity reference for Sword and Fairy 3 and its Gaiden. [OpenPAL3](https://github.com/dontpanic92/OpenPAL3) helped us interpret the original asset formats and scripts. All five games share menu, dialogue and notification components in UE.
 
 ## Android gameplay (Mono JIT)
 
@@ -24,51 +49,11 @@ SharpDemo tests the mobile port of [UnrealSharp](https://github.com/UnrealSharp/
 |:---:|:---:|
 | <a href="Docs/images/pal4-chenzhou-ipad.png"><img src="Docs/images/pal4-chenzhou-ipad-thumb.jpg" width="400" alt="Sword and Fairy 4 dialogue in Chenzhou on iPad"></a> | <a href="Docs/images/pal4-ice-sanctum-ipad.png"><img src="Docs/images/pal4-ice-sanctum-ipad-thumb.jpg" width="400" alt="Sword and Fairy 4 on iPad: Xuanxiao encased in ice at the Qionghua Sect's forbidden grounds"></a> |
 
-## Set up game data
+## Run the demo
 
-### Android
+**Bring your own licensed copy of the game you want to try.** Neither the APK nor the repository includes the full game assets. You only need data for one game.
 
-Install the APK and copy the original game data into `/sdcard/Download/`, preserving the folder structure. When prompted on first launch, grant **All files access** in Android settings and return to the game.
-
-| Game | Destination under Downloads | File to check inside that folder |
-|---|---|---|
-| Sword and Fairy 3 | `PAL3/` | `basedata/basedata.cpk` |
-| Sword and Fairy 3 Gaiden | `PAL3A/` | `basedata/basedata.cpk` |
-| Sword and Fairy 4 | `PAL4/gamedata/` | `script.cpk` |
-| Sword and Fairy 5 | `PAL5/` | `Config/Data/MapInfo.ini` |
-| Sword and Fairy 5 Prequel | `PAL5Q/` | `Config/Data/MapInfo.ini` |
-
-Copy Sword and Fairy 5 and its prequel into separate folders. Keep the animation files in `flash/`. For example, the prequel's map configuration should be at `/sdcard/Download/PAL5Q/Config/Data/MapInfo.ini`.
-
-### Windows and macOS
-
-The launcher searches your Steam libraries. If it cannot find Sword and Fairy 3, its Gaiden, or Sword and Fairy 4, select the installation folder in the game. For Sword and Fairy 5 and its prequel, set `PAL5_DATA` and `PAL5Q_DATA` respectively to the installation folder containing `Config`.
-
-### iOS and iPadOS
-
-Original game data lives in one shared folder under **Files › On My iPad** (for example `Downloads`), with one subfolder per game laid out like Android's `/sdcard/Download/` (see the table above). On first use open **Data Folder** in the SharpDemo launcher and choose that shared folder; the grant is stored as a bookmark. The shared folder belongs to no app, so uninstalling SharpDemo keeps the data and the Godot build can be granted the same folder.
-
-When copying from a computer, put the data under SharpDemo's `Documents/<GAME>` first (`Documents/PAL5` and `Documents/PAL5Q` for Sword and Fairy 5 and its prequel), then tap **Import App Data** in the launcher's Data Folder panel to move it into the shared folder. Do not uninstall the app before the import finishes. Existing per-game bookmarks and data under `Documents/` remain supported as fallbacks.
-
-### Copy from a computer to a mobile device
-
-The copy scripts support `pal3`, `pal3a`, and `pal4`. The `all` option covers only these three games. The scripts look for Steam installations and skip files of the same size at the destination. Android requires ADB. iOS requires Python and pymobiledevice3.
-
-| Destination | Windows | macOS |
-|---|---|---|
-| Android · Sword and Fairy 3 | `CopyGameDataToMobile.bat android pal3` | `./CopyGameDataToMobile.sh android pal3` |
-| iOS · Sword and Fairy 4 | `CopyGameDataToMobile.bat ios pal4` | `./CopyGameDataToMobile.sh ios pal4` |
-
-## Development
-
-[Pal3.Unity](https://github.com/0x7c13/Pal3.Unity) provided C# gameplay code and a working reference for Sword and Fairy 3 and its Gaiden. OpenPAL3 helped us interpret the original assets and scripts. Story and save logic stay separate from UE rendering and input. All five games share menu, dialogue, and notification components.
-
-C# catches type and API errors at compile time. Visual Studio, Rider, and VS Code support debugging. UnrealSharp generates bindings at build time and calls native functions through `delegate* unmanaged` to reduce interop overhead.
-
-1. Run `git submodule update --init --recursive` from the repository root.
-2. Install the .NET 10 SDK and open `SharpDemo.uproject` with a source build of UE 5.9.
-3. On Windows, associate the project with your local engine build and update `ANDROID_HOME` and `NDKROOT` in `BuildAndroid.bat` to match your SDK and NDK paths. Run `BuildAndroid.bat Test` to generate `ArchivedBuilds/Android/SharpDemo-Android-Test-arm64.apk`.
-
-The editor and mobile builds default to Mono. Packaged Win64 games default to CoreCLR. See the [build and project notes](Docs/MANAGED_GAME_MODULES.md).
+- **Android / iOS** — Open **Install Help** in the launcher, select **Copy** and paste the prompt into an AI assistant on your computer. Follow its instructions to transfer the data and grant access.
+- **Windows / macOS** — The launcher searches your Steam libraries. If it cannot find the game, select the installation folder for Sword and Fairy 3, its Gaiden or Sword and Fairy 4. For Sword and Fairy 5 or its prequel, set `PAL5_DATA` or `PAL5Q_DATA` respectively to the game folder containing `Config/Data/MapInfo.ini`.
 
 powered by UnrealEngine  UnrealSharp  OpenPAL3  PAL3.Unity
