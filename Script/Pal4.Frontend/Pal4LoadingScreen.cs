@@ -16,23 +16,16 @@ namespace ManagedSharpDemo;
 internal sealed class Pal4LoadingScreen : IDisposable
 {
     private const float MascotFrameSeconds = 0.12f;
-    private const float IndeterminateSeconds = 2.4f;
 
     private readonly Pal4CpkArchive _archive;
     private readonly Pal4LoadingLayout _layout;
+    private readonly Pal4LoadingState _state = new();
     private readonly Dictionary<string, UTexture2D?> _atlases = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<UTexture2D> _owned = new();
 
     private int _sequenceFrame;
     private float _sequenceTimer;
-    private float _elapsed;
     private int _maskVisibleSlices = -1;
-    private float _targetProgress = -1;
-    private float _displayedProgress = -1;
-    private bool _hasProgress;
-    private string _phase = string.Empty;
-    private string _detail = string.Empty;
-    private string _destination = string.Empty;
     private int _percent = -1;
 
     private Pal4LoadingScreen(Pal4CpkArchive archive, Pal4LoadingLayout layout, URuntimeJsonWidget widget)
@@ -94,26 +87,11 @@ internal sealed class Pal4LoadingScreen : IDisposable
     }
 
     /// <summary>Known progress in 0..1, or a negative value for an indeterminate bar.</summary>
-    public void SetProgress(float progress)
-    {
-        _hasProgress = progress >= 0;
-        _targetProgress = progress;
-        if (_hasProgress)
-        {
-            if (_displayedProgress < 0) _displayedProgress = 0;
-        }
-        else
-        {
-            _displayedProgress = -1;
-        }
-    }
+    public void SetProgress(float progress) => _state.SetProgress(progress);
 
     /// <summary>Names the destination shown on the same row as the phase
     /// and percentage (e.g. 前往太平村 · 正在准备场景 … 42%).</summary>
-    public void SetDestination(string? title)
-    {
-        _destination = title?.Trim() ?? string.Empty;
-    }
+    public void SetDestination(string? title) => _state.SetDestination(title);
 
     /// <summary>Current phase and item detail, mirroring PAL3's loading text.
     /// With a destination, the upper row is only "前往&lt;map&gt;" so the
@@ -121,27 +99,13 @@ internal sealed class Pal4LoadingScreen : IDisposable
     /// the smaller detail row underneath.</summary>
     public void SetTask(string phase, string detail)
     {
-        string shownPhase = _destination.Length > 0 ? $"前往{_destination}" : phase;
-        string shownDetail = _destination.Length > 0
-            ? (detail.Length > 0 ? $"{phase} · {detail}" : phase)
-            : detail;
-        if (!string.Equals(shownPhase, _phase, StringComparison.Ordinal))
-        {
-            _phase = shownPhase;
-            Widget.SetElementText("loading_phase", shownPhase);
-        }
-
-        if (!string.Equals(shownDetail, _detail, StringComparison.Ordinal))
-        {
-            _detail = shownDetail;
-            Widget.SetElementText("loading_detail", shownDetail);
-        }
+        Pal4LoadingTextUpdate change = _state.SetTask(phase, detail);
+        if (change.PhaseChanged) Widget.SetElementText("loading_phase", _state.ShownPhase);
+        if (change.DetailChanged) Widget.SetElementText("loading_detail", _state.ShownDetail);
     }
 
     public void Tick(float deltaTime)
     {
-        _elapsed += deltaTime;
-
         if (_layout.Sequence is { Frames.Count: > 1 } sequence)
         {
             _sequenceTimer += deltaTime;
@@ -153,38 +117,15 @@ internal sealed class Pal4LoadingScreen : IDisposable
             }
         }
 
-        float progress;
-        if (_hasProgress)
-        {
-            // OpenPAL3 eases the bar instead of stepping it.
-            float alpha = 1f - MathF.Exp(-10f * deltaTime);
-            _displayedProgress += (_targetProgress - _displayedProgress) * alpha;
-            progress = Math.Clamp(_displayedProgress, 0, 1);
-        }
-        else
-        {
-            // VLC conversions do not report progress; fill and empty the bar
-            // so the screen still looks alive.
-            float t = _elapsed % IndeterminateSeconds / IndeterminateSeconds;
-            progress = t < 0.5f ? t * 2f : (1f - t) * 2f;
-        }
+        _state.Tick(deltaTime);
+        SetMask(_state.MaskFraction);
+        SetFairy(_state.MaskFraction);
 
-        SetMask(progress);
-        SetFairy(progress);
-
-        if (_hasProgress)
+        int percent = _state.Percent;
+        if (percent != _percent)
         {
-            int percent = (int)MathF.Round(progress * 100f);
-            if (percent != _percent)
-            {
-                _percent = percent;
-                Widget.SetElementText("loading_percent", percent + "%");
-            }
-        }
-        else if (_percent != -1)
-        {
-            _percent = -1;
-            Widget.SetElementText("loading_percent", string.Empty);
+            _percent = percent;
+            Widget.SetElementText("loading_percent", percent < 0 ? string.Empty : percent + "%");
         }
     }
 

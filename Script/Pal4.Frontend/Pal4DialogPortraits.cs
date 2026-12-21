@@ -1,6 +1,5 @@
-using System.Xml;
-using System.Xml.Linq;
 using Pal4.Core.Archive;
+using Pal4.Core.UI;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
 using UnrealSharp.Log;
@@ -10,7 +9,7 @@ namespace ManagedSharpDemo;
 internal sealed class Pal4DialogPortraits : IDisposable
 {
     private readonly Pal4CpkArchive _archive;
-    private readonly Dictionary<string, Portrait> _portraits = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Pal4PortraitCatalog _catalog;
     private readonly Dictionary<string, UTexture2D> _atlases = new(StringComparer.OrdinalIgnoreCase);
 
     public Pal4DialogPortraits(string path)
@@ -18,30 +17,7 @@ internal sealed class Pal4DialogPortraits : IDisposable
         _archive = Pal4CpkArchive.Open(path);
         try
         {
-            foreach (Pal4CpkEntry entry in _archive.Entries)
-            {
-                if (!entry.IsFile || !entry.FullPath.StartsWith("portrait/", StringComparison.OrdinalIgnoreCase) ||
-                    !entry.FullPath.EndsWith(".imageset", StringComparison.OrdinalIgnoreCase)) continue;
-
-                using var stream = new MemoryStream(_archive.ReadAllBytes(entry), writable: false);
-                using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit });
-                XElement? sheet = XDocument.Load(reader).Root;
-                string? imageFile = (string?)sheet?.Attribute("Imagefile");
-                if (sheet?.Name != "Imageset" || string.IsNullOrEmpty(imageFile)) continue;
-                string atlas = "imagesets/" + Path.GetFileName(imageFile.Replace('\\', '/'));
-                foreach (XElement image in sheet.Elements("Image"))
-                {
-                    string? name = (string?)image.Attribute("Name");
-                    int x = (int?)image.Attribute("XPos") ?? -1;
-                    int y = (int?)image.Attribute("YPos") ?? -1;
-                    int width = (int?)image.Attribute("Width") ?? 0;
-                    int height = (int?)image.Attribute("Height") ?? 0;
-                    if (!string.IsNullOrEmpty(name) && x >= 0 && y >= 0 && width > 0 && height > 0)
-                    {
-                        _portraits[name] = new Portrait(atlas, x, y, width, height);
-                    }
-                }
-            }
+            _catalog = Pal4PortraitCatalog.Load(_archive);
         }
         catch
         {
@@ -52,16 +28,15 @@ internal sealed class Pal4DialogPortraits : IDisposable
 
     public DialogPortrait? Resolve(string? name, bool left)
     {
-        if (name == null || !_portraits.TryGetValue(name, out Portrait portrait)) return null;
-
+        if (!_catalog.TryGet(name, out Pal4PortraitSlice portrait)) return null;
         try
         {
-            if (!_atlases.TryGetValue(portrait.Atlas, out UTexture2D? texture) || !texture.IsValid())
+            if (!_atlases.TryGetValue(portrait.AtlasPath, out UTexture2D? texture) || !texture.IsValid())
             {
-                if (_archive.FindByPath(portrait.Atlas) is not { } entry) return null;
+                if (_archive.FindByPath(portrait.AtlasPath) is not { } entry) return null;
                 texture = RenderingLibrary.ImportBufferAsTexture2D(_archive.ReadAllBytes(entry));
                 if (texture == null) return null;
-                _atlases[portrait.Atlas] = texture;
+                _atlases[portrait.AtlasPath] = texture;
             }
 
             float width = texture.SizeX;
@@ -78,6 +53,4 @@ internal sealed class Pal4DialogPortraits : IDisposable
     }
 
     public void Dispose() => _archive.Dispose();
-
-    private readonly record struct Portrait(string Atlas, int X, int Y, int Width, int Height);
 }

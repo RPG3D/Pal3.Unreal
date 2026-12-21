@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Pal4.Core.Game;
 using Pal4.Core.UI;
 using UnrealSharp.SharpDemo;
@@ -6,83 +5,39 @@ using UnrealSharp.SharpDemo;
 namespace ManagedSharpDemo;
 
 /// <summary>
-/// Reads/writes the PAL4 port-native JSON saves under Saved/PAL4Saves.
-/// The original Steam save/N.dat files stay read-only and are handled by
+/// UE filesystem adapter for the shared PAL4 slot store under Saved/PAL4Saves.
+/// Original Steam save/N.dat files stay read-only and are handled by
 /// <see cref="Pal4SaveFile"/>; these slots are for in-game save/load.
 /// </summary>
 internal sealed class Pal4SaveStore
 {
-    public const int AutoSlot = Pal.UI.SaveMenuController.AutoSlot;
-    public const int ManualSlots = Pal4SaveMenuController.ManualSlots;
+    public const int AutoSlot = Pal4SlotStore.AutoSlot;
+    public const int ManualSlots = Pal4SlotStore.ManualSlots;
 
-    private static readonly JsonSerializerOptions Options = new()
-    {
-        WriteIndented = true,
-        // System.Numerics.Vector3 exposes X/Y/Z as fields, not properties.
-        IncludeFields = true,
-    };
-
-    private readonly string _directory;
+    private readonly Pal4SlotStore _store;
 
     public Pal4SaveStore()
     {
-        _directory = Path.Combine(UProjectFileLibrary.SavedDirectory, "PAL4Saves");
+        _store = new Pal4SlotStore(Path.Combine(UProjectFileLibrary.SavedDirectory, "PAL4Saves"),
+            new UeStorage(),
+            message => UnrealSharp.Log.UnrealLogger.LogWarning("Pal4", "[pal4] " + message));
     }
 
-    public string SlotPath(int slot) => Path.Combine(_directory, $"slot_{slot}.json");
+    public string SlotPath(int slot) => _store.SlotPath(slot);
+    public bool Exists(int slot) => _store.Exists(slot);
+    public Pal4SaveSnapshot? Read(int slot) => _store.Read(slot);
+    public bool Write(int slot, Pal4SaveSnapshot snapshot) => _store.Write(slot, snapshot);
+    public IReadOnlyList<Pal4SaveSlotInfo> List() => _store.List();
 
-    public bool Exists(int slot) => UProjectFileLibrary.FileExists(SlotPath(slot));
-
-    public Pal4SaveSnapshot? Read(int slot)
+    private sealed class UeStorage : IPal4SlotStorage
     {
-        try
-        {
-            string path = SlotPath(slot);
-            if (!UProjectFileLibrary.ReadText(path, out string json)) return null;
-            Pal4SaveSnapshot? snapshot = JsonSerializer.Deserialize<Pal4SaveSnapshot>(
-                json, Options);
-            if (!Pal4SaveSnapshot.IsUsable(snapshot))
-            {
-                return null;
-            }
+        public bool Exists(string path) => UProjectFileLibrary.FileExists(path);
 
-            return snapshot;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
-        {
-            UnrealSharp.Log.UnrealLogger.LogWarning(
-                "Pal4", $"[pal4] cannot read save slot {slot}: {error.Message}");
-            return null;
-        }
-    }
+        public string ReadText(string path) =>
+            UProjectFileLibrary.ReadText(path, out string json)
+                ? json : throw new IOException("cannot read PAL4 save slot");
 
-    public bool Write(int slot, Pal4SaveSnapshot snapshot)
-    {
-        string path = SlotPath(slot);
-        try
-        {
-            // UE resolves the writable platform path and creates directories;
-            // its atomic replace keeps an existing slot intact on failure.
-            return UProjectFileLibrary.WriteTextAtomic(path, JsonSerializer.Serialize(snapshot, Options));
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            UnrealSharp.Log.UnrealLogger.LogError(
-                "Pal4", $"[pal4] cannot write save slot {slot}: {error.Message}");
-            return false;
-        }
-    }
-
-    public IReadOnlyList<Pal4SaveSlotInfo> List()
-    {
-        var slots = new List<Pal4SaveSlotInfo>(ManualSlots + 1);
-        for (int slot = AutoSlot; slot <= ManualSlots; slot++)
-        {
-            Pal4SaveSnapshot? snapshot = Read(slot);
-            if (snapshot == null) continue;
-            slots.Add(Pal4SaveSlotInfo.FromSnapshot(slot, snapshot));
-        }
-
-        return slots;
+        public bool WriteTextAtomic(string path, string text) =>
+            UProjectFileLibrary.WriteTextAtomic(path, text);
     }
 }
