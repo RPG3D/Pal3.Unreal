@@ -116,6 +116,9 @@ internal sealed class PresentationMenu : IDisposable
 
     private bool TrySetGraphicsVariable(string variable, int value)
     {
+        // An explicit scale must supersede the profile's target width.
+        if (variable == MobileScale && UGameplayStatics.PlatformName == "Android")
+            SystemLibrary.ExecuteConsoleCommand("r.Mobile.DesiredResX 0");
         SystemLibrary.ExecuteConsoleCommand($"{variable} {value}");
         // The editor can use the mobile renderer while running on desktop.
         if (variable == DesktopAA) SystemLibrary.ExecuteConsoleCommand($"{MobileAA} {value}");
@@ -215,7 +218,8 @@ internal sealed class PresentationMenu : IDisposable
         if (resolution == _shownResolution) return;
 
         _shownResolution = resolution;
-        string mode = _mobile ? (_mobileScale > 0f ? $"{_mobileScale:0.##}× · " : "原生 · ") : "";
+        string mode = _mobile ? (_mobileScale > 0f ? $"{_mobileScale:0.##}× · " :
+            SystemLibrary.GetConsoleVariableIntValue("r.Mobile.DesiredResX") > 0 ? "自动 · " : "原生 · ") : "";
         _widget.SetElementText("pal4_presentation_scale_value", $"{mode}{resolution.Width}×{resolution.Height}");
     }
 
