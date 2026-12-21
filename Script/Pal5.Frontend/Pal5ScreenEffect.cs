@@ -169,9 +169,20 @@ internal sealed class Pal5ScreenEffect : IDisposable
             {
                 // Keep the authored travel and extent of both the strip and
                 // smoke. The atlas alpha only determines whether a title exists.
+                bool IsNameArt(uint sprite)
+                {
+                    var art = data.UvList.ResolveCard(sprite);
+                    if (art == null) return false;
+                    string atlas = art.Atlas.Replace('\\', '/');
+                    return Path.GetFileName(atlas).StartsWith("changjing", StringComparison.OrdinalIgnoreCase);
+                }
+                var layers = new List<Pal5FlashLayer>();
                 foreach (var cue in cues)
-                    foreach (var layer in data.Flash.Read(cue).OrderBy(l => l.Depth))
-                        Sprite(layer);
+                    layers.AddRange(data.Flash.Read(cue).OrderBy(l => l.Depth));
+                // SED cue order can put one location-lettering cue before the
+                // cloud and smoke cues (e.g. group 1674); keep name art on top.
+                foreach (var layer in layers.Where(l => !IsNameArt(l.Sprite)).Concat(layers.Where(l => IsNameArt(l.Sprite))))
+                    Sprite(layer);
                 if (images.Count == 0 || (mapName && !hasNameArt))
                 {
                     result.Dispose();
