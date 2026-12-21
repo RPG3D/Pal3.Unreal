@@ -5,7 +5,6 @@
 
 namespace Pal3.Game.Constants
 {
-    using Core.DataReader.Scn;
 
     public enum Language
     {
@@ -49,17 +48,5 @@ namespace Pal3.Game.Constants
         public const string GithubRepoOwner = "0x7c13";
 
         public const string GithubRepoName = "Pal3.Unity";
-    }
-
-    // Scene lighting follows GameBox data. Do not apply the former Unity scene tint overrides.
-    internal static class LightingConstants
-    {
-        // Must match MPC_Pal3Lighting and the OpenPAL3 vertex shader table.
-        public const int VertexLightCapacity = 16;
-
-        // OpenPAL3 keeps CVD material emission in three dungeons even at night.
-        public static float GetPropEmission(ScnSceneInfo scene) =>
-            scene.LightMap == 1 && scene.CityName.ToLowerInvariant() is not ("m19" or "m20" or "m25")
-                ? 0f : 0.7f;
     }
 }

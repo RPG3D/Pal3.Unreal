@@ -97,7 +97,7 @@ namespace Pal3.Game.Scene.SceneObjects
                 return GraphicsEffectType.None;
             }
 
-            return EffectTypeResolver.GetEffectByNameAndType(objectInfo.Name, objectInfo.EffectModelType);
+            return Runtime.Pal3SceneEffectRules.GetEffectType(objectInfo, ActivePal3.Profile);
         }
 
         private string GetModelFilePath(ScnObjectInfo objectInfo, ScnSceneInfo sceneInfo)
@@ -177,7 +177,7 @@ namespace Pal3.Game.Scene.SceneObjects
             };
             if (_effectComponent != null)
             {
-                uint effectParameter = ActivePal3.IsPal3A ? (uint)ObjectInfo.Parameters[5] : ObjectInfo.EffectModelType;
+                uint effectParameter = Runtime.Pal3SceneEffectRules.GetEffectParameter(ObjectInfo, ActivePal3.Profile);
                 EngineLogger.Log($"Adding {GraphicsEffectType} [{effectParameter}] effect for scene object {ObjectInfo.Id}");
                 _effectComponent.Init(resourceProvider, effectParameter);
             }

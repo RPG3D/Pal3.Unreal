@@ -43,18 +43,18 @@ namespace Pal3.Game.Scene
         private readonly Dictionary<int, SceneObject> SceneObjects = new ();
         private readonly Dictionary<int, GameActor> Actors = new ();
 
-        private IEnumerable<SceneLoadStep> LoadDataBatches(ScnFile scnFile)
+        private IEnumerable<Runtime.Pal3SceneLoadStep> LoadDataBatches(ScnFile scnFile)
         {
             ScnFile = scnFile;
 
             InitActorMovementMaxYDifferentialValues();
             InitMeshData();
-            yield return new("loading.model", "正在读取场景模型", .20f);
+            yield return Runtime.Pal3SceneLoadStages.Model;
             InitNavData();
-            yield return new("loading.navigation", "正在读取导航数据", .24f);
+            yield return Runtime.Pal3SceneLoadStages.Navigation;
             InitSceneObjectData();
             InitActorData();
-            yield return new("loading.actor_data", "正在读取角色与物件数据", .28f);
+            yield return Runtime.Pal3SceneLoadStages.ActorData;
         }
 
         private void InitActorMovementMaxYDifferentialValues()

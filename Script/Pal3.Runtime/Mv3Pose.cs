@@ -3,9 +3,15 @@ using Pal3.Core.DataReader.Mv3;
 
 namespace Pal3.Runtime;
 
-/// <summary>PAL3 MV3 frame interpolation in shared Y-up scene units.</summary>
+/// <summary>
+/// PAL3 MV3 frame interpolation in canonical <see cref="Navigation.SceneUnits"/> space
+/// (Y-up metres). Raw MV3 positions are scaled by 1270 units/m and X is negated;
+/// views with different native axes (e.g. Godot right-handed X mirror) convert
+/// only at their rendering boundary.
+/// </summary>
 public static class Mv3Pose
 {
+    /// <summary>Raw MV3 vertex units per metre.</summary>
     public const float UnitsPerMetre = 1270f;
 
     public static void Sample(in Mv3Mesh mesh, int frameA, int frameB, float alpha, Vector3[] destination)

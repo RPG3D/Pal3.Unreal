@@ -105,6 +105,47 @@ namespace Pal3.Core.DataReader.Bmp
         private bool READ_PALETTE_ALPHA = false;
         private bool FORCE_ALPHA_READ_WHEN_POSSIBLE = false;
 
+        /// <summary>
+        /// Decodes uncompressed 24/32-bit PAL3 BMPs into top-left RGBA32.
+        /// Shared by views that upload pixels directly to GPU textures.
+        /// </summary>
+        public static bool TryDecodeRgba32TopLeft(byte[] bytes, out int width, out int height, out byte[] rgba)
+        {
+            width = height = 0;
+            rgba = null;
+            if (bytes == null || bytes.Length < 54) return false;
+            int pixelOffset = BitConverter.ToInt32(bytes, 10);
+            int widthRaw = BitConverter.ToInt32(bytes, 18);
+            int heightRaw = BitConverter.ToInt32(bytes, 22);
+            int planes = BitConverter.ToInt16(bytes, 26);
+            int bpp = BitConverter.ToInt16(bytes, 28);
+            int compression = BitConverter.ToInt32(bytes, 30);
+            if (planes != 1 || compression != 0 || (bpp != 24 && bpp != 32) || widthRaw <= 0) return false;
+            bool topDown = heightRaw < 0;
+            width = widthRaw;
+            height = Math.Abs(heightRaw);
+            if (height <= 0 || width * height > 4096 * 4096) return false;
+            int bytesPerPixel = bpp / 8;
+            int stride = ((width * bytesPerPixel + 3) / 4) * 4;
+            if (pixelOffset < 0 || pixelOffset + stride * height > bytes.Length) return false;
+            rgba = new byte[width * height * 4];
+            for (int y = 0; y < height; y++)
+            {
+                int srcRow = pixelOffset + (topDown ? y : height - 1 - y) * stride;
+                int dstRow = y * width;
+                for (int x = 0; x < width; x++)
+                {
+                    int s = srcRow + x * bytesPerPixel;
+                    int d = (dstRow + x) * 4;
+                    rgba[d] = bytes[s + 2];
+                    rgba[d + 1] = bytes[s + 1];
+                    rgba[d + 2] = bytes[s];
+                    rgba[d + 3] = bytesPerPixel == 4 ? bytes[s + 3] : (byte)255;
+                }
+            }
+            return true;
+        }
+
         public BmpFile Read(string aFileName)
         {
             using FileStream file = File.OpenRead(aFileName);

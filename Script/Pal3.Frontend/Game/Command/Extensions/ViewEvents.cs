@@ -28,19 +28,8 @@ namespace Pal3.Game.Command.Extensions
         public bool MovedByScript { get; } = movedByScript;
     }
 
-    public sealed class SceneLeavingCurrentSceneNotification : ICommand { }
-
-    public sealed class ScenePostLoadingNotification(ScnSceneInfo sceneInfo, uint sceneScriptId) : ICommand
-    {
-        public ScnSceneInfo NewSceneInfo { get; } = sceneInfo;
-        public uint SceneScriptId { get; } = sceneScriptId;
-    }
-
     [AvailableInConsole]
     public sealed class SwitchPlayerActorRequest : ICommand { }
-
-    [AvailableInConsole]
-    public sealed class ToggleWorldMapRequest : ICommand { }
 
     public sealed class AttachSfxToGameEntityRequest(
         GameEntity parent,

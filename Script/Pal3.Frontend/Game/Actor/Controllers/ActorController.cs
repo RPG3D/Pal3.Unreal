@@ -126,7 +126,7 @@ namespace Pal3.Game.Actor.Controllers
                     case ActorBehaviourType.Hold:
                         _currentBehaviour = ActorBehaviourType.Hold;
                         _actionController.PerformAction(_actor.GetInitAction());
-                        if (_actor.Info.LoopAction == 0)
+                        if (Runtime.Pal3ActorActions.ShouldPauseInitialHold(_actor.Info))
                         {
                             _actionController.PauseAnimation(); // Hold at the first frame
                         }

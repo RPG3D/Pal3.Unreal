@@ -42,8 +42,8 @@ namespace Pal3.Game.Actor
             {
                 case ActorAnimationType.Vertex:
                 {
-                    bool autoStand = actor.Info.InitBehaviour != ActorBehaviourType.Hold;
-                    bool canPerformHoldAnimation = actor.Info is {InitBehaviour: ActorBehaviourType.Hold, LoopAction: 0};
+                    bool autoStand = Runtime.Pal3ActorActions.InitialAutoStand(actor.Info);
+                    bool canPerformHoldAnimation = Runtime.Pal3ActorActions.ShouldPauseInitialHold(actor.Info);
                     VertexAnimationActorActionController vertexActionController =
                         actorGameEntity.Attach(new VertexAnimationActorActionController());
                     vertexActionController.Init(resourceProvider,

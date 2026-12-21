@@ -21,7 +21,11 @@ public static class Pal3Animation
     };
 }
 
-/// <summary>Scene metres, Y up, camera local forward +Z. Rotation uses System.Numerics axes.</summary>
+/// <summary>
+/// Canonical <see cref="Navigation.SceneUnits"/> space: metres, Y up, camera local
+/// forward +Z. Quaternion uses System.Numerics components (same numeric convention as
+/// Unity Quaternion); views map canonical camera pose to their engine axes.
+/// </summary>
 public readonly record struct CameraPose(Vector3 Eye, Quaternion Rotation, Vector3 Focus);
 public readonly record struct CameraFade(bool White, float Alpha);
 

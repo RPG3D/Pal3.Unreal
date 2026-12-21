@@ -102,7 +102,7 @@ namespace Pal3.Game.Scene
             _sceneObjectIdsToNotLoadFromSaveState = sceneObjectIdsToNotLoadFromSaveState;
         }
 
-        internal IEnumerable<SceneLoadStep> LoadBatches(ScnFile scnFile, GameEntity parent)
+        internal IEnumerable<Runtime.Pal3SceneLoadStep> LoadBatches(ScnFile scnFile, GameEntity parent)
         {
             _parent = parent;
 
@@ -118,13 +118,13 @@ namespace Pal3.Game.Scene
                 yield return phase;
             }
 
-            yield return new("loading.arranging", "正在布置场景", .80f);
+            yield return Runtime.Pal3SceneLoadStages.Arranging;
 
             int loadedActors = 0;
             foreach (GameActor actor in Actors.Values)
             {
                 CreateActorObject(actor, Color.White, Tilemap);
-                yield return new("loading.actors", "正在加载角色", .80f + .12f * ++loadedActors / Actors.Count);
+                yield return Runtime.Pal3SceneLoadStages.Actors(++loadedActors, Actors.Count);
             }
             foreach (var phase in InitSceneObjects())
             {
@@ -200,7 +200,7 @@ namespace Pal3.Game.Scene
             return false;
         }
 
-        private IEnumerable<SceneLoadStep> RenderMesh()
+        private IEnumerable<Runtime.Pal3SceneLoadStep> RenderMesh()
         {
             // Render mesh
             _mesh = GameEntityFactory.Create($"Mesh_{ScnFile.SceneInfo.CityName}_{ScnFile.SceneInfo.SceneName}",
@@ -215,8 +215,8 @@ namespace Pal3.Game.Scene
                 IsWaterSurfaceOpaque()))
             {
                 yield return batch.IsTexture
-                    ? new("loading.textures", "正在加载场景纹理", .28f + .22f * batch.Fraction)
-                    : new("loading.mesh", "正在构建场景网格", .50f + .26f * batch.Fraction);
+                    ? Runtime.Pal3SceneLoadStages.Textures(batch.Fraction)
+                    : Runtime.Pal3SceneLoadStages.Mesh(batch.Fraction);
             }
 
             if (SceneCvdMesh != null)
@@ -225,14 +225,14 @@ namespace Pal3.Game.Scene
                 cvdMeshRenderer.Init(SceneCvdMesh.Value.CvdFile,
                     SceneCvdMesh.Value.TextureProvider);
                 cvdMeshRenderer.LoopAnimation(SCENE_CVD_ANIMATION_DEFAULT_TIMESCALE);
-                yield return new("loading.animation", "正在构建场景动画", .78f);
+                yield return Runtime.Pal3SceneLoadStages.Animation;
             }
         }
 
         public int SceneLightCount => SceneLights.Length;
-        public int ShaderLightCount => Math.Min(SceneLightCount, LightingConstants.VertexLightCapacity);
+        public int ShaderLightCount => Math.Min(SceneLightCount, global::Pal3.Runtime.Pal3LightingRules.VertexLightCapacity);
 
-        private IEnumerable<SceneLoadStep> InitSceneObjects()
+        private IEnumerable<Runtime.Pal3SceneLoadStep> InitSceneObjects()
         {
             int loadedObjects = 0;
             foreach (SceneObject sceneObject in SceneObjects.Values)
@@ -241,7 +241,7 @@ namespace Pal3.Game.Scene
                 {
                     ActivateSceneObject(sceneObject.ObjectInfo.Id);
                 }
-                yield return new("loading.objects", "正在加载场景物件", .92f + .07f * ++loadedObjects / SceneObjects.Count);
+                yield return Runtime.Pal3SceneLoadStages.Objects(++loadedObjects, SceneObjects.Count);
             }
         }
 

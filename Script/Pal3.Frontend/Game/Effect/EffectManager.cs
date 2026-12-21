@@ -7,7 +7,6 @@ namespace Pal3.Game.Effect
 {
     using System;
     using Data;
-    using System.Globalization;
     using Core.Contract.Enums;
     using Actor;
     using Actor.Controllers;
@@ -27,33 +26,6 @@ namespace Pal3.Game.Effect
     public interface IEffect : IDisposable
     {
         public void Init(GameResourceProvider resourceProvider, uint effectParameter);
-    }
-
-    public static class EffectTypeResolver
-    {
-        public static GraphicsEffectType GetEffectByNameAndType(string name, uint effectModelType)
-        {
-            if (!ActivePal3.IsPal3A)
-            {
-                if (name == "+") return GraphicsEffectType.None;
-
-                if (!string.IsNullOrEmpty(name) && name.StartsWith('+'))
-                {
-                    string hexName = '0' + name[^1..];
-                    int effect = int.Parse(hexName, NumberStyles.HexNumber);
-                    return (GraphicsEffectType)effect;
-                }
-                else
-                {
-                    return GraphicsEffectType.None;
-                }
-            }
-            else
-            {
-                if (name != "+") return GraphicsEffectType.None;
-                else return (GraphicsEffectType)effectModelType;
-            }
-        }
     }
 
     public sealed class EffectManager : IDisposable,

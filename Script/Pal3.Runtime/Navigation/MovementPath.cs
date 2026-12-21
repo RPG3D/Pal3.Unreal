@@ -20,14 +20,46 @@ namespace Pal3.Runtime.Navigation
         public static float Distance(TileCoord a, TileCoord b) => Vector2.Distance(a, b);
     }
 
-    /// <summary>World units are metres, X-right, Y-up, Z-forward. Hosts convert at the rendering boundary.</summary>
-    public static class SceneUnits
+    /// <summary>
+    /// Canonical PAL3 scene coordinates shared by all views.
+    /// <para>
+    /// <b>Space:</b> Y-up, X-right, Z-forward, metres (1 unit = 1 m). Numeric axes match
+    /// the Unity/Unreal game adapters (Unreal's host converts this Y-up space to UE's
+    /// Z-up centimetres only at its engine boundary). Rotation uses System.Numerics
+    /// quaternion components (x, y, z, w), camera/actor local forward = +Z, matching the
+    /// value convention of Unity's Quaternion (Euler Z-X-Y order).
+    /// </para>
+    /// <para>
+    /// <b>Canonical conversion from raw GameBox data:</b>
+    /// positions <c>(-x/20, y/20, z/20)</c>, normals <c>(-x, y, z)</c>, object Euler
+    /// <c>(x, -y, z)</c>, CVD positions <c>(-x/20, z/20, -y/20)</c>, CVD scales
+    /// <c>(x, z, y)</c>, CVD quaternions <c>(-x, z, -y, w)</c>, MV3 positions
+    /// <c>(-x/1270, y/1270, z/1270)</c>, actor yaw from facing direction <c>-facing</c>
+    /// degrees around +Y, actor forward <c>(sin yaw, 0, cos yaw)</c>.
+    /// </para>
+    /// <para>
+    /// <b>View boundary:</b> Never add an extra axis flip in MC. Unity uses this space
+    /// directly; Godot (right-handed) mirrors X once at its rendering/input boundary
+    /// (positions/directions <c>(-x, y, z)</c>, quaternions <c>(x, -y, -z, w)</c>);
+    /// Unreal maps this Y-up/metre space to UE Z-up/centimetres in SceneCoordinates.
+    /// </para>
+    /// </summary>
+    public static partial class SceneUnits
     {
+        /// <summary>Raw GameBox position/normal units per metre (also used by POL/SCN/CVD).</summary>
         public const float UnitsPerMetre = 20f;
 
+        /// <summary>Raw MV3 vertex units per metre (1270).</summary>
+        public const float Mv3UnitsPerMetre = Mv3Pose.UnitsPerMetre;
+
+        /// <summary>Raw MV3/SCE animation ticks per second (4800).</summary>
+        public const float TicksPerSecond = 4800f;
+
+        /// <summary>Converts a raw GameBox position to canonical Y-up metres: (-x/20, y/20, z/20).</summary>
         public static Vector3 FromGameBox(GameBoxVector3 v, float scale = UnitsPerMetre)
             => new(-v.X / scale, v.Y / scale, v.Z / scale);
 
+        /// <summary>Converts canonical Y-up metres back to raw GameBox position: (-x*20, y*20, z*20).</summary>
         public static GameBoxVector3 ToGameBox(Vector3 v, float scale = UnitsPerMetre)
             => new(-v.X * scale, v.Y * scale, v.Z * scale);
     }

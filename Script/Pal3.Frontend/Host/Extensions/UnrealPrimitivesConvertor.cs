@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using Pal3.Core.Primitives;
+using Pal3.Runtime.Navigation;
 using global::Pal3.Presentation;
 
 namespace Engine.Extensions
@@ -8,7 +9,7 @@ namespace Engine.Extensions
     public static class UnrealPrimitivesConvertor
     {
         public const float GameBoxUnitToEngineUnit = Pal3.Runtime.Navigation.SceneUnits.UnitsPerMetre;
-        public const float GameBoxMv3UnitToEngineUnit = Pal3.Runtime.Mv3Pose.UnitsPerMetre;
+        public const float GameBoxMv3UnitToEngineUnit = SceneUnits.Mv3UnitsPerMetre;
         public const uint GameBoxTicksPerSecond = 4800;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -25,33 +26,36 @@ namespace Engine.Extensions
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static float ToEngineDistance(this float d) => d / GameBoxUnitToEngineUnit;
+        public static float ToEngineDistance(this float d) => SceneUnits.FromGameBoxDistance(d);
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static float ToEngineXPosition(this float x) => -x / GameBoxUnitToEngineUnit;
+        public static float ToEngineXPosition(this float x) => SceneUnits.FromGameBoxX(x);
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static float ToEngineYPosition(this float y) => y / GameBoxUnitToEngineUnit;
+        public static float ToEngineYPosition(this float y) => SceneUnits.FromGameBoxY(y);
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static float ToEngineZPosition(this float z) => z / GameBoxUnitToEngineUnit;
+        public static float ToEngineZPosition(this float z) => SceneUnits.FromGameBoxZ(z);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Quaternion ToEngineQuaternion(this GameBoxVector3 euler)
-            => Quaternion.Euler(euler.X, -euler.Y, euler.Z);
+        {
+            System.Numerics.Vector3 angles = SceneUnits.FromGameBoxEulerAngles(euler);
+            return Quaternion.Euler(angles.X, angles.Y, angles.Z);
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static GameBoxVector3 ToGameBoxPosition(this Vector3 p, float s = GameBoxUnitToEngineUnit)
-            => Pal3.Runtime.Navigation.SceneUnits.ToGameBox(p, s);
+            => SceneUnits.ToGameBox(new System.Numerics.Vector3(p.X, p.Y, p.Z), s);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3 CvdPositionToEnginePosition(this GameBoxVector3 p, float s = GameBoxUnitToEngineUnit)
-            => new(-p.X / s, p.Z / s, -p.Y / s);
+            => ToPresentation(SceneUnits.FromCvd(p, s));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3 CvdScaleToEngineScale(this GameBoxVector3 s)
-            => new(s.X, s.Z, s.Y);
+            => ToPresentation(SceneUnits.FromCvdScale(s));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3 ToEngineNormal(this GameBoxVector3 n)
-            => new(-n.X, n.Y, n.Z);
+            => ToPresentation(SceneUnits.FromGameBoxNormal(n));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3[] ToEngineNormals(this GameBoxVector3[] ns)
@@ -64,7 +68,7 @@ namespace Engine.Extensions
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Quaternion CvdQuaternionToEngineQuaternion(this GameBoxQuaternion q)
-            => new(-q.X, q.Z, -q.Y, q.W);
+            => ToPresentation(SceneUnits.FromCvdQuaternion(q));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Quaternion Mv3QuaternionToEngineQuaternion(this GameBoxQuaternion q)
@@ -180,6 +184,12 @@ namespace Engine.Extensions
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static Vector3 ToEngineVector3(GameBoxVector3 v, float s)
-            => Pal3.Runtime.Navigation.SceneUnits.FromGameBox(v, s);
+            => ToPresentation(SceneUnits.FromGameBox(v, s));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector3 ToPresentation(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Quaternion ToPresentation(System.Numerics.Quaternion q) => new(q.X, q.Y, q.Z, q.W);
     }
 }

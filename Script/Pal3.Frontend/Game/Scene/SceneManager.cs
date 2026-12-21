@@ -29,10 +29,6 @@ namespace Pal3.Game.Scene
     using State;
     using global::Pal3.Presentation;
 
-    // Progress estimates use fixed bands for the major stages, with completed
-    // batches advancing the fraction within each band.
-    internal readonly record struct SceneLoadStep(string TextKey, string Phase, float Progress);
-
     public sealed class SceneManager : IDisposable,
         ICommandExecutor<SceneLoadCommand>,
         ICommandExecutor<SceneObjectDoNotLoadFromSaveStateCommand>,
@@ -53,10 +49,10 @@ namespace Pal3.Game.Scene
 
         private readonly HashSet<int> _sceneObjectIdsToNotLoadFromSaveState = new ();
         // Soft game-thread budget during scene transitions. Yield after the current batch completes.
-        private const double LoadBudgetMs = 12;
+        private const double LoadBudgetMs = Runtime.Pal3SceneLoadStages.LoadBudgetMs;
         private SceneLoadJob? _load;
 
-        private sealed record SceneLoadJob(IEnumerator<SceneLoadStep> Batches, Action? OnReady,
+        private sealed record SceneLoadJob(IEnumerator<Runtime.Pal3SceneLoadStep> Batches, Action? OnReady,
             Action<Exception>? OnFailure, Stopwatch Elapsed)
         {
             public int Frames;
@@ -124,8 +120,8 @@ namespace Pal3.Game.Scene
         {
             if (IsLoading) throw new InvalidOperationException("A PAL3 scene is already loading.");
             LastLoadError = null;
-            LoadingPhase = "正在准备场景";
-            LoadingTextKey = "loading.preparing";
+            LoadingPhase = Runtime.Pal3SceneLoadStages.PreparingPhase;
+            LoadingTextKey = Runtime.Pal3SceneLoadStages.PreparingTextKey;
             LoadingProgress = 0;
             _load = new SceneLoadJob(LoadBatches(city, scene).GetEnumerator(), onReady, onFailure, Stopwatch.StartNew());
         }
@@ -154,7 +150,8 @@ namespace Pal3.Game.Scene
                     if (batchMs > load.SlowestBatchMs)
                     {
                         load.SlowestBatchMs = batchMs;
-                        load.SlowestPhase = more ? load.Batches.Current.Phase : "完成场景";
+                        load.SlowestPhase = more ? load.Batches.Current.Phase :
+                            Runtime.Pal3SceneLoadStages.DonePhase;
                     }
                     if (!more)
                     {
@@ -205,13 +202,13 @@ namespace Pal3.Game.Scene
 
         private static readonly JsonSerializerOptions SceneLogOptions = new() { IncludeFields = true };
 
-        private IEnumerable<SceneLoadStep> LoadBatches(string sceneCityName, string sceneName)
+        private IEnumerable<Runtime.Pal3SceneLoadStep> LoadBatches(string sceneCityName, string sceneName)
         {
             ScnFile scnFile = _resourceProvider.GetGameResourceFile<ScnFile>(
                 ActivePal3.Profile.Files.GetScnFileVirtualPath(sceneCityName, sceneName));
             SceFile sceFile = _resourceProvider.GetGameResourceFile<SceFile>(
                 ActivePal3.Profile.Files.GetSceneSceFileVirtualPath(sceneCityName));
-            yield return new("loading.description", "正在读取场景描述", .04f);
+            yield return Runtime.Pal3SceneLoadStages.Description;
 
             if (_currentGameScene != null) _story.Execute(new SceneLeavingCurrentSceneNotification());
             try
@@ -220,7 +217,7 @@ namespace Pal3.Game.Scene
                 {
                     foreach (var _ in root.DestroyDescendantsInBatches())
                     {
-                        yield return new("loading.unloading", "正在卸载旧场景", .08f);
+                        yield return Runtime.Pal3SceneLoadStages.Unloading;
                     }
                 }
             }
@@ -228,7 +225,7 @@ namespace Pal3.Game.Scene
             {
                 DisposeCurrentScene(notifyLeaving: false);
             }
-            yield return new("loading.unloading", "正在卸载旧场景", .14f);
+            yield return Runtime.Pal3SceneLoadStages.UnloadingComplete;
             bool committed = false;
             try
             {

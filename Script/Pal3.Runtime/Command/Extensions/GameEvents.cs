@@ -32,6 +32,17 @@ namespace Pal3.Game.Command.Extensions
         public ScnSceneInfo NewSceneInfo { get; } = sceneInfo;
     }
 
+    public sealed class ScenePostLoadingNotification(ScnSceneInfo sceneInfo, uint sceneScriptId) : ICommand
+    {
+        public ScnSceneInfo NewSceneInfo { get; } = sceneInfo;
+        public uint SceneScriptId { get; } = sceneScriptId;
+    }
+
+    public sealed class SceneLeavingCurrentSceneNotification : ICommand { }
+
+    [AvailableInConsole]
+    public sealed class ToggleWorldMapRequest : ICommand { }
+
     public sealed class ThreePhaseSwitchStateChangedNotification(
         int objectId,
         int previousState,

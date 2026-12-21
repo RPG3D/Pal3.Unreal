@@ -115,59 +115,14 @@ namespace Pal3.Game.Actor
             return !Name.StartsWith("1") && !Name.StartsWith("2");
         }
 
-        public string GetIdleAction()
-        {
-            if (IsMainActor())
-            {
-                return ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.Stand];
-            }
+        protected string InitialAction(global::Pal3.Core.DataReader.Scn.ScnNpcInfo info) =>
+            Runtime.Pal3ActorActions.InitialAction(ActivePal3.Profile, Name, _actionNameToFileNameMap, info);
 
-            if (IsMonsterActor() && HasAction(ActorConstants.MonsterIdleAction))
-            {
-                return ActorConstants.MonsterIdleAction;
-            }
+        public string GetIdleAction() =>
+            Runtime.Pal3ActorActions.IdleAction(ActivePal3.Profile, Name, _actionNameToFileNameMap);
 
-            if (HasAction(ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.NpcStand1]))
-            {
-                return ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.NpcStand1];
-            }
-
-            if (HasAction(ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.NpcStand2]))
-            {
-                return ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.NpcStand2];
-            }
-
-            EngineLogger.LogError($"No default idle animation found for {Id}_{Name}");
-            return ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.NpcStand1];
-        }
-
-        public string GetMovementAction(MovementMode mode)
-        {
-            if (IsMainActor())
-            {
-                return mode switch
-                {
-                    MovementMode.Walk => ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.Walk],
-                    MovementMode.Run => HasAction(ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.Run])
-                        ? ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.Run]
-                        : ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.Walk],
-                    MovementMode.StepBack => ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.StepBack],
-                    _ => ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.Walk]
-                };
-            }
-
-            if (IsMonsterActor() && HasAction(ActorConstants.MonsterWalkAction))
-            {
-                return ActorConstants.MonsterWalkAction;
-            }
-
-            return mode switch
-            {
-                MovementMode.Walk => ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.NpcWalk],
-                MovementMode.Run => ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.NpcRun],
-                _ => ActivePal3.Profile.Actors.ActionToNameMap[ActorActionType.NpcWalk]
-            };
-        }
+        public string GetMovementAction(MovementMode mode) =>
+            Runtime.Pal3ActorActions.MovementAction(ActivePal3.Profile, Name, _actionNameToFileNameMap, mode);
 
         // TODO: Get weapon based on inventory context
         public string GetTagObjectName()
@@ -175,10 +130,8 @@ namespace Pal3.Game.Actor
             return ActivePal3.Profile.Actors.MainActorWeaponMap.GetValueOrDefault(Name);
         }
 
-        public bool HasAction(string actionName)
-        {
-            return _actionNameToFileNameMap.ContainsKey(actionName);
-        }
+        public bool HasAction(string actionName) =>
+            Runtime.Pal3ActorActions.HasAction(_actionNameToFileNameMap, actionName);
 
         public string GetActionFilePath(string actionName)
         {

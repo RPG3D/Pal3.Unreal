@@ -1,9 +1,7 @@
 using Engine.Core.Implementation;
-using Engine.Extensions;
+using Pal3.Runtime;
 using Pal3.Core.DataReader.Lgt;
 using Pal3.Core.DataReader.Scn;
-using Pal3.Core.Primitives;
-using Pal3.Game.Constants;
 using UnrealSharp.CoreUObject;
 using UnrealSharp.Engine;
 
@@ -19,35 +17,25 @@ internal static class Pal3SceneLighting
         if (collection == null)
             throw new InvalidOperationException($"Missing PAL3 lighting collection {path}");
 
-        int count = Math.Min(LightingConstants.VertexLightCapacity, lights.Length);
+        var data = Pal3SceneLightingData.Create(lights, scene);
+        int count = data.Count;
+        const float cm = 100f;
         for (int i = 0; i < count; ++i)
         {
-            ref readonly LightNode light = ref lights[i];
-            var m = light.GameBoxWorldMatrix;
-            var position = SceneCoordinates.ToUePosition(new GameBoxVector3(m.Tx, m.Ty, m.Tz).ToEnginePosition());
-            const float cmPerUnit = 100f / UnrealPrimitivesConvertor.GameBoxUnitToEngineUnit;
-            // GameBox stores effectively infinite ranges as sqrt(FLT_MAX).
-            float outer = light.FarEnd is > 0 and < 1e18f ? light.FarEnd * cmPerUnit : 0;
-            float inner = outer > 0 ? Math.Clamp(light.FarStart * cmPerUnit, 0, outer) : 0;
-            var c = light.LightColor;
+            var light = data.Lights[i];
+            var position = SceneCoordinates.ToUePosition(light.Position);
             MaterialLibrary.SetVectorParameterValue(collection, new($"Pos{i}"),
-                new((float)position.X, (float)position.Y, (float)position.Z, outer));
-            MaterialLibrary.SetVectorParameterValue(collection, new($"Light{i}"), new(c.R, c.G, c.B, inner));
-
-            // CVD uses a separate directional-light position and 1/(a0 + a1*d + a2*d^2).
-            var origin = light.LightType == GameBoxLightType.Directional
-                ? SceneCoordinates.ToUePosition(new GameBoxVector3(m.Yx * 100000, m.Yy * 100000, m.Yz * 100000).ToEnginePosition())
-                : position;
-            float inverseRadius = light.DecayRadius > 0 ? 1 / (cmPerUnit * light.DecayRadius) : 0;
-            float linear = light.LightDecayType == GameBoxLightDecayType.Distance ? inverseRadius : 0;
-            float quadratic = light.LightDecayType == GameBoxLightDecayType.Square ? inverseRadius * inverseRadius : 0;
-            float constant = linear + quadratic > 0 ? 0.01f : 1;
+                new((float)position.X, (float)position.Y, (float)position.Z, light.Outer * cm));
+            MaterialLibrary.SetVectorParameterValue(collection, new($"Light{i}"),
+                new(light.Color.X, light.Color.Y, light.Color.Z, light.Inner * cm));
+            var origin = SceneCoordinates.ToUePosition(light.PropPosition);
             MaterialLibrary.SetVectorParameterValue(collection, new($"PropPos{i}"),
-                new((float)origin.X, (float)origin.Y, (float)origin.Z, constant));
+                new((float)origin.X, (float)origin.Y, (float)origin.Z, light.DecayConstant));
             MaterialLibrary.SetVectorParameterValue(collection, new($"PropFlags{i}"),
-                new(light.UseDiffuse ? 1 : 0, light.UseAmbient ? 1 : 0, linear, quadratic));
+                new(light.UseDiffuse ? 1 : 0, light.UseAmbient ? 1 : 0, light.LinearDecay / cm,
+                    light.QuadraticDecay / (cm * cm)));
         }
-        float emission = LightingConstants.GetPropEmission(scene);
+        float emission = data.PropEmission;
         // The count also invalidates every unused slot after switching to a smaller scene.
         MaterialLibrary.SetVectorParameterValue(collection, new("Scene"), new(count, emission, 0, 0));
     }

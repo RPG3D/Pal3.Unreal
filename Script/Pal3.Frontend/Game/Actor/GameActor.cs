@@ -82,12 +82,7 @@ namespace Pal3.Game.Actor
             _overwrittenMoveSpeed = null;
         }
 
-        public string GetInitAction()
-        {
-            return !string.IsNullOrEmpty(Info.InitAction) && HasAction(Info.InitAction) ?
-                Info.InitAction :
-                GetIdleAction();
-        }
+        public string GetInitAction() => InitialAction(Info);
 
         public float GetInteractionMaxDistance()
         {
