@@ -1,0 +1,171 @@
+--- a/View/Unreal/Source/Pal4EffectRenderer/Private/Pal4EffectRenderComponent.cpp
++++ b/View/Unreal/Source/Pal4EffectRenderer/Private/Pal4EffectRenderComponent.cpp
+@@ -4,7 +4,11 @@
+ #include "Materials/MaterialInterface.h"
+ #include "MeshElementCollector.h"
+ #include "Pal4EffectSpriteVertexFactory.h"
++#if __has_include("ParticleSharedResources.h")
+ #include "ParticleSharedResources.h"
++#else
++#include "ParticleResources.h"
++#endif
+ #include "PrimitiveSceneProxy.h"
+ #include "RHICommandList.h"
+ #include "SceneInterface.h"
+--- a/View/Unreal/Source/Pal4EffectRenderer/Private/Pal4EffectSpriteVertexFactory.cpp
++++ b/View/Unreal/Source/Pal4EffectRenderer/Private/Pal4EffectSpriteVertexFactory.cpp
+@@ -2,7 +2,11 @@
+ 
+ #include "MeshDrawShaderBindings.h"
+ #include "MeshMaterialShader.h"
++#if __has_include("ParticleSharedResources.h")
+ #include "ParticleSharedResources.h"
++#else
++#include "ParticleResources.h"
++#endif
+ #include "PipelineStateCache.h"
+ 
+ class FPal4SpriteShaderParameters final : public FVertexFactoryShaderParameters
+--- a/View/Unreal/Source/RuntimeAssets/Private/RuntimeAssetStore.cpp
++++ b/View/Unreal/Source/RuntimeAssets/Private/RuntimeAssetStore.cpp
+@@ -1,4 +1,5 @@
+ #include "RuntimeAssetStore.h"
++#include "Misc/EngineVersionComparison.h"
+ #include "RuntimeTextureLibrary.h"
+ #include "RuntimeMipProvider.h"
+ #include "HAL/IConsoleManager.h"
+@@ -45,8 +46,14 @@
+ 				++Counts[First];
+ 				if (bMeasure)
+ 				{
++#if UE_VERSION_OLDER_THAN(5, 9, 0)
++					// UE 5.7 exports the enum API. Use its resident and LOD-biased memory estimates.
++					Resident += Texture->CalcTextureMemorySizeEnum(TMC_ResidentMips);
++					Full += Texture->CalcTextureMemorySizeEnum(TMC_AllMipsBiased);
++#else
+ 					Resident += Texture->CalcTextureMemorySize(State.NumResidentLODs);
+ 					Full += Texture->CalcTextureMemorySize(State.MaxNumLODs);
++#endif
+ 				}
+ 			}
+ 		}
+@@ -216,7 +223,19 @@
+ 		const UTexture2D* T = Cast<UTexture2D>(Entry.Key);
+ 		if (!T) continue;
+ 		const auto& S = T->GetStreamableResourceState();
++#if UE_VERSION_OLDER_THAN(5, 9, 0)
++		auto Bytes = [T](int32 N) -> int64
++		{
++			const int32 Count = T->GetNumMips();
++			int64 Size = 0;
++			for (int32 Mip = FMath::Max(0, Count - N); Mip < Count; ++Mip)
++				Size += GPixelFormats[T->GetPixelFormat()].Get2DImageSizeInBytes(
++					FMath::Max(1, T->GetSizeX() >> Mip), FMath::Max(1, T->GetSizeY() >> Mip));
++			return Size;
++		};
++#else
+ 		auto Bytes = [T](int32 N) -> int64 { return N>0 ? FMath::Max(0,T->CalcTextureMemorySize(N)) : 0; };
++#endif
+ 		if (!S.bSupportsStreaming)
+ 		{
+ 			Fixed += Bytes(S.NumResidentLODs);
+--- a/View/Unreal/Source/RuntimeAssets/Private/RuntimeStaticMeshLibrary.cpp
++++ b/View/Unreal/Source/RuntimeAssets/Private/RuntimeStaticMeshLibrary.cpp
+@@ -1,4 +1,5 @@
+ #include "RuntimeStaticMeshLibrary.h"
++#include "Misc/EngineVersionComparison.h"
+ 
+ #include "Components/InstancedStaticMeshComponent.h"
+ #include "Engine/StaticMesh.h"
+@@ -324,8 +325,15 @@
+ 	if (bInstanced)
+ 	{
+ 		for (const FStaticMaterial& Slot : Mesh->GetStaticMaterials())
+-			if (!Slot.MaterialInterface || !Slot.MaterialInterface->GetUsageByFlag(MATUSAGE_InstancedStaticMeshes))
+-				return nullptr;
++		{
++			if (!Slot.MaterialInterface) return nullptr;
++#if UE_VERSION_OLDER_THAN(5, 9, 0)
++			const UMaterial* BaseMaterial = Slot.MaterialInterface->GetBaseMaterial();
++			if (!BaseMaterial || !BaseMaterial->GetUsageByFlag(MATUSAGE_InstancedStaticMeshes)) return nullptr;
++#else
++			if (!Slot.MaterialInterface->GetUsageByFlag(MATUSAGE_InstancedStaticMeshes)) return nullptr;
++#endif
++		}
+ 	}
+ 
+ 	// A real root prevents the first mesh placement from offsetting all siblings.
+--- a/View/Unreal/Source/RuntimeSkinRenderer/Private/RuntimeSkinComponent.cpp
++++ b/View/Unreal/Source/RuntimeSkinRenderer/Private/RuntimeSkinComponent.cpp
+@@ -1,8 +1,10 @@
+ #include "RuntimeSkinComponent.h"
+ 
+ #include "Engine/World.h"
++#include "Materials/Material.h"
+ #include "Materials/MaterialInterface.h"
+ #include "MeshElementCollector.h"
++#include "Misc/EngineVersionComparison.h"
+ #include "PrimitiveSceneProxy.h"
+ #include "RHICommandList.h"
+ #include "RHIUtilities.h"
+@@ -319,8 +321,14 @@
+ 		// Unlit meshes retain their existing path. Lit materials must opt in.
+ 		if (!Material) return false;
+ 		const auto Models = Material->GetShadingModels();
+-		if (!Models.HasShadingModel(MSM_Unlit) &&
+-			!(FRuntimeSkinVertexFactory::SupportsLitModel(Models) && Material->GetUsageByFlag(MATUSAGE_SkeletalMesh))) return false;
++		if (Models.HasShadingModel(MSM_Unlit)) continue;
++		if (!FRuntimeSkinVertexFactory::SupportsLitModel(Models)) return false;
++#if UE_VERSION_OLDER_THAN(5, 9, 0)
++		const UMaterial* BaseMaterial = Material->GetBaseMaterial();
++		if (!BaseMaterial || !BaseMaterial->GetUsageByFlag(MATUSAGE_SkeletalMesh)) return false;
++#else
++		if (!Material->GetUsageByFlag(MATUSAGE_SkeletalMesh)) return false;
++#endif
+ 	}
+ 	Asset = Skin;
+ 	SkinMaterials.Reset(Materials.Num());
+--- a/View/Unreal/Source/PalUnreal/PalPerformanceHelper.cpp
++++ b/View/Unreal/Source/PalUnreal/PalPerformanceHelper.cpp
+@@ -3,6 +3,7 @@
+ #include "DynamicRHI.h"
+ #include "HAL/PlatformMemory.h"
+ #include "HAL/PlatformTime.h"
++#include "Misc/EngineVersionComparison.h"
+ #include "Physics/Experimental/PhysScene_Chaos.h"
+ #include "PhysicsPublic.h"
+ #include "RHIStats.h"
+@@ -132,9 +133,12 @@
+ 	UsedPhysicalBytes = static_cast<int64>(Memory.UsedPhysical);
+ 	PeakUsedPhysicalBytes = static_cast<int64>(Memory.PeakUsedPhysical);
+ 
++	VramUsedBytes = 0;
++#if !UE_VERSION_OLDER_THAN(5, 9, 0)
+ 	FRHIMemoryStats RhiMemory{};
+ 	RHIGetMemoryStats(RhiMemory);
+ 	VramUsedBytes = static_cast<int64>(RhiMemory.UsedLocal);
++#endif
+ 	if (VramUsedBytes <= 0)
+ 	{
+ 		// Shipping/STATS-disabled builds can leave the RHI memory cache empty.
+--- a/View/Unreal/Tools/managed-runtime-config.sh
++++ b/View/Unreal/Tools/managed-runtime-config.sh
+@@ -74,7 +74,7 @@
+ touch -c "$sdk_rules"
+ 
+ # UBT caches native headers per platform, but UnrealSharp shares UHT/Game.
+-# Keep the key compatible with BuildAndroid.bat and tools/PackageGame.ps1.
++# Keep the key compatible with BuildAndroid.bat and Tools/PackageGame.ps1.
+ build_mobile_game() {
+   local platform="$1" config="$2"
+   local glue="$PROJ/Intermediate/UnrealSharp/UHT/Game"
+@@ -85,5 +85,9 @@
+   fi
+   "$BUILD" "${args[@]}" || return 1
+   [[ -f "$glue/PalUnreal/PalUnreal.csproj" ]] || { echo "Missing $platform Game glue"; return 1; }
++  if [[ -f "$PROJ/Intermediate/ScriptModules.UBT/UnrealSharp.Automation.json" ]]; then
++    mkdir -p "$PROJ/Intermediate/ScriptModules"
++    cp "$PROJ/Intermediate/ScriptModules.UBT/UnrealSharp.Automation.json" "$PROJ/Intermediate/ScriptModules/"
++  fi
+   printf '%s\n' "$key" > "$glue/LastBuildTarget.txt"
+ }

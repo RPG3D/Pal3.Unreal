@@ -4,7 +4,21 @@
 
 **SharpDemo focuses on bringing [UnrealSharp](https://github.com/UnrealSharp/UnrealSharp) to Android and iOS so developers can run C# gameplay code on mobile devices.** We use UE 5.9 to test .NET runtime startup, calls between C# and UE, managed assembly packaging, debugging and performance profiling on real devices.
 
-**DotNetPal is taking over further development of the Sword and Fairy ports.** SharpDemo is refocusing on UnrealSharp for mobile and keeping the five existing games as regression tests.
+**Gameplay comes from DotNetPal.** SharpDemo develops and tests UnrealSharp on mobile. The five Sword and Fairy games exercise startup, rendering, input, interop, hot reload and packaging on real devices.
+
+## Project and updates
+
+Open [PalUnreal.uproject](View/Unreal/PalUnreal.uproject) in UE. Use [DotNetPal.sln](DotNetPal.sln) for the engine-independent C# projects, CLI and tests. The workspace follows DotNetPal's folder layout. Imports include ModelController, shared views, CLI and Unreal. They exclude Godot and Unity frontends and Gujian 3 directories. Shared helpers may still mention excluded titles.
+
+Run from the checkout root with Python 3.10+ and Git. The default source is a sibling checkout named DotNetPal. Use `--source PATH` to choose another local checkout.
+
+```powershell
+python Tools/sync-dotnetpal.py
+python Tools/sync-dotnetpal.py --apply
+python Tools/sync-dotnetpal.py --check
+```
+
+Review the preview before applying. The script reads tracked working files including edits, plus the mobile restore props. It tracks imported paths and checksums in [the export manifest](Tools/dotnetpal-files.txt). A conflicting local change stops the import before writing. Maintain UnrealSharp separately in [the UE plugin directory](View/Unreal/Plugins/UnrealSharp). See [AGENTS.md](AGENTS.md) for ownership and validation.
 
 [UnrealSharp mobile branch](https://github.com/RPG3D/UnrealSharp/tree/Mobile20261231) · [Download the Android APK (UE build, filename starts with `Pal3.Unreal-`)](https://github.com/RPG3D/Pal3.Unreal/releases)
 

@@ -4,7 +4,21 @@
 
 **SharpDemo 的核心目标是让 [UnrealSharp](https://github.com/UnrealSharp/UnrealSharp) 在 Android 和 iOS 上运行 C# 游戏逻辑。** 我们用 UE 5.9 验证托管程序集打包、.NET 运行时启动和 C# 与 C++ 互调，并在真机上调试和分析性能。
 
-**《仙剑奇侠传》系列的后续移植由 DotNetPal 承接。** SharpDemo 回归 UnrealSharp 移动端适配，保留现有五款游戏作为回归用例。
+**Gameplay 主要从 DotNetPal 同步。** 本仓库主要开发 UnrealSharp 移动版，用现有五款仙剑验证启动、渲染、输入、互操作、热重载与真机打包。
+
+## 工程与同步
+
+UE 工程入口是 [PalUnreal.uproject](View/Unreal/PalUnreal.uproject)，共享 C#、CLI 和测试使用 [DotNetPal.sln](DotNetPal.sln)。目录结构与 DotNetPal 对齐，保留 `ModelController`、`View/Shared`、`View/Cli` 和 `View/Unreal`。同步排除 Godot、Unity 前端以及古剑三专属目录。共享层可保留相关通用逻辑，游戏菜单和发布清单只启用五款仙剑。
+
+在仓库根目录使用 Python 3.10+ 和 Git。默认读取同级的 `../DotNetPal`，可用 `--source F:/Code/DotNetPal` 指定其他本地工作区。
+
+```powershell
+python Tools/sync-dotnetpal.py          # 预览新增、修改和删除
+python Tools/sync-dotnetpal.py --apply  # 应用并更新清单
+python Tools/sync-dotnetpal.py --check  # 有待同步变更时返回 1
+```
+
+脚本读取上游 Git 已跟踪文件的工作区内容，包含未提交修改，额外纳入移动端还原所需的 `GameHost.Contracts/Directory.Build.props`。它用[文件清单](Tools/dotnetpal-files.txt)记录导入结果。上游和本地同时改动同一文件时，脚本会在写入前列出冲突。UnrealSharp 子模块由本仓库独立管理。开发分工与验证命令见 [AGENTS.md](AGENTS.md)。
 
 [UnrealSharp 移动端适配分支](https://github.com/RPG3D/UnrealSharp/tree/Mobile20261231) · [下载 Android APK（UE 版，文件名以 `Pal3.Unreal-` 开头）](https://github.com/RPG3D/Pal3.Unreal/releases)
 
