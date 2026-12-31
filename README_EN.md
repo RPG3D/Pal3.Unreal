@@ -47,22 +47,6 @@ A single map change exercises C# asset loading, C++ mesh and texture creation, U
 
 SharpDemo began as a port of [Pal3.Unity](https://github.com/0x7c13/Pal3.Unity), which provided C# gameplay code and a working Unity reference for Sword and Fairy 3 and its Gaiden. [OpenPAL3](https://github.com/dontpanic92/OpenPAL3) helped us interpret the original asset formats and scripts. All five games share menu, dialogue and notification components in UE.
 
-## Android gameplay (Mono JIT)
-
-| Sword and Fairy 3 | Sword and Fairy 3 Gaiden |
-|:---:|:---:|
-| <a href="Docs/images/pal3-android-2x.png"><img src="Docs/images/pal3-android-2x-thumb.jpg" width="400" alt="Sword and Fairy 3 gameplay on Android"></a> | <a href="Docs/images/pal3a-android-2x.png"><img src="Docs/images/pal3a-android-2x-thumb.jpg" width="400" alt="Sword and Fairy 3 Gaiden gameplay on Android"></a> |
-
-| Sword and Fairy 5 · Yuanti Peak | Sword and Fairy 5 Prequel · Mingzhou |
-|:---:|:---:|
-| <a href="Docs/images/pal5-yuanti-android.png"><img src="Docs/images/pal5-yuanti-android-thumb.jpg" width="400" alt="Tang Yurou plays the flute for Jiang Yunfan on Yuanti Peak"></a> | <a href="Docs/images/pal5q-mingzhou-android.png"><img src="Docs/images/pal5q-mingzhou-android-thumb.jpg" width="400" alt="Xia demands to know Xie Cangxing’s name at the Mingzhou temple fair."></a> |
-
-## iPad gameplay (Mono interpreter)
-
-| Sword and Fairy 4 · Chenzhou | Sword and Fairy 4 · Forbidden Grounds |
-|:---:|:---:|
-| <a href="Docs/images/pal4-chenzhou-ipad.png"><img src="Docs/images/pal4-chenzhou-ipad-thumb.jpg" width="400" alt="Sword and Fairy 4 dialogue in Chenzhou on iPad"></a> | <a href="Docs/images/pal4-ice-sanctum-ipad.png"><img src="Docs/images/pal4-ice-sanctum-ipad-thumb.jpg" width="400" alt="Sword and Fairy 4 on iPad: Xuanxiao encased in ice at the Qionghua Sect's forbidden grounds"></a> |
-
 ## DotNetPal mobile screenshots
 
 Select a thumbnail to open the full image. These screenshots come from the Unreal and Godot versions of DotNetPal. Gujian 3 appears here for preview only. SharpDemo runs and packages the five Sword and Fairy games.

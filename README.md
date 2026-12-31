@@ -47,22 +47,6 @@ python Tools/sync-dotnetpal.py --check  # 有待同步变更时返回 1
 
 项目从移植 [Pal3.Unity](https://github.com/0x7c13/Pal3.Unity) 起步。它提供了仙三和问情篇的 C# 玩法代码，以及可运行的 Unity 对照版本。[OpenPAL3](https://github.com/dontpanic92/OpenPAL3) 为资源格式和脚本行为提供了参考。五款游戏在 UE 中共用菜单、对白和提示组件。
 
-## Android 实机画面（Mono JIT）
-
-| 仙剑奇侠传三 | 仙剑奇侠传三外传·问情篇 |
-|:---:|:---:|
-| <a href="Docs/images/pal3-android-2x.png"><img src="Docs/images/pal3-android-2x-thumb.jpg" width="400" alt="仙剑奇侠传三 Android 实机画面"></a> | <a href="Docs/images/pal3a-android-2x.png"><img src="Docs/images/pal3a-android-2x-thumb.jpg" width="400" alt="问情篇 Android 实机画面"></a> |
-
-| 仙剑奇侠传五 · 猿啼峰 | 仙剑奇侠传五前传 · 明州 |
-|:---:|:---:|
-| <a href="Docs/images/pal5-yuanti-android.png"><img src="Docs/images/pal5-yuanti-android-thumb.jpg" width="400" alt="唐雨柔在猿啼峰吹笛，姜云凡在一旁聆听"></a> | <a href="Docs/images/pal5q-mingzhou-android.png"><img src="Docs/images/pal5q-mingzhou-android-thumb.jpg" width="400" alt="明州庙会上，瑕向谢沧行喊话：“快把名号报上来！”"></a> |
-
-## iPad 实机画面（Mono 解释执行）
-
-| 仙剑奇侠传四 · 陈州城 | 仙剑奇侠传四 · 琼华派后山禁地 |
-|:---:|:---:|
-| <a href="Docs/images/pal4-chenzhou-ipad.png"><img src="Docs/images/pal4-chenzhou-ipad-thumb.jpg" width="400" alt="仙剑奇侠传四在 iPad 上的陈州城剧情画面"></a> | <a href="Docs/images/pal4-ice-sanctum-ipad.png"><img src="Docs/images/pal4-ice-sanctum-ipad-thumb.jpg" width="400" alt="仙剑奇侠传四在 iPad 上的琼华派后山禁地与冰中的玄霄"></a> |
-
 ## DotNetPal 移动端实机画面
 
 点击缩略图查看原图。以下画面来自 DotNetPal 的 Unreal 和 Godot 版本。古剑三仅在此展示，SharpDemo 的运行和打包范围仍为五款仙剑。
