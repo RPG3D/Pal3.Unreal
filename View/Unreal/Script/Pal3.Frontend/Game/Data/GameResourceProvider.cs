@@ -413,26 +413,15 @@ namespace Pal3.Game.Data
             return textureProvider.GetTexture($"{name}.tga");
         }
 
-        public ITexture2D[] GetSkyBoxTextures(int skyBoxId)
+        public ITexture2D[]? GetSkyBoxTextures(uint skyBoxId)
         {
-            var formats = _session.Profile.Files.SkyBoxTexturePathFormat;
-            string relativeFilePath = string.Format(formats[0], skyBoxId);
-
-            ITextureResourceProvider textureProvider = CreateTextureResourceProvider(
-                CoreUtility.GetDirectoryName(relativeFilePath, DIR_SEPARATOR));
-
-            ITexture2D[] textures = new ITexture2D[formats.Length];
-            for (int i = 0; i < formats.Length; i++)
-            {
-                string textureNameFormat = CoreUtility.GetFileName(
-                    string.Format(formats[i], skyBoxId), DIR_SEPARATOR);
-                ITexture2D texture = textureProvider.GetTexture(string.Format(textureNameFormat, i));
-                // Set wrap mode to clamp to remove "edges" between sides
-                texture.SetWrapMode(WrapMode.Clamp);
-                textures[i] = texture;
-            }
-
-            return textures;
+            ITextureResourceProvider? provider = null;
+            return global::Pal3.Rendering.Pal3Sky.Load<ITexture2D>(_session.Profile, skyBoxId, FileExists,
+                (folder, name) =>
+                {
+                    provider ??= CreateTextureResourceProvider(folder);
+                    return provider.GetTexture(name);
+                });
         }
 
         public ITexture2D GetEffectTexture(string name, out bool hasAlphaChannel)

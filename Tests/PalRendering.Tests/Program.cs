@@ -88,6 +88,29 @@ using (var textures = new Pal3TextureSet<string>(files.ContainsKey, path => { re
     Check(textures.GetTexture("hall", "a.tga") == "2", "matching names in different directories stay distinct");
     Check(textures.GetTexture("room", "b.dds") == "white" && textures.GetTexture("room", "b.tga") == "3",
         "a direct DDS miss leaves the TGA fallback usable");
+    var profile = Pal3.Core.Pal3Profile.SideStory;
+    var skyPaths = profile.Files.SkyBoxTexturePathFormat.Select(f => string.Format(f, 1)).ToArray();
+    for (int i = 0; i < 5; i++) files[skyPaths[i]] = [(byte)(10 + i)];
+    int beforeSky = reads;
+    Check(textures.LoadSky(profile, 1) == null && reads == beforeSky,
+        "incomplete sky does not upload any faces");
+    files[Pal3TexturePath.ReplaceExtension(skyPaths[5], ".dds")] = [15];
+    Check(textures.LoadSky(profile, 1) is ["10", "11", "12", "13", "14", "15"],
+        "PAL3A sky loads all six faces including DDS substitution");
+    Check(Pal3Sky.Load<string>(profile, 1, _ => true, (_, name) => name.EndsWith("_up.tga") ? null : name) == null,
+        "one failed face decode rejects the entire sky");
+    var corners = new List<System.Numerics.Vector3>();
+    for (int i = 0; i < 6; i++)
+    {
+        var (center, right, up) = Pal3Sky.Basis(i);
+        foreach (int x in new[] { -1, 1 })
+        foreach (int y in new[] { -1, 1 })
+            corners.Add(center + x * right + y * up);
+    }
+    Check(corners.Distinct().Count() == 8 && corners.GroupBy(v => v).All(group => group.Count() == 3),
+        "sky faces meet at all eight corners");
+    Check(Pal3Portal.Texture(true) == "trans.tga" && Pal3Portal.Texture(false) == "trans.dds" &&
+        Math.Abs(Pal3Portal.Size(256, 256).X - 3.328f) < .0001f, "portal uses edition texture and world scale");
     textures.Clear();
     Check(!released.Contains("white") && textures.Loaded == 0 && textures.Failed == 0, "white survives map clear");
 }

@@ -6,6 +6,7 @@
 namespace Pal3.Game.Effect
 {
     using System;
+    using global::Pal3.Rendering;
     using Data;
     using Engine.Core.Abstraction;
     using Engine.Core.Implementation;
@@ -55,7 +56,7 @@ namespace Pal3.Game.Effect
             {
                 // Offset the plane by 2 cm so it stays above the floor surface.
                 root.SetRelativeTransform(new FTransform(new FRotator(0, 0, 0),
-                    new FVector(0, 0, 2), new FVector(scale.Z, scale.X, scale.Y)), false, out _, false);
+                    new FVector(0, 0, Pal3Portal.Height * 100f), new FVector(scale.Z, scale.X, scale.Y)), false, out _, false);
             }
 
             ISprite sprite = texture.CreateSprite(0f, 0f, texture.Width, texture.Height, 0.5f, 0.5f);
@@ -172,10 +173,6 @@ namespace Pal3.Game.Effect
 
     public sealed class PortalEffect : GameEntityScript, IEffect
     {
-        private static string PORTAL_BASE_TEXTURE_NAME => ActivePal3.IsPal3A ? "trans.tga" : "trans.dds";
-
-        private const float PORTAL_DEFAULT_SIZE = 1.3f;
-        private const float PORTAL_ANIMATION_ROTATION_SPEED = 5f;
         private const int PORTAL_RAY_EFFECT_ID = 0;
 
         private RotatingSpriteEffect _baseEffect;
@@ -190,9 +187,9 @@ namespace Pal3.Game.Effect
         {
             _baseEffect = GameEntity.Attach(new RotatingSpriteEffect());
             _baseEffect.Init(resourceProvider,
-                PORTAL_BASE_TEXTURE_NAME,
-                new Vector3(PORTAL_DEFAULT_SIZE, PORTAL_DEFAULT_SIZE, PORTAL_DEFAULT_SIZE),
-                PORTAL_ANIMATION_ROTATION_SPEED);
+                Pal3Portal.Texture(ActivePal3.IsPal3A),
+                new Vector3(Pal3Portal.Scale, Pal3Portal.Scale, Pal3Portal.Scale),
+                Pal3Portal.DegreesPerSecond);
 
             _rayEffect = resourceProvider.SpawnEffect?.Invoke(PORTAL_RAY_EFFECT_ID, GameEntity);
         }

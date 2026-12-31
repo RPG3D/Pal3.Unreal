@@ -46,6 +46,13 @@ public class Pal3TextureSet<T> : IDisposable where T : class
     public bool IsTgaSource(string directory, string name) =>
         !string.IsNullOrWhiteSpace(name) && !_exists(ReplaceExtension(PathFor(directory, name), ".dds"));
 
+    public T[]? LoadSky(Pal3.Core.Pal3Profile profile, uint id) =>
+        Pal3Sky.Load<T>(profile, id, _exists, (folder, name) =>
+        {
+            T texture = GetTexture(folder, name);
+            return ReferenceEquals(texture, _white) ? null : texture;
+        });
+
     public T GetTexture(string directory, string name) => GetTexture(directory, name, out _);
 
     public T GetTexture(string directory, string name, out bool hasAlpha)

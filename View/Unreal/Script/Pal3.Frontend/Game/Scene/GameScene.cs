@@ -51,6 +51,7 @@ namespace Pal3.Game.Scene
         private UnrealSharp.Engine.AExponentialHeightFog? _sceneFog;
         private GameEntity _parent;
         private GameEntity _mesh;
+        private bool _hasSky;
 
 
         private readonly HashSet<int> _activatedSceneObjects = new ();
@@ -207,6 +208,12 @@ namespace Pal3.Game.Scene
             _mesh = GameEntityFactory.Create($"Mesh_{ScnFile.SceneInfo.CityName}_{ScnFile.SceneInfo.SceneName}",
                 _parent, worldPositionStays: false);
             _mesh.IsStatic = true; // Scene mesh is static
+            if (_resourceProvider.GetSkyBoxTextures(ScnFile.SceneInfo.SkyBox) is { } faces)
+            {
+                var sky = GameEntityFactory.Create("Pal3Sky", _mesh);
+                _hasSky = sky.Attach(new Pal3SkyRenderer()).TryInit(CameraTransform, faces);
+                if (!_hasSky) sky.Destroy();
+            }
 
             PolyModelRenderer polyMeshRenderer = _mesh.Attach(new PolyModelRenderer());
             foreach (var batch in polyMeshRenderer.RenderBatches(ScenePolyMesh.PolFile,
@@ -432,9 +439,13 @@ namespace Pal3.Game.Scene
             }
         }
 
-        public void Execute(SceneEnableFogCommand command) =>
+        public void Execute(SceneEnableFogCommand command)
+        {
             ManagedPalUnreal.Rendering.UnrealEnvironment.ApplyFog(ref _sceneFog,
                 global::Pal3.Rendering.Pal3Environment.Fog(command), 100f);
+            if (_hasSky && _sceneFog?.Component is { } fog)
+                fog.FogCutoffDistance = Pal3SkyRenderer.RadiusCm * .95f;
+        }
 
         public void Execute(FengYaSongCommand command)
         {
