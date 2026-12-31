@@ -3,29 +3,11 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <EnableDynamicLoading>true</EnableDynamicLoading>
   </PropertyGroup>
+  <Import Project="../../Plugins/UnrealSharp/UnrealSharp.Shared.props" />
   <ItemGroup>
-    <Reference Include="UnrealSharp">
-      <HintPath>../../Plugins/UnrealSharp/Binaries/Managed/net10.0/UnrealSharp.dll</HintPath>
-    </Reference>
-    <Reference Include="UnrealSharp.Core">
-      <HintPath>../../Plugins/UnrealSharp/Binaries/Managed/net10.0/UnrealSharp.Core.dll</HintPath>
-    </Reference>
-    <Reference Include="RuntimeBinkVideo">
-      <HintPath>../../Binaries/Managed/net10.0/RuntimeBinkVideo.dll</HintPath>
-    </Reference>
-    <Reference Include="RuntimeWidgetLayout">
-      <HintPath>../../Binaries/Managed/net10.0/RuntimeWidgetLayout.dll</HintPath>
-    </Reference>
     <Reference Include="SharpDemo">
       <HintPath>../../Binaries/Managed/net10.0/SharpDemo.dll</HintPath>
-    </Reference>
-    <Reference Include="RuntimeSkinRenderer">
-      <HintPath>../../Binaries/Managed/net10.0/RuntimeSkinRenderer.dll</HintPath>
-    </Reference>
-    <Reference Include="Pal4EffectRenderer">
-      <HintPath>../../Binaries/Managed/net10.0/Pal4EffectRenderer.dll</HintPath>
     </Reference>
   </ItemGroup>
 </Project>

@@ -35,7 +35,7 @@ rem cannot load this project's .NET 11 rules. Build through Build.bat and
 rem pass -SkipBuild to BuildCookRun.
 set "UE_USE_SYSTEM_DOTNET=1"
 
-rem mobile20261120 publishes application assemblies independently of the runtime.
+rem PackageProjectMobile publishes application assemblies independently of the runtime.
 rem PackageProjectMobile copies the SDK BCL. UBT links the native runtime.
 set UAT_PROJECT=-ScriptsForProject="%PROJ_FILE%" -Project="%PROJ_FILE%" -ScriptDir="%PROJ_DIR%" -NoCompile
 

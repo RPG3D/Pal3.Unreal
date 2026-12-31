@@ -6,7 +6,7 @@
 
 **《仙剑奇侠传》系列的后续移植由 DotNetPal 承接。** SharpDemo 回归 UnrealSharp 移动端适配，保留现有五款游戏作为回归用例。
 
-[UnrealSharp 移动端适配分支](https://github.com/RPG3D/UnrealSharp/tree/mobile20261120) · [下载 Android APK（UE 版，文件名以 `Pal3.Unreal-` 开头）](https://github.com/RPG3D/Pal3.Unreal/releases)
+[UnrealSharp 移动端适配分支](https://github.com/RPG3D/UnrealSharp/tree/Mobile20261231) · [下载 Android APK（UE 版，文件名以 `Pal3.Unreal-` 开头）](https://github.com/RPG3D/Pal3.Unreal/releases)
 
 ## 为什么选择 UnrealSharp 和 C#
 

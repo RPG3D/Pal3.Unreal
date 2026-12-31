@@ -6,7 +6,7 @@
 
 **DotNetPal is taking over further development of the Sword and Fairy ports.** SharpDemo is refocusing on UnrealSharp for mobile and keeping the five existing games as regression tests.
 
-[UnrealSharp mobile branch](https://github.com/RPG3D/UnrealSharp/tree/mobile20261120) · [Download the Android APK (UE build, filename starts with `Pal3.Unreal-`)](https://github.com/RPG3D/Pal3.Unreal/releases)
+[UnrealSharp mobile branch](https://github.com/RPG3D/UnrealSharp/tree/Mobile20261231) · [Download the Android APK (UE build, filename starts with `Pal3.Unreal-`)](https://github.com/RPG3D/Pal3.Unreal/releases)
 
 ## Why UnrealSharp and C#?
 
