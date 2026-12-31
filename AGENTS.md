@@ -6,7 +6,7 @@
 
 - 与 DotNetPal 保持相同目录和工程名。根解决方案为 `DotNetPal.sln`，UE 工程为 `View/Unreal/PalUnreal.uproject`，原生模块为 `PalUnreal`，托管入口为 `ManagedPalUnreal`。
 - `ModelController/` 保持纯 .NET。共享渲染和 UI 放在 `View/Shared/`，UE 适配放在 `View/Unreal/`。保持相对项目引用。插件子模块位于 `View/Unreal/Plugins/UnrealSharp`，版本由本仓库单独管理。
-- 同步排除 Godot、Unity 前端和古剑三专属目录、资源及工具。允许共享代码保留相关分支或名称。发布目录、程序集装载顺序、Cook 和测试只包含五款仙剑。原版数据、密钥、签名材料、抓帧、设备日志和本地运行库均不得入库。
+- 同步排除 Godot、Unity 前端和古剑三专属目录、资源及工具。仅允许同步 `Docs/images/` 下用于 README 预览的古剑三原图和缩略图。允许共享代码保留相关分支或名称。发布目录、程序集装载顺序、Cook 和测试只包含五款仙剑。原版数据、密钥、签名材料、抓帧、设备日志和本地运行库均不得入库。
 
 ## 更新 gameplay
 

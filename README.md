@@ -63,6 +63,30 @@ python Tools/sync-dotnetpal.py --check  # 有待同步变更时返回 1
 |:---:|:---:|
 | <a href="Docs/images/pal4-chenzhou-ipad.png"><img src="Docs/images/pal4-chenzhou-ipad-thumb.jpg" width="400" alt="仙剑奇侠传四在 iPad 上的陈州城剧情画面"></a> | <a href="Docs/images/pal4-ice-sanctum-ipad.png"><img src="Docs/images/pal4-ice-sanctum-ipad-thumb.jpg" width="400" alt="仙剑奇侠传四在 iPad 上的琼华派后山禁地与冰中的玄霄"></a> |
 
+## DotNetPal 移动端实机画面
+
+点击缩略图查看原图。以下画面来自 DotNetPal 的 Unreal 和 Godot 版本。古剑三仅在此展示，SharpDemo 的运行和打包范围仍为五款仙剑。
+
+| 启动首页 · 月夜<br>Unreal · iPad | 启动首页 · 听雨<br>Godot · iPad |
+|:---:|:---:|
+| <a href="Docs/images/01-Unreal-Home.png"><img src="Docs/images/01-Unreal-Home-thumb.jpg" width="400" alt="湖面倒映着月光，右侧列出六款游戏"></a> | <a href="Docs/images/02-Godot-Home.png"><img src="Docs/images/02-Godot-Home-thumb.jpg" width="400" alt="雨落湖心，亭中亮着灯"></a> |
+
+| 仙剑奇侠传三 · 渝州<br>Godot · iPad | 仙剑三外传·问情篇 · 里蜀山<br>Godot · iPad |
+|:---:|:---:|
+| <a href="Docs/images/03-iPad-Godot-PAL3-Yuzhou.png"><img src="Docs/images/03-iPad-Godot-PAL3-Yuzhou-thumb.jpg" width="400" alt="景天站在永安当门口"></a> | <a href="Docs/images/04-iPad-Godot-PAL3A-Lishushan.png"><img src="Docs/images/04-iPad-Godot-PAL3A-Lishushan-thumb.jpg" width="400" alt="南宫煌初入里蜀山"></a> |
+
+| 仙剑奇侠传四 · 青鸾峰<br>Unreal · iPad | 仙剑奇侠传四 · 幻瞑界<br>Godot · iPad |
+|:---:|:---:|
+| <a href="Docs/images/05-iPad-Unreal-PAL4-Qingluan.png"><img src="Docs/images/05-iPad-Unreal-PAL4-Qingluan-thumb.jpg" width="400" alt="云天河站在青鸾峰的石阶旁"></a> | <a href="Docs/images/06-iPad-Godot-PAL4-Huanming.png"><img src="Docs/images/06-iPad-Godot-PAL4-Huanming-thumb.jpg" width="400" alt="云天河走上紫色晶石环绕的桥"></a> |
+
+| 仙剑奇侠传五 · 苍木山<br>Godot · Android | 仙剑奇侠传五前传 · 司云崖<br>Godot · iPad |
+|:---:|:---:|
+| <a href="Docs/images/07-Android-Godot-PAL5-Cangmu.png"><img src="Docs/images/07-Android-Godot-PAL5-Cangmu-thumb.jpg" width="400" alt="阳光穿过树冠，姜云凡面前的山路上飞舞着蝴蝶"></a> | <a href="Docs/images/08-iPad-Godot-PAL5Q-Siyun.png"><img src="Docs/images/08-iPad-Godot-PAL5Q-Siyun-thumb.jpg" width="400" alt="夏侯瑾轩一行人在司云崖的山道上"></a> |
+
+| 古剑奇谭三 · 光明野<br>Unreal · iPad | 古剑奇谭三 · 白梦泽<br>Unreal · Android |
+|:---:|:---:|
+| <a href="Docs/images/09-iPad-Unreal-Gujian3-Guangmingye.png"><img src="Docs/images/09-iPad-Unreal-Gujian3-Guangmingye-thumb.jpg" width="400" alt="玄戈在金色草海中嘱咐战士回城"></a> | <a href="Docs/images/10-Android-Unreal-Gujian3-Baimengze.png"><img src="Docs/images/10-Android-Unreal-Gujian3-Baimengze-thumb.jpg" width="400" alt="云无月在水边与北洛交谈"></a> |
+
 ## 运行示例
 
 **请自备正版游戏数据。** APK 和仓库均不包含完整游戏资源，只需准备想体验的那一款。

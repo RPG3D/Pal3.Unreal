@@ -26,6 +26,9 @@ GAMES = ["pal3", "pal3a", "pal4", "pal5", "pal5q"]
 def included(name):
     if name in LOCAL or not (name in ROOT_FILES or name.startswith(PREFIXES)):
         return False
+    # Allow only the Gujian 3 README gallery originals and thumbnails.
+    if re.fullmatch(r"Docs/images/[0-9]+-[\w-]+-Gujian3-[\w-]+(?:\.png|-thumb\.jpg)", name):
+        return True
     if name.startswith("Tests/Pal5GodotChecks/"):
         return False
     if name.startswith(UE + "Plugins/") or "gujian" in name.lower() or name.startswith(UE + "Tools/RuntimeCodecs/"):

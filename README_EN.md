@@ -63,6 +63,30 @@ SharpDemo began as a port of [Pal3.Unity](https://github.com/0x7c13/Pal3.Unity),
 |:---:|:---:|
 | <a href="Docs/images/pal4-chenzhou-ipad.png"><img src="Docs/images/pal4-chenzhou-ipad-thumb.jpg" width="400" alt="Sword and Fairy 4 dialogue in Chenzhou on iPad"></a> | <a href="Docs/images/pal4-ice-sanctum-ipad.png"><img src="Docs/images/pal4-ice-sanctum-ipad-thumb.jpg" width="400" alt="Sword and Fairy 4 on iPad: Xuanxiao encased in ice at the Qionghua Sect's forbidden grounds"></a> |
 
+## DotNetPal mobile screenshots
+
+Select a thumbnail to open the full image. These screenshots come from the Unreal and Godot versions of DotNetPal. Gujian 3 appears here for preview only. SharpDemo runs and packages the five Sword and Fairy games.
+
+| Launcher · Moonlight<br>Unreal · iPad | Launcher · Rain<br>Godot · iPad |
+|:---:|:---:|
+| <a href="Docs/images/01-Unreal-Home.png"><img src="Docs/images/01-Unreal-Home-thumb.jpg" width="400" alt="Moonlight on the lake beside the six-game menu"></a> | <a href="Docs/images/02-Godot-Home.png"><img src="Docs/images/02-Godot-Home-thumb.jpg" width="400" alt="Rain falls around the lantern-lit pavilion"></a> |
+
+| Sword and Fairy 3 · Yuzhou<br>Godot · iPad | Sword and Fairy 3 Gaiden · Inner Shushan<br>Godot · iPad |
+|:---:|:---:|
+| <a href="Docs/images/03-iPad-Godot-PAL3-Yuzhou.png"><img src="Docs/images/03-iPad-Godot-PAL3-Yuzhou-thumb.jpg" width="400" alt="Jing Tian outside Yong’an Pawnshop"></a> | <a href="Docs/images/04-iPad-Godot-PAL3A-Lishushan.png"><img src="Docs/images/04-iPad-Godot-PAL3A-Lishushan-thumb.jpg" width="400" alt="Nangong Huang arrives in Inner Shushan"></a> |
+
+| Sword and Fairy 4 · Qingluan Peak<br>Unreal · iPad | Sword and Fairy 4 · Illusory Realm<br>Godot · iPad |
+|:---:|:---:|
+| <a href="Docs/images/05-iPad-Unreal-PAL4-Qingluan.png"><img src="Docs/images/05-iPad-Unreal-PAL4-Qingluan-thumb.jpg" width="400" alt="Yun Tianhe by the stone steps on Qingluan Peak"></a> | <a href="Docs/images/06-iPad-Godot-PAL4-Huanming.png"><img src="Docs/images/06-iPad-Godot-PAL4-Huanming-thumb.jpg" width="400" alt="Yun Tianhe on a bridge lined with violet crystals"></a> |
+
+| Sword and Fairy 5 · Mount Cangmu<br>Godot · Android | Sword and Fairy 5 Prequel · Siyun Cliff<br>Godot · iPad |
+|:---:|:---:|
+| <a href="Docs/images/07-Android-Godot-PAL5-Cangmu.png"><img src="Docs/images/07-Android-Godot-PAL5-Cangmu-thumb.jpg" width="400" alt="Butterflies in a shaft of sunlight ahead of Jiang Yunfan"></a> | <a href="Docs/images/08-iPad-Godot-PAL5Q-Siyun.png"><img src="Docs/images/08-iPad-Godot-PAL5Q-Siyun-thumb.jpg" width="400" alt="Xiahou Jinxuan and his companions on the trail at Siyun Cliff"></a> |
+
+| Gujian 3 · Guangmingye<br>Unreal · iPad | Gujian 3 · Baimengze<br>Unreal · Android |
+|:---:|:---:|
+| <a href="Docs/images/09-iPad-Unreal-Gujian3-Guangmingye.png"><img src="Docs/images/09-iPad-Unreal-Gujian3-Guangmingye-thumb.jpg" width="400" alt="Xuan Ge orders the warriors back to the city amid golden grass"></a> | <a href="Docs/images/10-Android-Unreal-Gujian3-Baimengze.png"><img src="Docs/images/10-Android-Unreal-Gujian3-Baimengze-thumb.jpg" width="400" alt="Yun Wuyue speaks to Beiluo by the water"></a> |
+
 ## Run the demo
 
 **Bring your own licensed copy of the game you want to try.** Neither the APK nor the repository includes the full game assets. You only need data for one game.
