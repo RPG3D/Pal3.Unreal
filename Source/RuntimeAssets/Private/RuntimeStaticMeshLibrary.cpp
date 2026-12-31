@@ -7,6 +7,7 @@
 #include "MeshDescription.h"
 #include "MeshUVChannelInfo.h"
 #include "Materials/Material.h"
+#include "Misc/EngineVersionComparison.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "StaticMeshAttributes.h"
 
@@ -171,8 +172,15 @@ UStaticMeshComponent* URuntimeStaticMeshLibrary::AttachStaticMesh(AActor* Owner,
 	if (bInstanced)
 	{
 		for (const FStaticMaterial& Slot : Mesh->GetStaticMaterials())
-			if (!Slot.MaterialInterface || !Slot.MaterialInterface->GetUsageByFlag(MATUSAGE_InstancedStaticMeshes))
-				return nullptr;
+		{
+			if (!Slot.MaterialInterface) return nullptr;
+#if UE_VERSION_OLDER_THAN(5, 9, 0)
+			const UMaterial* BaseMaterial = Slot.MaterialInterface->GetBaseMaterial();
+			if (!BaseMaterial || !BaseMaterial->GetUsageByFlag(MATUSAGE_InstancedStaticMeshes)) return nullptr;
+#else
+			if (!Slot.MaterialInterface->GetUsageByFlag(MATUSAGE_InstancedStaticMeshes)) return nullptr;
+#endif
+		}
 	}
 
 	// A real root prevents the first mesh placement from offsetting all siblings.

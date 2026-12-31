@@ -3,6 +3,7 @@
 #include "DynamicRHI.h"
 #include "HAL/PlatformMemory.h"
 #include "HAL/PlatformTime.h"
+#include "Misc/EngineVersionComparison.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "PhysicsPublic.h"
 #include "RHIStats.h"
@@ -132,9 +133,12 @@ void UPalPerformanceHelper::GetMemoryStats(
 	UsedPhysicalBytes = static_cast<int64>(Memory.UsedPhysical);
 	PeakUsedPhysicalBytes = static_cast<int64>(Memory.PeakUsedPhysical);
 
+	VramUsedBytes = 0;
+#if !UE_VERSION_OLDER_THAN(5, 9, 0)
 	FRHIMemoryStats RhiMemory{};
 	RHIGetMemoryStats(RhiMemory);
 	VramUsedBytes = static_cast<int64>(RhiMemory.UsedLocal);
+#endif
 	if (VramUsedBytes <= 0)
 	{
 		// Shipping/STATS-disabled builds can leave the RHI memory cache empty.

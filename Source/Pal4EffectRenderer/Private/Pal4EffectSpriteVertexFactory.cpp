@@ -2,7 +2,11 @@
 
 #include "MeshDrawShaderBindings.h"
 #include "MeshMaterialShader.h"
+#if __has_include("ParticleSharedResources.h")
 #include "ParticleSharedResources.h"
+#else
+#include "ParticleResources.h"
+#endif
 #include "PipelineStateCache.h"
 
 class FPal4SpriteShaderParameters final : public FVertexFactoryShaderParameters

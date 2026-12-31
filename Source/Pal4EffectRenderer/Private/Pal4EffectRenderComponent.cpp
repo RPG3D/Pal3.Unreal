@@ -4,7 +4,11 @@
 #include "Materials/MaterialInterface.h"
 #include "MeshElementCollector.h"
 #include "Pal4EffectSpriteVertexFactory.h"
+#if __has_include("ParticleSharedResources.h")
 #include "ParticleSharedResources.h"
+#else
+#include "ParticleResources.h"
+#endif
 #include "PrimitiveSceneProxy.h"
 #include "RHICommandList.h"
 #include "SceneInterface.h"

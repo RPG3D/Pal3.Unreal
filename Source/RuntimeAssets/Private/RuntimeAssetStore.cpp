@@ -6,6 +6,7 @@
 #include "Containers/Ticker.h"
 #include "Engine/Engine.h"
 #include "Engine/Texture2D.h"
+#include "Misc/EngineVersionComparison.h"
 #include "RenderCommandFence.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -44,8 +45,14 @@ struct FRuntimeMipSnapshot
 				++Counts[First];
 				if (bMeasure)
 				{
+#if UE_VERSION_OLDER_THAN(5, 9, 0)
+					// UE 5.7 exports the enum API. Use its resident and LOD-biased memory estimates.
+					Resident += Texture->CalcTextureMemorySizeEnum(TMC_ResidentMips);
+					Full += Texture->CalcTextureMemorySizeEnum(TMC_AllMipsBiased);
+#else
 					Resident += Texture->CalcTextureMemorySize(State.NumResidentLODs);
 					Full += Texture->CalcTextureMemorySize(State.MaxNumLODs);
+#endif
 				}
 			}
 		}

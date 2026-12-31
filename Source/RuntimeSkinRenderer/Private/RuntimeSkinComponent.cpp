@@ -1,8 +1,10 @@
 #include "RuntimeSkinComponent.h"
 
 #include "Engine/World.h"
+#include "Materials/Material.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshElementCollector.h"
+#include "Misc/EngineVersionComparison.h"
 #include "PrimitiveSceneProxy.h"
 #include "RHICommandList.h"
 #include "RHIUtilities.h"
@@ -289,8 +291,15 @@ bool URuntimeSkinComponent::BindSkin(URuntimeSkinAsset* Skin, const TArray<UMate
 		// Unlit meshes retain their existing path. Lit materials must opt in.
 		if (!Material) return false;
 		const auto Models = Material->GetShadingModels();
-		if (!Models.HasShadingModel(MSM_Unlit) &&
-			!(Models.HasShadingModel(MSM_DefaultLit) && Material->GetUsageByFlag(MATUSAGE_SkeletalMesh))) return false;
+		if (Models.HasShadingModel(MSM_Unlit)) continue;
+		if (!Models.HasShadingModel(MSM_DefaultLit)) return false;
+
+#if UE_VERSION_OLDER_THAN(5, 9, 0)
+		const UMaterial* BaseMaterial = Material->GetBaseMaterial();
+		if (!BaseMaterial || !BaseMaterial->GetUsageByFlag(MATUSAGE_SkeletalMesh)) return false;
+#else
+		if (!Material->GetUsageByFlag(MATUSAGE_SkeletalMesh)) return false;
+#endif
 	}
 	Asset = Skin;
 	SkinMaterials.Reset(Materials.Num());
