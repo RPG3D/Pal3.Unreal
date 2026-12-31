@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 // Save only at Lua handoffs. Never serialize a suspended VM, UE objects,
 // terrain or animation resources. Positions and headings are in PAL units.
@@ -41,12 +42,11 @@ public sealed record Pal5Save(
     /// <summary>Party-slot key of the controlled leader (p_id(n) bitmask).</summary>
     public int MainPlayer { get; init; } = 1;
 
-    private static readonly JsonSerializerOptions Json = new() { IncludeFields = true };
-    public string Serialize() => JsonSerializer.Serialize(this, Json);
+    public string Serialize() => JsonSerializer.Serialize(this, Pal5SaveJson.Default.Pal5Save);
 
     public static Pal5Save Parse(Pal5GameData data, string text)
     {
-        var value = JsonSerializer.Deserialize<Pal5Save>(text, Json);
+        var value = JsonSerializer.Deserialize(text, Pal5SaveJson.Default.Pal5Save);
         if (value is not { Version: 1 or 2, Players.Length: > 0, Npcs: not null, Flags: not null,
                 Items: not null, Events: not null, Executed: not null, Includes: not null } ||
             value.Game != data.Profile.GameId || data.Maps.Find(value.Map) == null ||
@@ -265,3 +265,8 @@ public sealed partial class Pal5ScriptContext
         if (!CanSave) throw new InvalidDataException("无法恢复当前地图的操作或事件。");
     }
 }
+
+// Include Vector2/3 and ValueTuple fields in the existing save format on NativeAOT.
+[JsonSourceGenerationOptions(IncludeFields = true, GenerationMode = JsonSourceGenerationMode.Metadata)]
+[JsonSerializable(typeof(Pal5Save))]
+internal partial class Pal5SaveJson : JsonSerializerContext { }
