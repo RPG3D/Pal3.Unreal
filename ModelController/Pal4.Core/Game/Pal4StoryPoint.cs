@@ -1,6 +1,15 @@
 ﻿namespace Pal4.Core.Game
 {
     using System.Collections.Generic;
+    using System.Text.Json;
+    using System.Text.Json.Serialization;
+
+    // The embedded catalog uses camelCase, while saved slots use PascalCase.
+    [JsonSourceGenerationOptions(IncludeFields = true, PropertyNameCaseInsensitive = true,
+        WriteIndented = true, GenerationMode = JsonSourceGenerationMode.Metadata)]
+    [JsonSerializable(typeof(List<Pal4StoryPoint>), TypeInfoPropertyName = "Points")]
+    [JsonSerializable(typeof(Pal4SaveSnapshot))]
+    internal partial class Pal4SaveJson : JsonSerializerContext { }
 
     /// <summary>
     /// A scanned or diagnostic story checkpoint. <see cref="Progress"/> is the
@@ -42,9 +51,7 @@
             using var document = System.Text.Json.JsonDocument.Parse(stream);
             if (document.RootElement.GetProperty("schema").GetInt32() != 1)
                 throw new System.IO.InvalidDataException("Unsupported story-point schema.");
-            var options = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true, IncludeFields = true };
-            var points = System.Text.Json.JsonSerializer.Deserialize<List<Pal4StoryPoint>>(
-                document.RootElement.GetProperty("points").GetRawText(), options)
+            var points = document.RootElement.GetProperty("points").Deserialize(Pal4SaveJson.Default.Points)
                 ?? throw new System.IO.InvalidDataException("Empty story-point catalog.");
             var ids = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
             var available = new List<Pal4StoryPoint>();

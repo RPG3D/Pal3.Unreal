@@ -4,6 +4,26 @@ using Pal4.Core.AngelScript;
 using Pal4.Core.Formats;
 using Pal4.Core.Game;
 
+if (args is ["--check-aot-saves"])
+{
+    AppContext.SetSwitch("System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault", false);
+    if (System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault || Pal4StoryPoints.All.Count == 0)
+        throw new InvalidOperationException("PAL4 story menu needs a populated catalog without JSON reflection.");
+    var folder = Directory.CreateTempSubdirectory();
+    try
+    {
+        var store = new Pal4SlotStore(folder.FullName);
+        var snapshot = Pal4StoryPoints.Candidates.First(point => point.Snapshot != null).Snapshot!;
+        if (!store.Write(0, snapshot) || store.Read(0) is not { } saved ||
+            saved.Position != snapshot.Position || saved.Scene != snapshot.Scene ||
+            !saved.Globals.SequenceEqual(snapshot.Globals))
+            throw new InvalidOperationException("PAL4 save round-trip failed without JSON reflection.");
+        Console.WriteLine($"PASS {Pal4StoryPoints.All.Count} playable story points and PAL4 save round-trip without JSON reflection");
+    }
+    finally { folder.Delete(true); }
+    return 0;
+}
+
 if (args is ["--material-audit"]) return Pal4MaterialAudit.Run();
 
 // Synthetic instruction-stream checks for the PAL4 VM. These do not need

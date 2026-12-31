@@ -44,12 +44,6 @@ namespace Pal4.Core.Game
         public const int AutoSlot = SaveMenuController.AutoSlot;
         public const int ManualSlots = Pal4SaveMenuController.ManualSlots;
 
-        private static readonly JsonSerializerOptions Options = new()
-        {
-            WriteIndented = true,
-            IncludeFields = true,
-        };
-
         private readonly string _directory;
         private readonly IPal4SlotStorage _storage;
         private readonly Action<string>? _reportWarning;
@@ -79,7 +73,7 @@ namespace Pal4.Core.Game
                 if (!_storage.Exists(path)) return null;
                 string? json = _storage.ReadText(path);
                 if (string.IsNullOrEmpty(json)) return null;
-                Pal4SaveSnapshot? snapshot = JsonSerializer.Deserialize<Pal4SaveSnapshot>(json, Options);
+                Pal4SaveSnapshot? snapshot = JsonSerializer.Deserialize(json, Pal4SaveJson.Default.Pal4SaveSnapshot);
                 return Pal4SaveSnapshot.IsUsable(snapshot) ? snapshot : null;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or
@@ -95,7 +89,7 @@ namespace Pal4.Core.Game
             try
             {
                 string path = SlotPath(slot);
-                string json = JsonSerializer.Serialize(snapshot, Options);
+                string json = JsonSerializer.Serialize(snapshot, Pal4SaveJson.Default.Pal4SaveSnapshot);
                 if (_storage.WriteTextAtomic(path, json)) return true;
                 _reportWarning?.Invoke("cannot write PAL4 save slot " + slot);
                 return false;
