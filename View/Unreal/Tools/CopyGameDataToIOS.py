@@ -25,7 +25,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-BUNDLE_ID = "com.github.rpg3d.dotnetpal.unreal"
+BUNDLE_ID = "com.github.rpg3d.dotnetpal.PalUnreal"
 DOCUMENTS_ROOT = "/Documents"
 LARGE_FILE = 32 * 1024 * 1024
 

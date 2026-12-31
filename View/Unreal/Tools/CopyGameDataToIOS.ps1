@@ -114,7 +114,7 @@ try {
     }
     $pythonArgs = @($python.Prefix) + @(
         (Join-Path $PSScriptRoot 'CopyGameDataToIOS.py'),
-        '--bundle', 'com.github.rpg3d.dotnetpal.unreal'
+        '--bundle', 'com.github.rpg3d.dotnetpal.PalUnreal'
     )
     if ($Udid) { $pythonArgs += @('--udid', $Udid) }
     if ($AllDevices) { $pythonArgs += '--all-devices' }

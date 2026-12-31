@@ -25,6 +25,8 @@ GAMES = ["pal3", "pal3a", "pal4", "pal5", "pal5q"]
 def included(name):
     if name in LOCAL or not (name in ROOT_FILES or name.startswith(PREFIXES)):
         return False
+    if name.startswith("Tests/Pal5GodotChecks/"):
+        return False
     if name.startswith(UE + "Plugins/") or "gujian" in name.lower() or name.startswith(UE + "Tools/RuntimeCodecs/"):
         return False
     if name.endswith(("RuntimeCodecs_APL.xml", ".apk", ".rdc", ".so", ".dll", ".keystore", "-keys.json")):
@@ -62,12 +64,16 @@ def adapt(name, data):
         return (json.dumps(catalog, ensure_ascii=False, indent=2) + "\n").encode()
     if name == UE + "Script/GameHost/AGameHostDriver.DataFolder.cs":
         return data.replace("\u3001GUJIAN3".encode(), b"")
+    # Keep the launcher's iOS transfer instructions aligned with the restored bundle ID.
+    if name in ("ModelController/Pal.UI/Layouts/Pal3/Lang-en.json",
+                UE + "Script/Pal3.Frontend/Layouts/Lang-en.json", UE + "Script/GameHost/AGameHostDriver.cs"):
+        data = data.replace(b"com.github.rpg3d.dotnetpal.unreal", b"com.github.rpg3d.dotnetpal.PalUnreal")
     if name == UE + "Script/Pal3.Frontend/Layouts/Lang-en.json":
         return data.replace(b", GUJIAN3", b"")
     if name == UE + "Config/DefaultGame.ini":
         return re.sub(rb'(?im)^\+DirectoriesToAlwaysCook=.*gujian.*\n?', b'', data)
     if name == UE + "Source/RuntimeAssets/RuntimeAssets.Build.cs":
-        return re.sub(rb'(?s)        // Optional locally built native codecs[^}]*?RuntimeCodecs\.dll"\);\n', b'', data)
+        return re.sub(rb'(?s)        // Optional locally built native codecs.*?RuntimeCodecs\.dll"\);\n', b'', data)
     if name == UE + "Tools/ScriptTools/ManagedUiLoadOrder.ps1":
         return re.sub(rb", 'Gujian3\.\w+'", b"", data)
     if name == UE + "Tools/ScriptTools/PublishEditorVariant.ps1":
@@ -159,7 +165,7 @@ def sync(source, apply):
     if not previous:
         raise ValueError("Restore the tracked baseline before syncing")
     with tempfile.TemporaryDirectory() as folder:
-        stage = Path(folder)
+        stage = Path(folder).resolve()
         current = snapshot(source, stage)
         if previous and len(previous.keys() - current.keys()) > len(previous) // 4:
             raise ValueError("Large upstream removal. Check the source checkout and review the export scope.")

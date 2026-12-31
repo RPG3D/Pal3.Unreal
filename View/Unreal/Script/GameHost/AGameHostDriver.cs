@@ -108,7 +108,7 @@ public partial class AGameHostDriver : AActor
                 text => SystemLibrary.ClipboardCopy(text),
                 UsesSharedDataFolder ? LauncherPlatform.IOS : UGameplayStatics.PlatformName == "Android"
                     ? LauncherPlatform.Android : LauncherPlatform.Desktop,
-                "PalUnreal", "com.github.rpg3d.dotnetpal.unreal", canImport: true);
+                "PalUnreal", "com.github.rpg3d.dotnetpal.PalUnreal", canImport: true);
             UTexture2D? overlay = null;
             _landscape = new InkBackdrop<UTexture2D>(_launcherPresenter,
                 (id, texture) => _launcher.SetElementImage(id, texture),

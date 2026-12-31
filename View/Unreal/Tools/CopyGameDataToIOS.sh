@@ -15,7 +15,7 @@
 set -euo pipefail
 
 PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BUNDLE_ID="com.github.rpg3d.dotnetpal.unreal"
+BUNDLE_ID="com.github.rpg3d.dotnetpal.PalUnreal"
 GAME="all"
 UDID=""
 PAL3_OVERRIDE="${PAL3_DATA_PATH:-}"
