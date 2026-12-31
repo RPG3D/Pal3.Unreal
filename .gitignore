@@ -149,7 +149,7 @@ Content/ParagonShinbi/
 /Script/ManagedSharpDemo.sln.bak
 /Script/*/Content/
 /tools/MergeScriptSln/publish/
-/.claude/projects/
+/.claude/
 
 # Local packaging output and OS metadata
 /Packaged/
