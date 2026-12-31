@@ -1,3 +1,10 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.uasset binary
+*.umap binary
+
 *.sh text eol=lf
 *.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 Tools/dotnetpal-files.txt text eol=lf
