@@ -18,7 +18,7 @@ python Tools/sync-dotnetpal.py --apply
 python Tools/sync-dotnetpal.py --check
 ```
 
-先审阅预览，特别关注删除、插件接口和移动端配置。脚本只管理 [清单](Tools/dotnetpal-files.txt) 内的导入文件及新进入范围的上游文件。保留本地移动端工具和插件。上游改到本地已修改文件时，先整合差异再重试。同步脚本和 [UE 兼容补丁](Tools/ue-compat.patch) 由本仓库维护。随同步结果一起保存更新后的清单。禁止整目录镜像删除。
+先审阅预览，特别关注删除、插件接口和移动端配置。脚本只管理 [清单](Tools/dotnetpal-files.txt) 内的导入文件及新进入范围的上游文件。保留本地移动端工具和插件。上游改到本地已修改文件时，先整合差异再重试。同步脚本和 [UE 兼容补丁](Tools/ue-compat.patch) 由本仓库维护。随同步结果一起保存更新后的清单和[同步历史](Tools/dotnetpal-sync-history.txt)。禁止整目录镜像删除。
 
 ## 验证
 

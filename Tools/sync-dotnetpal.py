@@ -10,12 +10,13 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "Tools/dotnetpal-files.txt"
+HISTORY = ROOT / "Tools/dotnetpal-sync-history.txt"
 UE = "View/Unreal/"
 ROOT_FILES = {"Directory.Build.props", "Directory.Packages.props", "DotNetPal.sln", "global.json", "LICENSE"}
 PREFIXES = ("ModelController/", "View/Shared/", "View/Cli/", UE, "Tools/", "Tests/", "Docs/")
 # Keep plugin revisions and project-local mobile tooling under SharpDemo control.
 LOCAL = {UE + "Plugins/UnrealSharp", "Tools/sync-dotnetpal.py", "Tools/ue-compat.patch",
-         "Tools/dotnetpal-files.txt", UE + "Script/Directory.Build.props"}
+         "Tools/dotnetpal-files.txt", "Tools/dotnetpal-sync-history.txt", UE + "Script/Directory.Build.props"}
 CONTRACT_PROPS = UE + "Script/GameHost.Contracts/Directory.Build.props"
 CATALOG = "ModelController/Shared/Data/Games.json"
 UE_CATALOG = UE + "Script/GameHost/Resources/Games.json"
@@ -153,6 +154,15 @@ def snapshot(source, stage):
     return {name: digest((stage / name).read_bytes()) for name in sorted(names)}
 
 
+def sync_revision(source, revision):
+    # A working-tree import may contain edits outside the recorded commit.
+    changes = git(source, "diff", "--no-renames", "--name-only", "-z", revision, "--")
+    dirty = any(included(name) for name in changes.split("\0"))
+    if (source / CONTRACT_PROPS).is_file() and not git(source, "ls-files", "--", CONTRACT_PROPS):
+        dirty = True
+    return revision + (" dirty" if dirty else "")
+
+
 def sync(source, apply):
     previous = {}
     if BASELINE.exists():
@@ -166,6 +176,7 @@ def sync(source, apply):
         raise ValueError("Restore the tracked baseline before syncing")
     with tempfile.TemporaryDirectory() as folder:
         stage = Path(folder).resolve()
+        revision = git(source, "rev-parse", "HEAD").strip()
         current = snapshot(source, stage)
         if previous and len(previous.keys() - current.keys()) > len(previous) // 4:
             raise ValueError("Large upstream removal. Check the source checkout and review the export scope.")
@@ -197,7 +208,10 @@ def sync(source, apply):
             raise SystemExit("Resolve local changes before syncing. No files written.")
         for action, name in updates:
             print(action, name)
-        if apply:
+        if apply and (updates or current != previous):
+            entry = sync_revision(source, revision)
+            if git(source, "rev-parse", "HEAD").strip() != revision:
+                raise ValueError("DotNetPal HEAD changed during sync. Preview again.")
             for action, name in updates:
                 dest = ROOT / name
                 if action == "D":
@@ -210,6 +224,8 @@ def sync(source, apply):
                 pending = BASELINE.with_suffix(".tmp")
                 pending.write_bytes(manifest.encode())
                 pending.replace(BASELINE)
+            with HISTORY.open("ab") as history:
+                history.write((entry + "\n").encode("ascii"))
         return bool(updates or current != previous)
 
 

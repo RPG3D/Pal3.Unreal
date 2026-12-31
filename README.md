@@ -18,7 +18,7 @@ python Tools/sync-dotnetpal.py --apply  # 应用并更新清单
 python Tools/sync-dotnetpal.py --check  # 有待同步变更时返回 1
 ```
 
-脚本读取上游 Git 已跟踪文件的工作区内容，包含未提交修改，额外纳入移动端还原所需的 `GameHost.Contracts/Directory.Build.props`。它用[文件清单](Tools/dotnetpal-files.txt)记录导入结果。上游和本地同时改动同一文件时，脚本会在写入前列出冲突。UnrealSharp 子模块由本仓库独立管理。开发分工与验证命令见 [AGENTS.md](AGENTS.md)。
+脚本读取上游 Git 已跟踪文件的工作区内容，包含未提交修改，额外纳入移动端还原所需的 `GameHost.Contracts/Directory.Build.props`。它用[文件清单](Tools/dotnetpal-files.txt)记录导入结果。每次 `--apply` 实际更新文件或清单时，会在[同步历史](Tools/dotnetpal-sync-history.txt)末尾追加一行 DotNetPal 的完整 HEAD 哈希。同步范围内有未提交改动时，行尾会标记 `dirty`。上游和本地同时改动同一文件时，脚本会在写入前列出冲突。UnrealSharp 子模块由本仓库独立管理。开发分工与验证命令见 [AGENTS.md](AGENTS.md)。
 
 [UnrealSharp 移动端适配分支](https://github.com/RPG3D/UnrealSharp/tree/Mobile20261231) · [下载 Android APK（UE 版，文件名以 `Pal3.Unreal-` 开头）](https://github.com/RPG3D/Pal3.Unreal/releases)
 

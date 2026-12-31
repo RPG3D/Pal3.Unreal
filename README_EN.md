@@ -18,7 +18,7 @@ python Tools/sync-dotnetpal.py --apply
 python Tools/sync-dotnetpal.py --check
 ```
 
-Review the preview before applying. The script reads tracked working files including edits, plus the mobile restore props. It tracks imported paths and checksums in [the export manifest](Tools/dotnetpal-files.txt). A conflicting local change stops the import before writing. Maintain UnrealSharp separately in [the UE plugin directory](View/Unreal/Plugins/UnrealSharp). See [AGENTS.md](AGENTS.md) for ownership and validation.
+Review the preview before applying. The script reads tracked working files including edits, plus the mobile restore props. It tracks imported paths and checksums in [the export manifest](Tools/dotnetpal-files.txt). When `--apply` changes files or the manifest, it appends the full DotNetPal HEAD hash to [the sync history](Tools/dotnetpal-sync-history.txt). A trailing `dirty` indicates uncommitted changes within the import scope. A conflicting local change stops the import before writing. Maintain UnrealSharp separately in [the UE plugin directory](View/Unreal/Plugins/UnrealSharp). See [AGENTS.md](AGENTS.md) for ownership and validation.
 
 [UnrealSharp mobile branch](https://github.com/RPG3D/UnrealSharp/tree/Mobile20261231) · [Download the Android APK (UE build, filename starts with `Pal3.Unreal-`)](https://github.com/RPG3D/Pal3.Unreal/releases)
 
