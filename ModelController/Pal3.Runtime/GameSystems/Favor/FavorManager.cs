@@ -60,7 +60,8 @@ namespace Pal3.Game.GameSystems.Favor
 
         public void Execute(ResetGameStateCommand command)
         {
-            foreach (int id in _actorFavor.Keys) _actorFavor[id] = 0;
+            // Mono invalidates a dictionary enumerator even when only a value changes.
+            foreach (int id in _actorFavor.Keys.ToArray()) _actorFavor[id] = 0;
         }
 
         public int GetMostFavorableActorId()

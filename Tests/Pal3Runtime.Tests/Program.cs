@@ -184,6 +184,11 @@ foreach (var session in new[] {original, sideStory})
         Send(new ResetGameStateCommand());
         Check(!game.Player.IsPlayerInputEnabled() && !game.Inventory.HaveItem(42) && game.Variables.Get(15) == 0 && !game.HasWorldMapRegions &&
             game.Team.GetActorsInTeam().Count == 0 && game.Favor.GetFavorByActor(1) == 20, "reset");
+        var favorIds = game.Favor.GetAllActorFavorInfo().Keys.ToArray();
+        foreach (int id in favorIds) Send(new FavorAddCommand(id, 5));
+        Send(new ResetGameStateCommand());
+        Check(favorIds.Length == (side ? 2 : 4) && favorIds.All(id => game.Favor.GetFavorByActor(id) == 20) &&
+            game.Favor.GetAllActorFavorInfo().Keys.SequenceEqual(favorIds), "repeated favor reset preserves all actors");
         foreach (var cmd in session.Commands.Parse(string.Join('\n', snapshot))) Send(cmd);
         Check(game.Inventory.HaveItem(42) && game.Team.GetActorsInTeam().Count == 2 && game.CanTravelTo(0) &&
               game.SceneState.TryGetSceneObjectStateOverride("Q01", "A", 35, out var obj) && obj.SwitchState == 1,
