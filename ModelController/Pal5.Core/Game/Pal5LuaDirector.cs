@@ -642,10 +642,13 @@ namespace Pal5.Core.Game
             Register("global", "EndScene", a => Context.EndScene(a.Number(0)));
             Register("global", "SetWideScreen", a => Context.SetWideScreen(a.Number(0)));
             Register("global", "SetMotionSpeed", a => Context.SetMotionSpeed(a.Number(0)));
-            Register("global", "PlayMusic", a => Context.PlayMusic(a.Number(0), a.Number(1)));
+            Register("global", "PlayMusic", a =>
+                Context.PlayMusic(a.Number(0), a.Number(1), a.Count > 2 ? a.Number(2) : 0));
             RegisterNumber("global", "GetMusicID", _ => Context.GetMusicId());
-            Register("global", "MusicFadeIn", a => Context.MusicFadeIn(a.Number(0)));
-            Register("global", "MusicFadeOut", a => Context.MusicFadeOut(a.Number(0)));
+            Register("global", "MusicFadeIn", a => Context.MusicFadeIn(a.Number(0),
+                a.Count > 1 ? a.Number(1) : null, a.Count > 2 ? a.Number(2) : 100));
+            Register("global", "MusicFadeOut", a => Context.MusicFadeOut(a.Number(0),
+                a.Count > 1 ? a.Number(1) : null, a.Count > 2 ? a.Number(2) : 0));
             Register("global", "PlaySound", a => Context.PlaySound(a.Number(0), a.Number(1)));
             Register("global", "StopLastSound", _ => Context.StopLastSound());
             Register("global", "PlayCg", a => Context.PlayCg(a.Number(0)));

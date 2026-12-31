@@ -55,6 +55,7 @@ public sealed class MusicEnvelope
 {
     public const int LoopForever = -1;
     private float _amount = 1;
+    private float _target = 1;
     private float _rate;
     private float _level = 1;
     public bool Fading => _rate != 0;
@@ -64,6 +65,7 @@ public sealed class MusicEnvelope
     {
         _level = Math.Clamp(level, 0, 1);
         _amount = 1;
+        _target = 1;
         _rate = 0;
         Stopped = false;
     }
@@ -71,19 +73,31 @@ public sealed class MusicEnvelope
     public float Volume(float gain, bool muted = false) => muted ? 0 : _level * _amount * Math.Clamp(gain, 0, 1);
 
     public void Fade(bool fadeIn, double milliseconds)
+        => FadeRange(milliseconds, fadeIn ? 0f : null, fadeIn ? 1f : 0f);
+
+    // PAL5 scripts pass explicit start/end percentages (e.g. 100 -> 0 or
+    // 0 -> 50). FadeIn/FadeOut are just named wrappers around the same
+    // volume ramp; reaching 0 does not discard the track so a later fade-in
+    // can bring the same stream back.
+    public void FadeRange(double milliseconds, float? from, float to)
     {
-        if (fadeIn) _amount = 0;
-        Stopped = false;
-        _rate = (fadeIn ? 1f : -1f) / MathF.Max((float)milliseconds / 1000, 0.05f);
+        // Only the view knows how far the previous ramp actually advanced.
+        if (from.HasValue) _amount = Math.Clamp(from.Value, 0, 1);
+        _target = Math.Clamp(to, 0, 1);
+        Stopped = _amount == 0 && _target == 0;
+        _rate = (_target - _amount) / MathF.Max((float)milliseconds / 1000, 0.05f);
     }
 
-    public void Advance(float seconds)
+    public void Advance(float seconds) => Advance(seconds, playbackReady: true);
+
+    public void Advance(float seconds, bool playbackReady)
     {
-        if (!Fading) return;
+        if (!playbackReady || !Fading) return;
         _amount = Math.Clamp(_amount + _rate * Math.Clamp(seconds, 0, 0.1f), 0, 1);
-        if (_rate > 0 ? _amount >= 1 : _amount <= 0)
+        if (_rate > 0 ? _amount >= _target : _amount <= _target)
         {
-            Stopped = _rate < 0;
+            _amount = _target;
+            Stopped = _rate < 0 && _target <= 0;
             _rate = 0;
         }
     }

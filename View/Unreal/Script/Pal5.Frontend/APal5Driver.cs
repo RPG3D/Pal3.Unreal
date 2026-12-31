@@ -395,9 +395,9 @@ public partial class APal5Driver : AActor
             if (Environment.GetEnvironmentVariable("PAL5_PLAY_CG") == "1") _movies!.Play(id);
             else _context.EndMovie();
         };
-        _context.MusicRequested += (id, volume) => _audio!.PlayMusic(id, volume);
-        _context.MusicFadeInRequested += milliseconds => _audio!.FadeIn(milliseconds);
-        _context.MusicFadeOutRequested += milliseconds => _audio!.FadeOut(milliseconds);
+        _context.MusicRequested += (id, volume, fadeMs) => _audio!.PlayMusic(id, volume, fadeMs);
+        _context.MusicFadeInRequested += (ms, from, to) => _audio!.FadeIn(ms, from, to);
+        _context.MusicFadeOutRequested += (ms, from, to) => _audio!.FadeOut(ms, from, to);
         _context.SoundRequested += (id, volume) => _audio!.PlaySound(id, volume);
         _context.SoundLoopRequested += (id, volume) => _audio!.PlaySoundLoop(id, volume);
         _context.SceneChanged += _audio!.StopLoop;

@@ -38,6 +38,33 @@ internal static class Pal4DecisionChecks
         music.Fade(false, 100);
         music.Advance(0.1f);
         check(music.Stopped && music.Volume(0) == 0, "fade-out ends even while muted");
+        var ramp = new MusicEnvelope();
+        ramp.Start(0.5f);
+        ramp.FadeRange(1000, 1f, 0f);
+        ramp.Advance(0.1f);
+        check(ramp.Fading && Math.Abs(ramp.Volume(1) - 0.45f) < 0.0001f, "fade range steps");
+        for (int i = 0; i < 10; i++) ramp.Advance(0.1f);
+        check(!ramp.Fading && ramp.Stopped && ramp.Volume(1) == 0, "fade range reaches zero");
+        ramp.FadeRange(1000, 0f, 0.5f);
+        for (int i = 0; i < 10; i++) ramp.Advance(0.1f);
+        check(!ramp.Fading && !ramp.Stopped && Math.Abs(ramp.Volume(1) - 0.25f) < 0.0001f,
+            "fade range restores partial target");
+        ramp.FadeRange(1000, null, 0f);
+        check(ramp.Volume(1) == 0.25f, "implicit fade-out starts at the partial level");
+        ramp.Advance(0.1f);
+        float interrupted = ramp.Volume(1);
+        ramp.FadeRange(500, null, 1f);
+        check(Math.Abs(interrupted - 0.225f) < 0.0001f && ramp.Volume(1) == interrupted,
+            "reversing a ramp preserves the current level");
+        ramp.FadeRange(200, 0f, 1f);
+        for (int i = 0; i < 10; i++) ramp.Advance(0.1f, playbackReady: false);
+        check(ramp.Fading && ramp.Volume(1) == 0, "async load cannot consume an explicit fade-in");
+        ramp.Advance(0.1f, playbackReady: true);
+        check(ramp.Volume(1) == 0.25f, "first playback interval starts at silence");
+        ramp.Advance(0.1f, playbackReady: true);
+        check(!ramp.Fading && ramp.Volume(1) == 0.5f, "full fade runs after the clip is ready");
+        ramp.FadeRange(200, 0f, 0f);
+        check(!ramp.Fading && ramp.Stopped, "zero-length gain range remains silent");
 
         string[] choices = ["一", "二", "三", "四", "五"];
         int size = Pal3ChoiceLayout.PageSize(choices.Length, 720, true);

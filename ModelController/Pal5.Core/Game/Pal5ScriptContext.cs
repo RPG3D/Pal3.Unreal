@@ -219,9 +219,9 @@ namespace Pal5.Core.Game
         public Func<Pal5ChoiceState, int>? ChoiceSelector { get; set; }
         public List<Pal5ChoiceRecord> ChoicesMade { get; } = new();
 
-        public event Action<int, float>? MusicRequested;
-        public event Action<double>? MusicFadeInRequested;
-        public event Action<double>? MusicFadeOutRequested;
+        public event Action<int, float, double>? MusicRequested;
+        public event Action<double, float?, float>? MusicFadeInRequested;
+        public event Action<double, float?, float>? MusicFadeOutRequested;
         public event Action<int, float>? SoundRequested;
         public event Action<int, float>? SoundLoopRequested;
         public event Action<IReadOnlyList<Pal5TextRun>>? MessageRequested;
@@ -378,23 +378,25 @@ namespace Pal5.Core.Game
 
         public void SetWideScreen(double on) => WideScreen = on != 0;
 
-        public void PlayMusic(double musicId, double volume)
+        public void PlayMusic(double musicId, double volume, double fadeMilliseconds = 0)
         {
             int id = (int)musicId;
             MusicId = id;
             MusicVolume = (float)volume;
-            MusicRequested?.Invoke(id, (float)volume);
+            MusicRequested?.Invoke(id, (float)volume, Math.Max(0, fadeMilliseconds));
         }
 
         public double GetMusicId() => MusicId;
 
-        public void MusicFadeIn(double milliseconds) => MusicFadeInRequested?.Invoke(milliseconds);
+        public void MusicFadeIn(double milliseconds, double? from = null, double to = 100) =>
+            MusicFadeInRequested?.Invoke(Math.Max(0, milliseconds),
+                from.HasValue ? (float)Math.Clamp(from.Value, 0, 100) : null, (float)Math.Clamp(to, 0, 100));
 
-        public void MusicFadeOut(double milliseconds)
-        {
-            MusicId = -1;
-            MusicFadeOutRequested?.Invoke(milliseconds);
-        }
+        // Fading only changes the current stream's volume; keep MusicId so a
+        // following MusicFadeIn (or a save/battle restore) knows the track.
+        public void MusicFadeOut(double milliseconds, double? from = null, double to = 0) =>
+            MusicFadeOutRequested?.Invoke(Math.Max(0, milliseconds),
+                from.HasValue ? (float)Math.Clamp(from.Value, 0, 100) : null, (float)Math.Clamp(to, 0, 100));
 
         public void PlaySound(double soundId, double volume) => SoundRequested?.Invoke((int)soundId, (float)volume);
 

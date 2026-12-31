@@ -46,7 +46,7 @@ internal sealed class Pal5AudioPlayback : IDisposable
         if (_voice != 0) UPal3AudioHelper.SetAudioVolume(_voice, VoiceGain);
     }
 
-    public void PlayMusic(int id, float volume = 0f)
+    public void PlayMusic(int id, float volume = 0f, double fadeMilliseconds = 0)
     {
         if (_music != 0)
         {
@@ -54,7 +54,7 @@ internal sealed class Pal5AudioPlayback : IDisposable
             _music = 0;
         }
 
-        if (id < 0) return;
+        if (id <= 0) return;
         byte[]? bytes = _data.LoadMusic(id);
         if (bytes == null)
         {
@@ -67,7 +67,10 @@ internal sealed class Pal5AudioPlayback : IDisposable
             ? WavAudioType
             : MpegAudioType;
         _musicFade.Start(volume > 0 ? volume / 100 : MusicVolume);
-        _music = UPal3AudioHelper.PlayAudio(bytes, type, _musicFade.Volume(MusicGain), MusicEnvelope.LoopForever);
+        if (fadeMilliseconds > 0) _musicFade.FadeRange(fadeMilliseconds, 0f, 1f);
+        // Keep the mixer clock running at zero gain, including fade-in from silence.
+        _music = UPal3AudioHelper.PlayAudioAtFrame(bytes, type, _musicFade.Volume(MusicGain),
+            MusicEnvelope.LoopForever, 0);
         UnrealSharp.Log.UnrealLogger.Log("Pal5",
             $"[pal5] music id={id} type={(type == WavAudioType ? "wav" : "mp3")} bytes={bytes.Length} handle={_music}");
     }
@@ -110,17 +113,18 @@ internal sealed class Pal5AudioPlayback : IDisposable
         }
     }
 
-    public void FadeIn(double milliseconds)
+    public void FadeIn(double milliseconds, float? from = null, float to = 100f)
     {
         if (_music == 0) return;
-        _musicFade.Fade(true, milliseconds);
-        UPal3AudioHelper.SetAudioVolume(_music, 0f);
+        _musicFade.FadeRange(milliseconds, from / 100f, to / 100f);
+        UPal3AudioHelper.SetAudioVolume(_music, _musicFade.Volume(MusicGain));
     }
 
-    public void FadeOut(double milliseconds)
+    public void FadeOut(double milliseconds, float? from = null, float to = 0f)
     {
         if (_music == 0) return;
-        _musicFade.Fade(false, milliseconds);
+        _musicFade.FadeRange(milliseconds, from / 100f, to / 100f);
+        UPal3AudioHelper.SetAudioVolume(_music, _musicFade.Volume(MusicGain));
     }
 
     public string VoiceStats =>
@@ -195,15 +199,12 @@ internal sealed class Pal5AudioPlayback : IDisposable
 
     public void Tick(float deltaSeconds)
     {
+        // Keep the faded-out stream alive at zero gain so a later
+        // MusicFadeIn can restore the same track (rest points and scenes).
         if (_music != 0 && _musicFade.Fading)
         {
             _musicFade.Advance(deltaSeconds);
             UPal3AudioHelper.SetAudioVolume(_music, _musicFade.Volume(MusicGain));
-            if (_musicFade.Stopped)
-            {
-                UPal3AudioHelper.StopAudio(_music);
-                _music = 0;
-            }
         }
 
         if ((++_tick & 31) != 0) return;

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Script/Pal5.Frontend/Pal5AudioPlayback.cs" Link="Pal5AudioPlayback.cs" />
+    <ProjectReference Include="../../../../ModelController/Pal5.Core/Pal5.Core.csproj" />
+    <ProjectReference Include="../../../../ModelController/Pal.UI/Pal.UI.csproj" />
+  </ItemGroup>
+</Project>

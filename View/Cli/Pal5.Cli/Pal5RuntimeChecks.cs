@@ -85,6 +85,26 @@ internal static class Pal5RuntimeChecks
             if (!ok) throw new InvalidDataException("PAL5 controller regression: " + name);
         }
 
+        // PAL5 scripts fade the current music out and later fade the same
+        // stream back in (e.g. sleep_touch/player_sleep). The context must
+        // keep the track id and forward the optional fade range/duration.
+        var mixer = new Pal5ScriptContext(data);
+        (int Id, float Volume, double Fade)? played = null;
+        (double Ms, float? From, float To)? fadeOut = null, fadeIn = null;
+        mixer.MusicRequested += (id, volume, fade) => played = (id, volume, fade);
+        mixer.MusicFadeOutRequested += (ms, from, to) => fadeOut = (ms, from, to);
+        mixer.MusicFadeInRequested += (ms, from, to) => fadeIn = (ms, from, to);
+        mixer.PlayMusic(164, 100, 500);
+        Check(played == (164, 100f, 500d), "PlayMusic forwards fade duration");
+        mixer.MusicFadeOut(1000);
+        Check(mixer.MusicId == 164 && fadeOut == (1000d, (float?)null, 0f), "fade-out keeps current track");
+        mixer.MusicFadeIn(1000);
+        Check(mixer.MusicId == 164 && fadeIn == (1000d, (float?)null, 100f), "fade-in restores current track");
+        mixer.MusicFadeOut(250, 0, 50);
+        Check(fadeOut == (250d, 0f, 50f), "explicit zero differs from omitted start");
+        mixer.MusicFadeIn(1500, 100, 0);
+        Check(fadeIn == (1500d, 100f, 0f), "fade range forwards start/end levels");
+
         var files = new MemoryFiles();
         using var story = new Pal5StoryController(data, files);
         if (data.Profile == Pal5Profile.Original)
