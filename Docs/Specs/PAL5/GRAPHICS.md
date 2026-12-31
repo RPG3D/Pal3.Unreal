@@ -44,7 +44,7 @@
 
 - 场景/材质：`View/Unity/Assets/Scripts/View/Pal5SceneWorld.cs`、`Pal5SceneMaterials.cs`、`Pal5ShadowMap.cs`、`Pal5PostProcess.cs`、`Pal5Scatter.cs`。
 - Shader：`View/Unity/Assets/Resources/Shaders/Pal5Shadow.cginc`、`Pal5ShadowMap.shader`、`Pal5ShadowMapSkinned.shader`、`Pal5ShadowMapAlpha.shader`、`Pal5Grass.shader`、`Pal5GrassEdge.shader`、`Pal5Tree.shader`、`Pal5TitleOpaque.shader`、`Pal5TitleMasked.shader`、`Pal5TerrainSplat.shader`。
-- 已实现：自建 3 级联阴影图集（默认桌面每级 2048、移动 1024；`RFloat`/`ARGBHalf`），级联半宽 368/906/2200、前向中心 300/750/1400；3×3 tent PCF + 10% 边缘级联混合；绝对深度加偏移；树/草/通用 masked alpha 阈值 0.8/0.1/0.4；草/树/标题材质显示空间端点转换。
+- 已实现：自建 3 级联阴影图集（默认桌面每级 2048、移动 1024；`RFloat`/`ARGBHalf`），级联半宽 368/906/2200、前向中心 300/750/1400；3×3 PCF（按纹素内位置连续加权，限制采样在当前级联内）+ 10% 边缘级联混合；绝对深度加偏移；树/草/通用 masked alpha 阈值 0.8/0.1/0.4；草/树/标题材质显示空间端点转换。
 - 现状：相对 retail 仍有 3×3 vs 4×4 PCF、移动端分辨率降级、第三级宽度与偏移单位等差异，标 `[Approx]`；地图 24 桌面 Play Mode 截图已验证叶影方向/锐度明显改善。
 
 ### Unreal
