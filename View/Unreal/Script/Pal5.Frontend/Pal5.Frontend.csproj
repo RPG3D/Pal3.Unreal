@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>Pal5.Frontend</AssemblyName>
+    <RootNamespace>ManagedPalUnreal</RootNamespace>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+  <Import Project="../../Plugins/UnrealSharp/UnrealSharp.Shared.props" />
+  <ItemGroup>
+    <EmbeddedResource Include="Data/Pal5TitleCamera.json" />
+    <EmbeddedResource Include="Data/Pal5QTitleCamera.json" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Shared/UI/Pal.UI.Unreal.csproj" />
+    <ProjectReference Include="../Shared/Rendering/Pal.Rendering.Unreal.csproj" />
+    <ProjectReference Include="../../../Shared/Pal5.UI.Frontend/Pal5.UI.Frontend.csproj" />
+    <ProjectReference Include="../../../Shared/Pal5.Rendering/Pal5.Rendering.csproj" />
+    <ProjectReference Include="../../../../ModelController/Pal5.Core/Pal5.Core.csproj" />
+    <ProjectReference Include="../../../../ModelController/Pal5.Runtime/Pal5.Runtime.csproj" />
+    <ProjectReference Include="../GameHost.Contracts/GameHost.Contracts.csproj" />
+    <Reference Include="RuntimeSkinRenderer">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeSkinRenderer.dll</HintPath>
+    </Reference>
+    <Reference Include="RuntimeAssets">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeAssets.dll</HintPath>
+    </Reference>
+    <Reference Include="PalUnreal">
+      <HintPath>../../Binaries/Managed/net10.0/PalUnreal.dll</HintPath>
+    </Reference>
+    <Reference Include="RuntimeWidgetLayout">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeWidgetLayout.dll</HintPath>
+    </Reference>
+    <Reference Include="RuntimeBinkVideo">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeBinkVideo.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

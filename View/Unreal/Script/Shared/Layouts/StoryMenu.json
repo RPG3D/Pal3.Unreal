@@ -1,0 +1,48 @@
+{
+  "designSize": [1024, 720],
+  "maxScale": 1,
+  "components": {
+    "split": { "type": "row", "gap": 17, "children": [
+      { "slot": "leading" },
+      { "type": "stack", "grow": 1, "children": [] },
+      { "slot": "trailing" }
+    ] }
+  },
+  "styles": {
+    "action": { "type": "button", "fontSize": 26, "normalColor": [0.17, 0.24, 0.34, 0.94] },
+    "story": {
+      "extends": "action", "minSize": [899, 48],
+      "normalColor": [0.12, 0.19, 0.29, 1], "hoverColor": [0.19, 0.29, 0.42, 1]
+    },
+    "navigation": { "extends": "action", "minSize": [180, 57] }
+  },
+  "root": { "type": "stack", "maxSize": [985, 673], "children": [
+    { "type": "border", "color": [0.04, 0.06, 0.1, 0.98] },
+    { "type": "column", "padding": [43, 26, 43, 32], "gap": 10, "children": [
+      { "component": "split", "minSize": [0, 58], "slots": {
+        "leading": { "type": "text", "id": "story_title", "text": "选择剧情点", "align": "left", "fontSize": 35,
+          "fitText": "width", "minSize": [360, 53], "maxSize": [656, 58] },
+        "trailing": { "type": "text", "id": "story_page", "fontSize": 24, "align": "right", "minSize": [209, 43] }
+      } },
+      { "type": "column", "gap": 5, "children": [
+        { "style": "story", "id": "story_0" },
+        { "style": "story", "id": "story_1" },
+        { "style": "story", "id": "story_2" },
+        { "style": "story", "id": "story_3" },
+        { "style": "story", "id": "story_4" },
+        { "style": "story", "id": "story_5" },
+        { "style": "story", "id": "story_6" },
+        { "style": "story", "id": "story_7" }
+      ] },
+      { "type": "text", "id": "story_error", "fontSize": 22, "wrap": true, "color": [1, 0.62, 0.55, 1],
+        "minSize": [0, 51] },
+      { "component": "split", "slots": {
+        "leading": { "type": "row", "gap": 17, "children": [
+          { "style": "navigation", "id": "story_prev", "text": "上一页" },
+          { "style": "navigation", "id": "story_next", "text": "下一页" }
+        ] },
+        "trailing": { "style": "navigation", "id": "story_close", "text": "返回" }
+      } }
+    ] }
+  ] }
+}

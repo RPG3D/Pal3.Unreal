@@ -1,0 +1,14 @@
+{
+  "_source": "Extracted from retail Prequel apitrace Saved/prequel_trace/title.trace at Present call 47813112: D3DTS_VIEW + VS constant rows (eye, forward, 16:9 projection scales x=0.69765 y=1.24 => fovX=110.208, near=10, far=5000).",
+  "eye": [
+    7754.7126,
+    258.5763,
+    2848.5758
+  ],
+  "forward": [
+    0.1726995,
+    0.203482,
+    0.9637305
+  ],
+  "fovX": 110.208
+}

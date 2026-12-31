@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>GameHost.Contracts.Unreal</AssemblyName>
+    <RootNamespace>GameHost.Contracts</RootNamespace>
+  </PropertyGroup>
+  <Import Project="../../Plugins/UnrealSharp/UnrealSharp.Shared.props" />
+  <ItemGroup>
+    <ProjectReference Include="../../../../ModelController/GameHost.Contracts/GameHost.Contracts.csproj" />
+    <Reference Include="PalUnreal">
+      <HintPath>../../Binaries/Managed/net10.0/PalUnreal.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

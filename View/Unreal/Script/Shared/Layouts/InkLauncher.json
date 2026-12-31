@@ -1,0 +1,36 @@
+{
+  "designSize": [1280, 720],
+  "gameItem": { "type": "button", "style": "InkEntry", "selectionRole": "entrySelected", "fontSize": 25, "fitText": "width", "textInset": 18, "grow": 1 },
+  "root": { "type": "stack", "children": [
+    { "type": "image", "id": "host_background" },
+    { "type": "image", "id": "host_season_fade", "color": [1, 1, 1, 0] },
+    { "type": "image", "id": "host_atmosphere" },
+    { "type": "stack", "maxSize": [1280, 720], "children": [
+      { "type": "column", "padding": [68, 0, 530, 40], "children": [
+        { "type": "stack", "grow": 1, "children": [] },
+        { "type": "text", "id": "host_powered", "align": "left", "fontSize": 16, "color": [1, 0.94, 0.82, 1],
+          "shadowOffset": [0, 1], "shadowColor": [0.02, 0.06, 0.06, 0.9], "outlineSize": 1, "outlineColor": [0.02, 0.06, 0.06, 0.48], "minSize": [0, 44] }
+      ] },
+      { "type": "row", "padding": [656, 29, 70, 647], "gap": 4, "children": [
+        { "type": "button", "id": "host_season", "style": "InkUtility", "minSize": [106, 44] },
+        { "type": "button", "id": "host_weather", "style": "InkUtility", "minSize": [98, 44] },
+        { "type": "button", "id": "host_theme", "style": "InkUtility", "minSize": [86, 44] },
+        { "type": "button", "id": "host_help", "style": "InkUtility", "minSize": [135, 44] },
+        { "type": "button", "id": "host_language", "style": "InkUtility", "grow": 1 }
+      ] },
+      { "type": "column", "padding": [849, 151, 90, 146], "children": [
+        { "type": "stack", "minSize": [0, 286], "children": [
+          { "type": "border", "id": "host_game_viewport", "themeRole": "launcherVeil", "color": [1, 0.985, 0.94, 0.09] },
+          { "type": "column", "padding": [0, 5, 0, 5], "bind": "games", "children": [] }
+        ] },
+        { "type": "text", "id": "host_error", "themeRole": "accent", "wrap": true, "align": "center", "fontSize": 15,
+          "color": [0.33, 0.19, 0.10, 1], "minSize": [0, 55] },
+        { "type": "row", "gap": 12, "children": [
+          { "type": "button", "id": "host_data", "style": "InkUtility", "minSize": [128, 52], "maxSize": [154, 52] },
+          { "type": "button", "id": "host_start", "style": "InkStart", "fontSize": 30, "minSize": [0, 52], "fitText": "width", "textInset": 10, "grow": 1 }
+        ] },
+        { "type": "stack", "grow": 1, "children": [] }
+      ] }
+    ] }
+  ] }
+}

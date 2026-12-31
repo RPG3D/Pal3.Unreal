@@ -1,0 +1,12 @@
+{
+  "root": { "type": "canvas", "children": [
+    { "type": "image", "id": "touch_menu_art", "anchor": "bottom_right",
+      "position": [-28, -26], "size": [216, 132], "preserveAspect": true }
+  ] },
+  "animations": {
+    "AutoSave": { "duration": 1.8, "tracks": [
+      { "target": "touch_menu_art", "property": "RenderOpacity", "keys": [[0, 0], [0.22, 1], [1.1, 1], [1.8, 0]] },
+      { "target": "touch_menu_art", "property": "RenderTransform.Scale", "keys": [[0, [0.92, 0.92]], [0.35, [1.06, 1.06]], [0.8, [1, 1]]] }
+    ] }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "root": { "type": "canvas", "children": [
+    { "type": "text", "id": "scene", "visible": false, "position": [28, 22], "size": [640, 44],
+      "align": "left", "fontSize": 22, "color": [1, 1, 1, 0.92] },
+    { "type": "border", "id": "curtain", "visible": false, "anchor": "full", "color": [1, 1, 1, 1] },
+    { "type": "text", "id": "caption_text", "visible": false, "anchor": "center", "size": [1536, 324],
+      "align": "center", "fontSize": 32, "wrap": true, "color": [1, 1, 1, 1] },
+    { "type": "text", "id": "interaction", "visible": false, "anchor": "center", "size": [520, 52],
+      "fontSize": 24, "align": "center", "color": [1, 0.94, 0.72, 1],
+      "outlineSize": 2, "outlineColor": [0.02, 0.015, 0.01, 0.95] }
+  ] }
+}

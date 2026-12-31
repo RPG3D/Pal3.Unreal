@@ -2,9 +2,11 @@
 
 SharpDemo 为 UnrealSharp 移动端移植提供真实负载。游戏组合、命名和会话选择由项目承担；插件沿用普通程序集装载、原生类型注册和 C# 热重载流程。
 
+下文的 UE 命令均在 View/Unreal 目录执行。首次生成绑定请先编译 PalUnrealEditor。移动端打包流程见[Android 构建说明](ANDROID_BUILD.md)。
+
 ## 工程组成
 
-[Games.json](../Script/GameHost/Resources/Games.json) 定义游戏 ID、入口类型及启动依赖。GameHost 通过 `IGameModule` 创建会话。已加载程序集可提供多个游戏入口，版本选择按会话生效。
+[Games.json](../View/Unreal/Script/GameHost/Resources/Games.json) 定义游戏 ID、入口类型及启动依赖。GameHost 通过 `IGameModule` 创建会话。已加载程序集可提供多个游戏入口，版本选择按会话生效。
 
 | 游戏 | 前端程序集 | 入口 | UE 驱动 |
 |---|---|---|---|
@@ -30,20 +32,20 @@ Mono 编辑器默认使用 JIT 和完整重载。启动编辑器时传入 `-DotN
 
 ## 构建和交付
 
-完整打包使用 [BuildAndroid.bat](../BuildAndroid.bat)、[PackageGame.ps1](../tools/PackageGame.ps1) 或 Mac 上的 [Android](../build-android-mac.sh) 和 [iOS](../build-ios-mac.sh) 脚本。它们直接调用插件的 UAT 命令。桌面用 `PackageProject`，移动端用 `PackageProjectMobile`。无需另编项目发布工具。
+完整打包使用 [BuildAndroid.bat](../View/Unreal/BuildAndroid.bat)、[PackageGame.ps1](../View/Unreal/Tools/PackageGame.ps1) 或 Mac 上的 [Android](../View/Unreal/build-android-mac.sh) 和 [iOS](../View/Unreal/build-ios-mac.sh) 脚本。它们直接调用插件的 UAT 命令。桌面用 `PackageProject`，移动端用 `PackageProjectMobile`。无需另编项目发布工具。
 
 1. UBT 按游戏的目标平台、架构和配置生成原生二进制和 `.target` 收据。各平台共用 `Intermediate/UnrealSharp/UHT/Game`。打包脚本在这个目录用 `LastBuildTarget.txt` 记录上次目标，首次运行、切换目标或缺少绑定工程时才强制执行 UHT。同一目标的增量构建由 UBT 检查头文件变化。`-SkipDeploy` 将封包留给最后一步。
-2. 用同一目标配置发布托管程序集。Cook 使用宿主机的 `SharpDemoEditor Development` 和独立的 Editor Glue，随后校验两套托管输出。
+2. 用同一目标配置发布托管程序集。Cook 使用宿主机的 `PalUnrealEditor Development` 和独立的 Editor Glue，随后校验两套托管输出。
 3. `BuildCookRun -SkipBuild` 复用第一步的原生产物，执行 Cook、Stage、打包和归档。Mac 运行时矩阵在第一步前清理旧组合的产物，发布和打包之间须保留目标平台的 `Binaries`。
 
 已有对应目标的 UHT 绑定时，可在仓库根目录单独更新托管产物。以下为 Windows 示例，按需选用。
 
 ```powershell
 # 编辑器共用程序集
-& ./Script/Tools/PublishEditorVariant.ps1 -EngineRoot D:/Code/UE5
+& ./Tools/ScriptTools/PublishEditorVariant.ps1 -EngineRoot D:/Code/UE5
 
 # Android Test 托管产物
-$project = Join-Path $PWD 'SharpDemo.uproject'
+$project = Join-Path $PWD 'PalUnreal.uproject'
 & D:/Code/UE5/Engine/Build/BatchFiles/RunUAT.bat PackageProjectMobile "-ScriptsForProject=$project" "-Project=$project" "-ScriptDir=$PWD" -NoCompile -TargetPlatform=Android -TargetArchitecture=arm64 -UETargetType=Game -UEBuildConfig=Test
 ```
 
@@ -52,8 +54,8 @@ $project = Join-Path $PWD 'SharpDemo.uproject'
 打包脚本在 Cook 前自动核对编辑器和目标平台的游戏入口、DLL 身份、依赖顺序、程序集生命周期以及 Actor 和 ActorComponent 的网络子对象接口。下面的命令也可单独检查已有目录。配置、CPU 架构、运行时和最终 APK 内容需另行验证。
 
 ```powershell
-dotnet run --project tools/ManagedModules/Tests/ManagedModules.Tests.csproj -c Release -- --verify Editor
-dotnet run --project tools/ManagedModules/Tests/ManagedModules.Tests.csproj -c Release -- --verify Android
+dotnet run --project Tools/ManagedModules/Tests/ManagedModules.Tests.csproj -c Release -- --verify Editor
+dotnet run --project Tools/ManagedModules/Tests/ManagedModules.Tests.csproj -c Release -- --verify Android
 ```
 
 项目在 `DefaultEngine.ini` 中设置 `bAutoAddGlueReferences=False`，由前端显式声明对 UE 绑定的依赖，避免为跨引擎模块自动写入引用。Glue 工程变更检测沿用上游逻辑。
@@ -73,7 +75,7 @@ UE 5.9 的 UAT 在 Stage 时读取目标平台的 Game.ini，扫描当次发布�
 | Editor | `Binaries/Managed/net10.0` | 编辑器直接加载 |
 | Android | `Content/Managed/Android` | UnrealSharp 的 AndroidGame.ini，以 UFS 入包 |
 | iOS 设备和模拟器 | `Content/Managed/IOS` | UnrealSharp 的 IOSGame.ini，以 UFS 入包 |
-| Win64、Mac | `Content/Managed/<平台>/Binaries/Managed/net10.0` | 项目的 WindowsGame.ini、MacGame.ini，以 NonUFS 映射到 `SharpDemo/Binaries/Managed/net10.0` |
+| Win64、Mac | `Content/Managed/<平台>/Binaries/Managed/net10.0` | 项目的 WindowsGame.ini、MacGame.ini，以 NonUFS 映射到 `PalUnreal/Binaries/Managed/net10.0` |
 
 移动端 `PackageProjectMobile` 选择与目标引擎配置匹配的 Mono 或 CoreCLR，在临时目录中合入 SDK 的 BCL，再整体替换发布目录。iOS 模拟器使用 IOSSimulator/arm64 的 SDK。每次切换后端、架构或设备类型都要重新发布。桌面 Mono 的 SDK 运行时文件、原生链接和移动端签名仍由原生构建负责。
 
@@ -86,11 +88,11 @@ UE 5.9 的 UAT 在 Stage 时读取目标平台的 Game.ini，扫描当次发布�
 下面的编辑器脚本核对桌面游戏列表、当前版本的房间和队伍、100 个存档位及切图读档。热重载分别验证两个插件测试工程和仙三的单一共享前端。
 
 ```powershell
-dotnet run --project tools/ManagedModules/Tests/ManagedModules.Tests.csproj -c Release
-python tools/check-editor-game-host.py --editor PATH_TO_EDITOR --game pal3 --data-path PATH_TO_PAL3 --check-hot-reload
+dotnet run --project Tools/ManagedModules/Tests/ManagedModules.Tests.csproj -c Release
+python Tools/check-editor-game-host.py --editor PATH_TO_EDITOR --game pal3 --data-path PATH_TO_PAL3 --check-hot-reload
 # Mono 解释器回归，要求两个探针均在原程序集内更新且返回值正确
-python tools/check-editor-game-host.py --editor PATH_TO_EDITOR --game pal3 --data-path PATH_TO_PAL3 --require-hot-patch
-python tools/check-editor-game-host.py --editor PATH_TO_EDITOR --game pal3a --data-path PATH_TO_PAL3A
+python Tools/check-editor-game-host.py --editor PATH_TO_EDITOR --game pal3 --data-path PATH_TO_PAL3 --require-hot-patch
+python Tools/check-editor-game-host.py --editor PATH_TO_EDITOR --game pal3a --data-path PATH_TO_PAL3A
 ```
 
 CLI 用生产 PluginLoader 测普通装载、物理位置、卸载/重载、失败缓存及项目包完整性；只有 UE 日志回调由测试提供。编辑器回归使用隔离 UserDir、内存保护、普通共享源码热重载、两款游戏选择/启动、主动 GC 和测试槽存读档。它不启动模拟器。

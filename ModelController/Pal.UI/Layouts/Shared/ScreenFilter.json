@@ -1,0 +1,5 @@
+{
+  "root": { "type": "canvas", "children": [
+    { "type": "image", "id": "filter", "externalSurface": true, "anchor": "full", "visible": false }
+  ] }
+}

@@ -1,0 +1,6 @@
+{
+  "root": { "type": "canvas", "id": "movie", "children": [
+    { "type": "border", "anchor": "full", "color": [0, 0, 0, 1] },
+    { "type": "image", "id": "video", "externalSurface": true, "anchor": "full" }
+  ] }
+}

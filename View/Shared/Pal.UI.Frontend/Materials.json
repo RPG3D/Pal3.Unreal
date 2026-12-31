@@ -1,0 +1,19 @@
+{
+  "UI.TitleReveal": {
+    "Godot": {
+      "asset": "res://Shaders/title_intro_reveal.gdshader",
+      "base": "sheet",
+      "parameters": { "Mask": "silhouette", "Threshold": "threshold" }
+    },
+    "Unity": {
+      "asset": "Shaders/Pal5TitleReveal",
+      "base": "_MainTex",
+      "parameters": { "Mask": "_MaskTex", "Threshold": "_Threshold" }
+    },
+    "Unreal": {
+      "asset": "/Game/PAL5/Materials/M_Pal5TitleReveal.M_Pal5TitleReveal",
+      "base": "Sheet",
+      "parameters": { "Mask": "Silhouette", "Threshold": "Threshold" }
+    }
+  }
+}

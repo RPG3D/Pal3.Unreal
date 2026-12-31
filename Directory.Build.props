@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)'))</RepoRoot>
+    <ModelControllerDir>$(RepoRoot)ModelController/</ModelControllerDir>
+  </PropertyGroup>
+</Project>

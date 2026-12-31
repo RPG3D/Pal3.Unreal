@@ -1,4 +1,4 @@
 [submodule "Plugins/UnrealSharp"]
-	path = Plugins/UnrealSharp
+	path = View/Unreal/Plugins/UnrealSharp
 	url = git@github.com:RPG3D/UnrealSharp.git
 	branch = Mobile20261231

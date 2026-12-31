@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;netstandard2.1</TargetFrameworks>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Pal5.Core</AssemblyName>
+    <RootNamespace>Pal5.Core</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Pal.SceneRuntime/Pal.SceneRuntime.csproj" />
+    <!-- Shared LZO1X decompressor used by PAL5 .alp weight rasters. -->
+    <Compile Include="../Pal3.Core/DataReader/Cpk/Lzo/MiniLzo.cs" Link="Archive/MiniLzo.cs" />
+    <ProjectReference Include="../Pal.Rw/Pal.Rw.csproj" />
+    <PackageReference Include="LuaCSharp" />
+    <!-- Quest-update snapshots recorded by the Pal5 CLI story command. -->
+    <EmbeddedResource Include="Resources\StorySnapshots\pal5.json.gz" LogicalName="Pal5.Core.Resources.StorySnapshots.pal5.json.gz" />
+    <EmbeddedResource Include="Resources\StorySnapshots\pal5q.json.gz" LogicalName="Pal5.Core.Resources.StorySnapshots.pal5q.json.gz" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.1'">
+    <PackageReference Include="System.Text.Json" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/Polyfills.cs" Link="Polyfills.cs" />
+  </ItemGroup>
+</Project>

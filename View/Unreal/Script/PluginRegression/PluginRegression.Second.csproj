@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsEditorOnly>true</IsEditorOnly>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);SECOND_PROBE</DefineConstants>
+  </PropertyGroup>
+  <Import Project="../../Plugins/UnrealSharp/UnrealSharp.Shared.props" />
+  <ItemGroup>
+    <Reference Include="RuntimeBinkVideo">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeBinkVideo.dll</HintPath>
+    </Reference>
+    <Reference Include="RuntimeWidgetLayout">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeWidgetLayout.dll</HintPath>
+    </Reference>
+    <Reference Include="PalUnreal">
+      <HintPath>../../Binaries/Managed/net10.0/PalUnreal.dll</HintPath>
+    </Reference>
+    <Reference Include="RuntimeSkinRenderer">
+      <HintPath>../../Binaries/Managed/net10.0/RuntimeSkinRenderer.dll</HintPath>
+    </Reference>
+    <Reference Include="Pal4EffectRenderer">
+      <HintPath>../../Binaries/Managed/net10.0/Pal4EffectRenderer.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

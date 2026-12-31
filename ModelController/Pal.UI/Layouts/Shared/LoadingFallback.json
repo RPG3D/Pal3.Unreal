@@ -1,0 +1,9 @@
+{
+  "root": { "type": "canvas", "children": [
+    { "type": "border", "anchor": "full", "color": [0.0018, 0.0021, 0.0116, 1] },
+    { "type": "text", "id": "loading_title", "anchor": "center", "position": [0, -42],
+      "size": [960, 60], "fontSize": 34, "align": "center", "color": [0.95, 0.88, 0.66, 1] },
+    { "type": "text", "id": "loading_detail", "anchor": "center", "position": [0, 28],
+      "size": [960, 48], "fontSize": 24, "align": "center", "color": [0.86, 0.9, 0.94, 1] }
+  ] }
+}

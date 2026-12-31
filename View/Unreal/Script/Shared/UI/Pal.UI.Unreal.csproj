@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- One UMG adapter shared by the launcher and game frontends. No reflected game types. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <Import Project="../../../Plugins/UnrealSharp/UnrealSharp.Shared.props" />
+  <ItemGroup>
+    <ProjectReference Include="../../../../Shared/Pal.UI.Frontend/Pal.UI.Frontend.csproj" />
+    <ProjectReference Include="../Rendering/Pal.Rendering.Unreal.csproj" />
+    <Reference Include="PalUnreal">
+      <HintPath>../../../Binaries/Managed/net10.0/PalUnreal.dll</HintPath>
+    </Reference>
+    <Reference Include="RuntimeBinkVideo">
+      <HintPath>../../../Binaries/Managed/net10.0/RuntimeBinkVideo.dll</HintPath>
+    </Reference>
+    <Reference Include="RuntimeWidgetLayout">
+      <HintPath>../../../Binaries/Managed/net10.0/RuntimeWidgetLayout.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

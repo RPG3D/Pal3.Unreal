@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;netstandard2.1</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../PalUiFramework/PalUiFramework.csproj" />
+    <Compile Include="../../../ModelController/Shared/Polyfills.cs" Link="Polyfills.cs" />
+    <EmbeddedResource Include="Hills.png" LogicalName="Pal.UI.Hills.png" />
+    <EmbeddedResource Include="Quyuan*.png" LogicalName="Pal.UI.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Night.json" LogicalName="Pal.UI.Night.json" />
+    <EmbeddedResource Include="Ink.json" LogicalName="Pal.UI.Ink.json" />
+    <EmbeddedResource Include="Materials.json" LogicalName="Pal.UI.Materials.json" />
+    <ProjectReference Include="../../../ModelController/Pal.UI/Pal.UI.csproj" />
+  </ItemGroup>
+</Project>

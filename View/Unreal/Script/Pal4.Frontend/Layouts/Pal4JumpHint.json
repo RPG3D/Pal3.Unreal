@@ -1,0 +1,11 @@
+{
+  "root": {
+    "type": "canvas",
+    "children": [
+      { "type": "image", "id": "jump_arrow", "anchor": "top_left", "position": [0, 0], "size": [59, 44] },
+      { "type": "image", "id": "jump_bar_frame", "anchor": "bottom_center", "position": [0, -48], "size": [309, 24] },
+      { "type": "image", "id": "jump_bar_fill", "anchor": "bottom_center", "position": [0, -50], "size": [274, 17] },
+      { "type": "image", "id": "jump_bar_mask", "anchor": "bottom_center", "position": [0, -50], "size": [274, 17] }
+    ]
+  }
+}

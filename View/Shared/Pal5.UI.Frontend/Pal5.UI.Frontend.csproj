@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;netstandard2.1</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../PalUiFramework/PalUiFramework.csproj" />
+    <ProjectReference Include="../Pal.UI.Frontend/Pal.UI.Frontend.csproj" />
+    <ProjectReference Include="../../../ModelController/Pal5.Runtime/Pal5.Runtime.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,8 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+  <!-- PackageProjectMobile shares an artifacts path. Set this before SDK props
+       derive the NuGet restore directory for the two GameHost.Contracts projects. -->
+  <PropertyGroup>
+    <ArtifactsProjectName>GameHost.Contracts.Unreal</ArtifactsProjectName>
+  </PropertyGroup>
+</Project>

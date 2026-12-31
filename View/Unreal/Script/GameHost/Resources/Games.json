@@ -1,0 +1,63 @@
+{
+  "games": [
+    {
+      "id": "pal3",
+      "title": "仙剑奇侠传三",
+      "entryAssembly": "Pal3.Frontend",
+      "entryType": "ManagedPalUnreal.Pal3GameModule",
+      "startupAssemblies": [
+        "Pal.UI",
+        "Pal3.Core",
+        "Pal3.Runtime"
+      ]
+    },
+    {
+      "id": "pal3a",
+      "title": "问情篇",
+      "entryAssembly": "Pal3.Frontend",
+      "entryType": "ManagedPalUnreal.Pal3AGameModule",
+      "startupAssemblies": [
+        "Pal.UI",
+        "Pal3.Core",
+        "Pal3.Runtime"
+      ]
+    },
+    {
+      "id": "pal4",
+      "title": "仙剑奇侠传四",
+      "entryAssembly": "Pal4.Frontend",
+      "entryType": "ManagedPalUnreal.Pal4GameModule",
+      "startupAssemblies": [
+        "Pal.Rw",
+        "Pal.UI",
+        "Pal4.Core"
+      ]
+    },
+    {
+      "id": "pal5",
+      "title": "仙剑奇侠传五",
+      "entryAssembly": "Pal5.Frontend",
+      "entryType": "ManagedPalUnreal.Pal5GameModule",
+      "startupAssemblies": [
+        "Pal.SceneRuntime",
+        "Pal.Rw",
+        "Pal.UI",
+        "Pal5.Core",
+        "Pal5.Runtime"
+      ]
+    },
+    {
+      "id": "pal5q",
+      "title": "仙剑奇侠传五前传",
+      "entryAssembly": "Pal5.Frontend",
+      "entryType": "ManagedPalUnreal.Pal5QGameModule",
+      "startupAssemblies": [
+        "Pal.SceneRuntime",
+        "Pal.Rw",
+        "Pal.UI",
+        "Pal5.Core",
+        "Pal5.Runtime"
+      ]
+    }
+  ]
+}

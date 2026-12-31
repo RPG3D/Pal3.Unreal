@@ -1,0 +1,12 @@
+{
+  "root": {
+    "type": "canvas",
+    "children": [
+      {
+        "type": "image",
+        "id": "filter",
+        "anchor": "full"
+      }
+    ]
+  }
+}

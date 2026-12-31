@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;netstandard2.1</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../ModelController/Shared/Polyfills.cs" Link="Polyfills.cs" />
+    <ProjectReference Include="../Pal.Rendering/Pal.Rendering.csproj" />
+    <ProjectReference Include="../../../ModelController/Pal5.Core/Pal5.Core.csproj" />
+    <ProjectReference Include="../../../ModelController/Pal5.Runtime/Pal5.Runtime.csproj" />
+  </ItemGroup>
+</Project>

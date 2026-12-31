@@ -1,0 +1,15 @@
+{
+  "styles": {
+    "action": { "fontSize": 26, "color": [1, 0.96, 0.86, 0.95],
+      "normalColor": [0.08, 0.11, 0.13, 0.58], "hoverColor": [0.08, 0.11, 0.13, 0.58],
+      "pressedColor": [0.38, 0.31, 0.16, 0.82], "anchor": "bottom_right" }
+  },
+  "root": { "type": "canvas", "children": [
+    { "type": "button", "style": "action", "id": "light", "text": "普攻", "position": [-44, -44], "size": [122, 122] },
+    { "type": "button", "style": "action", "id": "dodge", "text": "闪避", "position": [-184, -48], "size": [100, 100] },
+    { "type": "button", "style": "action", "id": "parry", "text": "卸势", "position": [-50, -184], "size": [100, 100] },
+    { "type": "button", "style": "action", "id": "skill", "text": "技能", "position": [-176, -176], "size": [108, 108] },
+    { "type": "button", "id": "auto", "text": "自动:关", "anchor": "top_right", "position": [-18, 16],
+      "size": [104, 40], "fontSize": 19, "normalColor": [0.06, 0.08, 0.1, 0.55] }
+  ] }
+}

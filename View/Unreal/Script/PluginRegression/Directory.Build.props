@@ -1,0 +1,9 @@
+<Project>
+  <Import Project="../Directory.Build.props" Condition="Exists('../Directory.Build.props')" />
+  <Import Project="../../../../Directory.Build.props" Condition="!Exists('../Directory.Build.props')" />
+  <PropertyGroup>
+    <!-- Keep project intermediates separate, including the two shared-source plugin regression projects. -->
+    <BaseIntermediateOutputPath>obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);$(MSBuildProjectDirectory)/obj/**;$(MSBuildProjectDirectory)/bin/**</DefaultItemExcludes>
+  </PropertyGroup>
+</Project>

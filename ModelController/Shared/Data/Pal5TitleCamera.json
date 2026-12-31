@@ -1,0 +1,20 @@
+{
+  "_source": "Copied from SharpDemo Script/Pal5.Frontend/Data/Pal5TitleCamera.json (2026-12-14). PAL5 retail title camera, recovered from the original D3D9 apitrace; eye/forward/fovX.",
+  "eye": [
+    1202.632,
+    1535.218,
+    985.831
+  ],
+  "forward": [
+    -0.7817109,
+    0.1728983,
+    -0.5991946
+  ],
+  "right": [
+    0.6013604,
+    -0.04554587,
+    -0.79767867
+  ],
+  "fovX": 67.38013,
+  "nearPlaneDistance": 10.0
+}

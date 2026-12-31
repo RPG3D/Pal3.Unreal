@@ -1,0 +1,15 @@
+{
+  "styles": {
+    "entry": { "type": "button", "anchor": "bottom_left", "size": [340, 44], "fontSize": 22 }
+  },
+  "root": { "type": "canvas", "children": [
+    { "type": "border", "anchor": "bottom_left", "position": [32, -76], "size": [380, 276], "color": [0.02, 0.04, 0.06, 0.82] },
+    { "style": "entry", "id": "title_new", "position": [52, -296], "text": "新游戏" },
+    { "style": "entry", "id": "title_load", "position": [52, -244], "text": "旧的回忆" },
+    { "style": "entry", "id": "title_story", "position": [52, -192], "text": "剧情点" },
+    { "style": "entry", "id": "title_about", "position": [52, -140], "text": "关于" },
+    { "style": "entry", "id": "title_quit", "position": [52, -88], "text": "离开" },
+    { "type": "text", "id": "title_error", "anchor": "bottom_left", "position": [32, -4],
+      "size": [576, 68], "text": "", "fontSize": 18, "align": "left", "wrap": true }
+  ] }
+}

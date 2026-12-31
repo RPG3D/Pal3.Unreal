@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- Standalone diagnostic tool; never a runtime/mobile game module. -->
+    <IsEditorOnly>true</IsEditorOnly>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Pal4.Cli</AssemblyName>
+    <RootNamespace>Pal4.Cli</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../ModelController/Pal4.Core/Pal4.Core.csproj" />
+    <!-- Same wire server as UE, without bringing the UE-facing host assembly into CLI. -->
+    <Compile Include="../../../ModelController/GameHost.Contracts/FileCommandServer.cs" Link="Automation/FileCommandServer.cs" />
+  </ItemGroup>
+</Project>

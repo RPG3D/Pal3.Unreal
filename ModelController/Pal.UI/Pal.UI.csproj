@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;netstandard2.1</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Pal.UI</AssemblyName>
+    <RootNamespace>Pal.UI</RootNamespace>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Layouts\Pal3\*.json" LogicalName="Pal.UiLayouts.Pal3.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Layouts\Pal4\*.json" LogicalName="Pal.UiLayouts.Pal4.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Layouts\Pal5\*.json" LogicalName="Pal.UiLayouts.Pal5.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Layouts\Shared\*.json" LogicalName="Pal.UiLayouts.Shared.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Layouts\Shared\*.xml" LogicalName="Pal.UiLayouts.Shared.%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.1'">
+    <PackageReference Include="System.Text.Json" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/Polyfills.cs" Link="Polyfills.cs" />
+  </ItemGroup>
+</Project>

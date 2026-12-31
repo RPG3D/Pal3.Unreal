@@ -1,0 +1,37 @@
+{
+  "designSize": [1120, 640],
+  "maxScale": 1.5,
+  "root": { "type": "stack", "children": [
+    { "type": "image", "id": "host_background", "themeRole": "landscape" },
+    { "type": "border", "id": "host_help_frame", "color": [0.05, 0.15, 0.16, 0.26] },
+    { "type": "stack", "padding": [28, 26, 28, 26], "children": [
+      { "type": "stack", "maxSize": [1360, 920], "children": [
+        { "type": "border", "id": "host_help_card", "themeRole": "card", "color": [0.975, 0.96, 0.91, 1] },
+        { "type": "column", "padding": [32, 16, 32, 24], "gap": 16, "children": [
+          { "type": "row", "gap": 16, "minSize": [0, 58], "children": [
+            { "type": "text", "id": "host_help_title", "themeRole": "title", "grow": 1, "minSize": [420, 54],
+              "text": "安装帮助", "align": "left", "fontSize": 30, "color": [0.1, 0.21, 0.22, 1] },
+            { "type": "button", "id": "host_help_close", "style": "InkSecondary",
+              "minSize": [142, 54], "maxSize": [142, 54], "text": "关闭" }
+          ] },
+          { "type": "stack", "grow": 1, "minSize": [0, 180], "children": [
+            { "type": "border", "id": "host_help_body", "themeRole": "body", "color": [0.928, 0.907, 0.846, 1] },
+            { "type": "stack", "padding": [22, 16, 22, 16], "children": [
+              { "type": "scrollbox", "id": "host_help_scroll", "child":
+                { "type": "text", "id": "host_help_text", "themeRole": "text", "align": "left", "wrap": true,
+                  "fontSize": 21, "color": [0.1, 0.2, 0.2, 1] } }
+            ] }
+          ] },
+          { "type": "row", "gap": 14, "children": [
+            { "type": "text", "id": "host_help_hint", "themeRole": "accent", "grow": 1, "minSize": [396, 62], "maxSize": [1100, 110], "wrap": true, "fitText": "height", "textInset": 6,
+              "text": "复制后粘贴给电脑上的 AI 助手", "align": "left", "fontSize": 17, "color": [0.38, 0.3, 0.21, 1] },
+            { "type": "button", "id": "host_help_switch", "style": "InkSecondary", "minSize": [156, 62], "maxSize": [255, 62],
+              "fitText": "width", "textInset": 48, "fontSize": 20 },
+            { "type": "button", "id": "host_help_copy", "style": "InkPrimary", "minSize": [162, 62], "maxSize": [240, 62],
+              "fitText": "width", "textInset": 44, "fontSize": 22, "text": "复制提示词" }
+          ] }
+        ] }
+      ] }
+    ] }
+  ] }
+}

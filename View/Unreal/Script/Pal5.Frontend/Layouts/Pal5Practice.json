@@ -1,0 +1,8 @@
+{
+  "root": { "type": "canvas", "children": [
+    { "type": "button", "id": "battle_practice", "anchor": "center",
+      "position": [0, 326], "size": [418, 86], "text": "战斗演练", "fontSize": 32,
+      "normalColor": [0.09, 0.18, 0.19, 0.94], "hoverColor": [0.16, 0.29, 0.31, 1],
+      "color": [1, 0.89, 0.69, 1] }
+  ] }
+}

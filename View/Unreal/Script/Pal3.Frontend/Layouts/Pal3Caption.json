@@ -1,0 +1,6 @@
+{
+  "root": { "type": "canvas", "children": [
+    { "type": "image", "id": "caption", "anchor": "center", "position": [150, 0],
+      "size": [980, 620], "preserveAspect": true }
+  ]}
+}
