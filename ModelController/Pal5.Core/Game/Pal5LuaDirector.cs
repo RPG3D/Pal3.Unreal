@@ -925,7 +925,6 @@ namespace Pal5.Core.Game
             int progress = Context.StoryProgress;
             bool visited = _executedScripts.Contains(gate.Script);
             if (!StartScript(gate.Script, gate.Arguments)) return null;
-            Context.PlayerStop();
             Update(0);
             if (Finished && Context.CanExplore && Error == null && Context.StoryProgress == progress)
             {

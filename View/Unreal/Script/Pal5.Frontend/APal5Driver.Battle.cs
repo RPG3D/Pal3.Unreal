@@ -1,6 +1,7 @@
 using System.Numerics;
 using Pal5.Core.Game;
 using Pal5.Runtime;
+using Pal5.UI.Frontend;
 using UnrealSharp.Engine;
 using UnrealSharp.InputCore;
 using UnrealSharp.Log;
@@ -15,9 +16,7 @@ public partial class APal5Driver
     private Pal5BattleFx? _battleFx;
     private bool _battlePaused, _battleUnavailable;
     private BattleAction _remoteAction;
-    private int _battleRevision;
-    private BattleFighter? _warned;
-    private float _hitStop;
+    private readonly Pal5BattlePresentation _battlePresentation = new();
 
     // Suspends the UE presentation of the Lua cast. Keep the actual views and
     // their caches alive: Lua can refer to the same handles after the fight.
@@ -28,9 +27,7 @@ public partial class APal5Driver
         _battleUnavailable = false;
         _remoteSeconds = 0;
         _manualRoad = false;
-        _hitStop = 0;
-        _battleRevision = b.Revision;
-        _warned = null;
+        _battlePresentation.Reset(b);
         _dialogWidget?.Clear();
         _shownDialogRevision = -1;
         _mapNameEffect?.Dispose();
@@ -47,7 +44,7 @@ public partial class APal5Driver
         foreach (var entry in _playerViews.Values) entry.View.SetVisible(false);
         _audio?.StopLoop();
         _audio?.StopVoice();
-        _audio?.PlayMusic(b.Team.Boss ? 108 : 101, 75);
+        _audio?.PlayMusic(Pal5BattlePresentation.Music(b), 75);
         UnrealLogger.Log("Pal5", $"[combat] begin team={b.Team.Id} practice={b.Practice} field={b.FieldMonster?.Handle} actors={b.Poses.Count}");
     }
 
@@ -60,7 +57,7 @@ public partial class APal5Driver
         _battleFx = null;
         foreach (var entry in _fighters.Values) entry.Dispose();
         _fighters.Clear();
-        _warned = null;
+        _battlePresentation.Reset();
         _remoteAction = BattleAction.None;
         _remoteSeconds = 0;
         _battlePaused = false;
@@ -89,7 +86,11 @@ public partial class APal5Driver
                 else if (button == "battle_leave") _returnToLauncher = true;
                 return true;
             }
-            if (button != null) BattleMenu(b, button);
+            if (button != null && _battlePresentation.HandleMenu(_story, button, ref _battlePaused))
+            {
+                _returnToLauncher = true;
+                return true;
+            }
             if (_story.Battle == null) return true;
             if (!opening && _remoteAction != BattleAction.None)
             {
@@ -110,8 +111,7 @@ public partial class APal5Driver
             }
             if (!opening && !_battlePaused)
             {
-                _hitStop = Math.Max(0, _hitStop - dt);
-                _story.UpdateBattle(_hitStop > 0 ? dt * .1f : dt, new(axis, action));
+                _story.UpdateBattle(_battlePresentation.SimulationDelta(dt), new(axis, action));
             }
             if (_story.Battle == null) return true;
             _actorStats = default;
@@ -123,41 +123,15 @@ public partial class APal5Driver
                 try { _battleFx = new Pal5BattleFx(this, _textures!, _data!); }
                 catch (Exception ex) { UnrealLogger.LogWarning("Pal5", $"[combat] effects unavailable: {ex.Message}"); }
             }
-            if (_warned != b.Threat)
-            {
-                _warned = b.Threat;
-                if (_warned != null) _audio?.PlaySound(_warned.Phase == BattlePhase.Yellow ? 1206 : 1203, 76);
-            }
-            if (_battleRevision != b.Revision)
-            {
-                _battleRevision = b.Revision;
-                int sound = b.Feedback switch
-                {
-                    BattleEvent.Swing => 504,
-                    BattleEvent.Skill => 518,
-                    BattleEvent.Dodge => 510,
-                    BattleEvent.Parry => 511,
-                    BattleEvent.Whiff => 596,
-                    BattleEvent.Deflected => 595,
-                    BattleEvent.Evaded => 597,
-                    BattleEvent.Hit or BattleEvent.Won => 501,
-                    BattleEvent.Hurt or BattleEvent.Lost => b.Defense == BattleAction.None ? 514 : 596,
-                    _ => 0
-                };
-                if (sound != 0) _audio?.PlaySound(sound, 82);
-                _hitStop = b.Feedback switch
-                {
-                    BattleEvent.Deflected => .088f,
-                    BattleEvent.Hit or BattleEvent.Hurt or BattleEvent.Won => .048f,
-                    _ => 0
-                };
-            }
+            var cues = _battlePresentation.ReadCues(b);
+            if (cues.Warning != 0) _audio?.PlaySound(cues.Warning, 76);
+            if (cues.Action != 0) _audio?.PlaySound(cues.Action, 82);
             _audio?.Tick(dt);
             UpdateCamera(_battlePaused ? 0 : dt);
             _battleFx?.Update(b);
-            var target = b.Target.Pose.Position + Vector3.UnitY * (38 + b.Target.Radius);
-            var damage = pc != null && b.DamageTaken > 0 && b.DamageAge < .8f
-                ? ProjectNpc(pc, b.Hero.Pose.Position + Vector3.UnitY * 44) : null;
+            var target = Pal5BattlePresentation.TargetPoint(b);
+            var damage = pc != null && Pal5BattlePresentation.DamagePoint(b) is { } point
+                ? ProjectNpc(pc, point) : null;
             _battleHud.Draw(b, _battlePaused, pc == null ? null : ProjectNpc(pc, target), damage);
         }
         catch (Exception error)
@@ -179,19 +153,6 @@ public partial class APal5Driver
         return true;
     }
 
-    private void BattleMenu(Pal5Battle b, string button)
-    {
-        if (button == "battle_pause" && !b.Over) _battlePaused = !_battlePaused;
-        else if (button == "battle_resume")
-        {
-            if (b.Defeated) b.Reset();
-            _battlePaused = false;
-        }
-        else if (button == "battle_leave" && (_battlePaused || b.Defeated))
-        {
-            if (!_story!.LeaveBattle()) _returnToLauncher = true;
-        }
-    }
 
     // GameHost RC and the mobile file client feed the same action queue as the HUD.
     private string BattleCommand(string argument)

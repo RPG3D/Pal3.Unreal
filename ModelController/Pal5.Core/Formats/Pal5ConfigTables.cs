@@ -48,6 +48,7 @@ namespace Pal5.Core.Formats
             return PartyMember(slot)?.ModelId ?? legacy;
         }
         public Pal5Team? BattleTeam(int id) => _teams.GetValueOrDefault(id);
+        internal IEnumerable<Pal5Enemy> Enemies => _enemies.Values;
         public Pal5Enemy? Enemy(int id) => _enemies.GetValueOrDefault(id);
         private static readonly Regex NpcModelRegex = new(@"模型id=""(?<value>[^""]*)""", RegexOptions.Compiled);
         private static readonly Regex NpcIdleRegex = new(@"默认动作=""(?<value>[^""]*)""", RegexOptions.Compiled);

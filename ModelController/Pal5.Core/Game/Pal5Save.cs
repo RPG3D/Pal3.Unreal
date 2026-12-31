@@ -162,7 +162,7 @@ public sealed partial class Pal5ScriptContext
         {
             MainPlayer = MainPlayerId,
             PlatformHandles = Scene.Platforms.Keys.ToArray(),
-            Monsters = _npcs.Values.Where(n => n.Roamer != null).Select(n => new Pal5Save.Monster(
+            Monsters = _npcs.Values.Where(n => n.Roamer is { TestSpawn: false }).Select(n => new Pal5Save.Monster(
                 new(n.Handle, n.ModelId, n.Position, n.Facing, n.Visible, n.IdleAnimation,
                     n.NpcId, n.Appear, Disabled: n.Disabled), n.Roamer! with { }, n.Speed,
                 n.PatrolPoints?.ToArray(), n.PatrolType, n.PatrolIndex, n.PatrolForward,

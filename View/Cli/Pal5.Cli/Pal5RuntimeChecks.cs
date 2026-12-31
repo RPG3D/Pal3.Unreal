@@ -195,12 +195,69 @@ internal static class Pal5RuntimeChecks
                 {
                     actor.Position = origin;
                     float angle = i * MathF.PI / 4;
-                    story.Move(new(MathF.Cos(angle), MathF.Sin(angle)), 1f / 60f);
+                    story.TickExploration(new(new(MathF.Cos(angle), MathF.Sin(angle))), 1f / 60f);
                     Check(Vector3.Distance(actor.Position, origin) > 1f, $"blocked at {index}, direction {i}");
                 }
             }
         }
         var first = data.StorySnapshots[0].Snapshot!;
+        // Releasing movement must reach the controller on the very next frame.
+        // PAL5's first snapshot is map 14, where Unity used to keep running in place.
+        foreach (var (strength, animation) in new[] { (1f, 202), (.4f, 201) })
+        {
+            story.Restore(first);
+            var player = story.Context.Players[story.Context.MainPlayerId];
+            var start = player.Position;
+            story.TickExploration(new(default, Stick: new(0, strength)), 1f / 60f);
+            Check(player.Position != start && player.Animation == animation, $"start movement {animation}");
+            var stopped = player.Position;
+            story.TickExploration(default, 1f / 60f);
+            Check(player.Position == stopped && player.Animation == player.IdleAnimation,
+                $"release movement {animation} returns to idle without displacement");
+        }
+        story.Restore(first);
+        var probe = story.Context;
+        var actorAtStart = probe.Players[probe.MainPlayerId];
+        var originBeforeInput = actorAtStart.Position;
+        Check(Pal5ExplorationInput.IsTap(28, 0, .7) && !Pal5ExplorationInput.IsTap(20, 20, .1) &&
+            !Pal5ExplorationInput.IsTap(0, 0, .71), "tap movement and hold limits");
+        story.TickExploration(default, .05f);
+        var eye = probe.CameraEye;
+        story.TickExploration(new(default, CameraStick: .15f), .05f);
+        Check(probe.CameraEye == eye, "camera dead zone");
+        story.TickExploration(new(default, Turn: 1), .05f);
+        Check((probe.CameraEye != eye) == story.CanTurnCamera && actorAtStart.Position == originBeforeInput,
+            "free camera turns in place and a trail locks the camera");
+        story.TickExploration(new(default, CameraStick: -.6f), .05f);
+        Check(Vector3.Distance(probe.CameraEye, eye) < .01f, "keyboard and stick turn rates agree");
+        story.TickExploration(new(Vector2.UnitX, -Vector2.UnitX), .05f);
+        Check(actorAtStart.Position == originBeforeInput, "keyboard and stick cancel");
+        story.TickExploration(new(new(.05f, 0)), .05f);
+        Check(actorAtStart.Position == originBeforeInput, "movement dead zone");
+        story.TickExploration(new(Vector2.UnitY, Vector2.UnitY), .05f);
+        var combined = actorAtStart.Position;
+        story.Restore(first);
+        story.TickExploration(new(Vector2.UnitY), .05f);
+        Check(story.Context.Players[story.Context.MainPlayerId].Position == combined, "combined movement capped");
+        story.TickExploration(new(new(float.NaN, 0)), .05f);
+        var still = story.Context.Players[story.Context.MainPlayerId];
+        Check(still.Position == combined && still.Animation == still.IdleAnimation, "invalid input releases movement");
+        story.Context.PlayerSetAnim(story.Context.MainPlayerId, 202);
+        story.TickExploration(default, .05f);
+        Check(still.Animation == 202, "stationary exploration preserves scripted animation");
+        story.Context.PlayerControl(0);
+        story.TickExploration(new(Vector2.UnitY, Turn: 1), .05f);
+        Check(still.Position == combined && still.Animation == 202, "script retains control");
+        story.Restore(first with { Events = [] });
+        var walker = story.Context.Players[story.Context.MainPlayerId];
+        bool blocked = false;
+        for (int step = 0; step < 240 && !blocked; step++)
+        {
+            Vector3 previous = walker.Position;
+            story.TickExploration(new(Vector2.UnitY), .1f);
+            blocked = walker.Position == previous;
+        }
+        Check(blocked && walker.Animation == walker.IdleAnimation, "blocked movement cannot run in place");
         story.Restore(first);
         var context = story.Context;
         bool rejected = false;
@@ -288,7 +345,9 @@ internal static class Pal5RuntimeChecks
         context.AdvanceDialog();
 
         story.SetAutoStory(true);
-        Check(story.AdvanceStory(1) == null, "debug delay");
+        var auto = story.TickExploration(new(Vector2.UnitY, Turn: 1), 1);
+        Check(auto.Automatic && auto.Script == null &&
+            context.Players[context.MainPlayerId].Position == originBeforeInput, "auto story ignores manual input");
         story.SetAutoStory(false);
         Check(story.AdvanceStory(2) == null && context.StoryProgress == first.Progress, "cancel debug playback");
 
@@ -304,8 +363,17 @@ internal static class Pal5RuntimeChecks
         context.NpcDisable(handle);
         Check(story.PickNpc(new(320, 240), 720, Project) != handle && story.Interact(handle) == null, "disabled NPC");
         context.NpcEnable(handle);
-        Check(story.Interact(handle) == data.Config.NpcScript(npc) && context.CurrentNpcHandle == handle,
-            "interaction script");
+        target.Position += Vector3.UnitX * 321;
+        Check(story.TickExploration(new(default, Target: handle), .03f).InteractedNpc == null &&
+            story.CanControl, "discard stale pointer target outside interaction range");
+        target.Position = p;
+        story.TickExploration(new(Vector2.UnitY), .03f);
+        var controlled = context.Players[context.MainPlayerId];
+        var beforeInteraction = controlled.Position;
+        var result = story.TickExploration(new(Vector2.UnitY, Target: handle), .03f);
+        Check(result.Script == data.Config.NpcScript(npc) && result.InteractedNpc == handle &&
+            context.CurrentNpcHandle == handle && controlled.Position == beforeInteraction &&
+            controlled.Animation == controlled.IdleAnimation, "interaction interrupts locomotion before movement");
         story.Restore(first);
         Check(story.Context != context && !story.AutoStory && story.AutoDialogue, "session replacement");
         Console.WriteLine($"PAL5 controller checks passed ({data.Profile.GameId})");

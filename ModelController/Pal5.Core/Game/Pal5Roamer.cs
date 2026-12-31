@@ -22,11 +22,34 @@ public sealed record Pal5Roamer(Vector2 Spawn)
     public Vector2 Anchor { get; set; } = Spawn;
     public Vector2 Destination { get; set; } = Spawn;
     internal float Blocked, Wait;
+    internal bool TestSpawn;
 }
 
 public sealed partial class Pal5ScriptContext
 {
     private bool _hasRoamers;
+
+    // Debug spawns use the same placement, animation and encounter rules as Lua.
+    public int SpawnTestRoamers()
+    {
+        if (!CanExplore || !_players.TryGetValue(MainPlayerId, out var leader)) return 0;
+        var forward = new Vector2(leader.Facing.X, leader.Facing.Y);
+        forward = forward.LengthSquared() > .0001f ? Vector2.Normalize(forward) : Vector2.UnitY;
+        var right = new Vector2(forward.Y, -forward.X);
+        var center = new Vector2(leader.Position.X, leader.Position.Z);
+        int handle = 900000, count = 0;
+        foreach (var enemy in Data.Config.Enemies.Where(e => e.FieldTeams.Length > 0)
+                     .OrderBy(e => e.Id is >= 5701 and <= 5703 ? 0 : 1).ThenBy(e => e.Id))
+        {
+            while (_npcs.ContainsKey(handle)) handle++;
+            var offset = count == 0 ? forward * 125 : forward * 78 + right * (count == 1 ? 96 : -96);
+            if (CreateMonster(enemy.Id, handle, center + offset)?.Roamer is not { } roamer) continue;
+            roamer.TestSpawn = true;
+            SetFightSpace(handle, 34, 0, 0);
+            if (++count == 3) break;
+        }
+        return count;
+    }
 
     internal void ImportMonsters(Pal5ScriptContext probe)
     {

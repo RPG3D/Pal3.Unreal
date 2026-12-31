@@ -13,6 +13,18 @@ public readonly record struct Pal5DialogInfo(int Revision, string? Text, string 
 
 public readonly record struct Pal5HudInfo(string? QuestHint, int InteractHandle);
 
+/// <summary>Device-independent intent for one frame. Drag is a displacement, not a rate.</summary>
+public readonly record struct Pal5ExplorationInput(
+    Vector2 Movement, Vector2 Stick = default, float Turn = 0, float CameraStick = 0,
+    float DragPixels = 0, bool InteractNearest = false, int? Target = null, bool Practice = false)
+{
+    public static bool IsTap(float dx, float dy, double seconds) =>
+        seconds is >= 0 and <= .7 && dx * dx + dy * dy <= 28f * 28f;
+}
+
+public readonly record struct Pal5ExplorationResult(uint? Script, int? InteractedNpc = null,
+    bool Automatic = false, bool StartedBattle = false);
+
 /// <summary>One live gameplay session. The host owns rendering and decides when simulation can run.</summary>
 public sealed class Pal5StoryController : IDisposable
 {
@@ -38,6 +50,7 @@ public sealed class Pal5StoryController : IDisposable
     public float DialogSeconds { get; set; }
     public bool CanSave => Battle == null && Director.Error == null && Context.CanSave;
     public bool CanControl => Battle == null && !AutoStory && Director.Error == null && Context.CanExplore;
+    public bool CanTurnCamera => CanControl && Context.Trail == null;
     public bool InteractiveBattles { get; set; }
     public Pal5Battle? Battle { get; private set; }
 
@@ -61,6 +74,7 @@ public sealed class Pal5StoryController : IDisposable
     {
         if (!CanPractice || Data.Config.BattleTeam(teamId) is not { } team) return false;
         Battle = Pal5Battle.Create(Context, team, practice: true);
+        if (Battle != null) Context.PlayerStop();
         return Battle != null;
     }
 
@@ -152,6 +166,37 @@ public sealed class Pal5StoryController : IDisposable
         _pending = null;
     }
 
+    /// <summary>Run once per ready exploration frame, including frames with no input.
+    /// One handoff per frame: practice, interaction, map trigger, then field encounter.</summary>
+    public Pal5ExplorationResult TickExploration(Pal5ExplorationInput input, float dt,
+        Pal5FollowCamera? camera = null)
+    {
+        if (!float.IsFinite(dt) || dt <= 0) return default;
+        if (AutoStory) return new(AdvanceStory(dt), Automatic: true);
+        if (!CanControl) return default;
+        if (input.Practice && Practice()) return new(null, StartedBattle: true);
+        int target = input.InteractNearest ? NearestInteractable() : -1;
+        if (target < 0) target = input.Target ?? -1;
+        // A pointer selection can arrive one frame after projection.
+        if (target >= 0 && Context.Npcs.TryGetValue(target, out var npc) &&
+            DistanceSquared(npc, Context.Players[Context.MainPlayerId]) <= PickRangeSquared &&
+            Interact(target) is uint interaction) return new(interaction, target);
+
+        dt = Math.Min(dt, .1f);
+        if (CanTurnCamera)
+        {
+            float stick = MathF.Abs(input.CameraStick) < .2f ? 0 : Math.Clamp(input.CameraStick, -1, 1);
+            float degrees = 120f * Math.Clamp(input.Turn, -1, 1) + 200f * stick;
+            float rotation = degrees * (MathF.PI / 180f) * dt + input.DragPixels * .006f;
+            if (rotation != 0) Context.TurnCamera(rotation);
+        }
+        var axis = input.Movement + input.Stick;
+        if (!float.IsFinite(axis.LengthSquared())) axis = Vector2.Zero;
+        var script = Move(axis, dt, camera);
+        return new(script, StartedBattle: Battle != null);
+    }
+
+    // Direct movement remains available to simulation and replay callers.
     public uint? Move(Vector2 axis, float dt, Pal5FollowCamera? camera = null)
     {
         if (!CanControl) return null;
@@ -183,7 +228,7 @@ public sealed class Pal5StoryController : IDisposable
 
     public int NearestInteractable()
     {
-        if (!Context.CanExplore || !Context.Players.TryGetValue(Context.MainPlayerId, out var leader)) return -1;
+        if (!CanControl || !Context.Players.TryGetValue(Context.MainPlayerId, out var leader)) return -1;
         int best = -1;
         float distance = float.PositiveInfinity;
         foreach (var npc in Context.Npcs.Values)
@@ -197,6 +242,7 @@ public sealed class Pal5StoryController : IDisposable
         return best;
     }
 
+    private const float PickRangeSquared = 320f * 320f;
     public static float PickRadius(float viewportHeight) => MathF.Max(72, viewportHeight * 0.13f);
     public static Vector3 PickPoint(Pal5NpcState npc) => npc.Position + Vector3.UnitY * 22;
 
@@ -204,13 +250,13 @@ public sealed class Pal5StoryController : IDisposable
     // excludes points behind the camera without depending on an engine API.
     public int PickNpc(Vector2 pointer, float viewportHeight, Func<Vector3, Vector2?> project)
     {
-        if (!Context.CanExplore || !Context.Players.TryGetValue(Context.MainPlayerId, out var leader)) return -1;
+        if (!CanControl || !Context.Players.TryGetValue(Context.MainPlayerId, out var leader)) return -1;
         int best = -1;
         float radius = PickRadius(viewportHeight);
         float nearest = radius * radius;
         foreach (var npc in Context.Npcs.Values)
         {
-            if (!CanInteract(npc) || !(DistanceSquared(npc, leader) <= 320f * 320f) ||
+            if (!CanInteract(npc) || !(DistanceSquared(npc, leader) <= PickRangeSquared) ||
                 project(PickPoint(npc)) is not { } p) continue;
             float d = Vector2.DistanceSquared(p, pointer);
             if (!(d < nearest)) continue;
@@ -222,7 +268,7 @@ public sealed class Pal5StoryController : IDisposable
 
     public uint? Interact(int handle)
     {
-        if (Battle != null || !Context.CanExplore || Director.Error != null ||
+        if (!CanControl ||
             !Context.Npcs.TryGetValue(handle, out var npc) || !CanInteract(npc) ||
             Data.Config.NpcScript(npc.NpcId) is not uint script) return null;
         if (!Director.StartScript(script, new double[] { handle })) return null;

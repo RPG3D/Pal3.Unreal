@@ -252,8 +252,7 @@ public partial class APal5Driver : AActor
             if (!_dismissSceneCover && _context.SceneVersion == _shownSceneVersion && !_actorLoading)
             {
                 AutoSave();
-                if (!TickPlayerControl(dt) && _story!.AdvanceStory(dt) is uint script)
-                    UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] auto script {script} started");
+                TickPlayerControl(dt);
             }
             _audio?.Tick(dt);
             if (_context.MoviePlaying && _movies != null && !_movies.Tick()) _context.EndMovie();
@@ -507,6 +506,7 @@ public partial class APal5Driver : AActor
 
     private void BeginSceneLoad()
     {
+        Array.Clear(_touchWasDown);
         if (_data == null || _context?.Scene is not { } scene) return;
         ReleaseBattleView();
         _mapNameEffect?.Dispose();
@@ -1529,49 +1529,52 @@ public partial class APal5Driver : AActor
         else if (escape) HandleTitleAction(Pal5TitleMenu.Quit);
     }
 
-    private bool TickPlayerControl(float dt)
+    private void TickPlayerControl(float dt)
     {
         var pc = UGameplayStatics.GetPlayerController(0);
-        bool enabled = _story?.CanControl == true;
-        bool freeCamera = enabled && _context!.Trail == null;
-        var stick = pc == null || (!enabled && !_manualRoad) ? default : _stick.Tick(pc, enabled, freeCamera);
+        bool enabled = _story!.CanControl;
+        var stick = pc == null || (!enabled && !_manualRoad) ? default : _stick.Tick(pc, enabled, _story.CanTurnCamera);
         _manualRoad = enabled;
         if (!enabled)
         {
             _remoteSeconds = 0;
-            return false;
+            Array.Clear(_touchWasDown);
         }
-        if (pc?.WasInputKeyJustPressed(Keys.T) == true && _story!.Practice()) return true;
-
-        if (pc != null && TickInteractionInput(pc))
-            return true;
-
-        Vector2 axis = stick.Movement;
-        if (pc != null)
+        Vector2 axis = default;
+        float turn = 0;
+        bool practice = false, interact = false;
+        int? target = null;
+        if (enabled && pc != null)
         {
-            if (freeCamera)
-            {
-                float keyboard = (pc.IsInputKeyDown(Keys.E) ? 1 : 0) - (pc.IsInputKeyDown(Keys.Q) ? 1 : 0);
-                float turn = keyboard * 120 + (MathF.Abs(stick.CameraX) < 0.2f ? 0 : stick.CameraX * 200);
-                if (turn != 0) _context!.TurnCamera(turn * (MathF.PI / 180) * dt);
-            }
-            axis.X += (pc.IsInputKeyDown(Keys.D) ? 1 : 0) - (pc.IsInputKeyDown(Keys.A) ? 1 : 0);
-            axis.Y += (pc.IsInputKeyDown(Keys.W) ? 1 : 0) - (pc.IsInputKeyDown(Keys.S) ? 1 : 0);
+            practice = pc.WasInputKeyJustPressed(Keys.T);
+            interact = (_hud?.ConsumeInteractClick() ?? false) || pc.WasInputKeyJustPressed(Keys.F);
+            target = PickExplorationNpc(pc);
+            turn = (pc.IsInputKeyDown(Keys.E) ? 1 : 0) - (pc.IsInputKeyDown(Keys.Q) ? 1 : 0);
+            axis.X = (pc.IsInputKeyDown(Keys.D) || pc.IsInputKeyDown(Keys.Right) ? 1 : 0) -
+                     (pc.IsInputKeyDown(Keys.A) || pc.IsInputKeyDown(Keys.Left) ? 1 : 0);
+            axis.Y = (pc.IsInputKeyDown(Keys.W) || pc.IsInputKeyDown(Keys.Up) ? 1 : 0) -
+                     (pc.IsInputKeyDown(Keys.S) || pc.IsInputKeyDown(Keys.Down) ? 1 : 0);
         }
         if (_remoteSeconds > 0)
         {
             axis = _remoteMove;
+            stick = default;
             dt = Math.Min(dt, _remoteSeconds);
             _remoteSeconds -= dt;
         }
-        if (_story!.Move(axis, dt, _avoidObstacles ? _sceneView?.FollowCamera : null) is uint script)
+        var result = _story.TickExploration(new(axis, stick.Movement, turn, stick.CameraX,
+            InteractNearest: interact, Target: target, Practice: practice), dt,
+            _avoidObstacles ? _sceneView?.FollowCamera : null);
+        if (result.Script.HasValue || result.StartedBattle)
         {
+            Array.Clear(_touchWasDown);
             _remoteSeconds = 0;
             _manualRoad = false;
             if (pc != null) _stick.Tick(pc, false, false);
-            UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] player entered story trigger {script}");
+            if (result.InteractedNpc.HasValue) _audio?.StopLoop();
+            if (result.Script is uint script)
+                UnrealSharp.Log.UnrealLogger.Log("Pal5", $"[pal5] exploration script {script} npc={result.InteractedNpc}");
         }
-        return true;
     }
 
     private bool TryInteractNearest()
@@ -1595,21 +1598,13 @@ public partial class APal5Driver : AActor
         pc.ConvertWorldLocationToScreenLocation(Pal5SceneView.Pal5ToUnreal(p.X, p.Y, p.Z),
             out FVector2D screen, false) ? new Vector2((float)screen.X, (float)screen.Y) : null;
 
-    private bool TryInteractScreen(APlayerController pc, float x, float y)
+    private int? PickExplorationNpc(APlayerController pc)
     {
-        int handle = _story?.PickNpc(new Vector2(x, y), (float)UWidgetLayoutLibrary.ViewportSize.Y,
-            p => ProjectNpc(pc, p)) ?? -1;
-        return handle >= 0 && TryInteractNpc(handle);
-    }
-
-    private bool TickInteractionInput(APlayerController pc)
-    {
-        bool interacted = false;
-        if (pc.WasInputKeyJustPressed(Keys.F) || (_hud?.ConsumeInteractClick() ?? false))
-            interacted |= TryInteractNearest();
-        if (pc.WasInputKeyJustPressed(Keys.LeftMouseButton) &&
-            pc.GetMousePosition(out float mx, out float my))
-            interacted |= TryInteractScreen(pc, mx, my);
+        int? target = null;
+        int Pick(float x, float y) => _story!.PickNpc(new Vector2(x, y),
+            (float)UWidgetLayoutLibrary.ViewportSize.Y, p => ProjectNpc(pc, p));
+        if (pc.WasInputKeyJustPressed(Keys.LeftMouseButton) && pc.GetMousePosition(out float mx, out float my))
+            target = Pick(mx, my);
 
         float now = _elapsed;
         for (int finger = (int)ETouchIndex.Touch1; finger <= (int)ETouchIndex.Touch10; finger++)
@@ -1629,18 +1624,12 @@ public partial class APal5Driver : AActor
                 _touchWasDown[slot] = false;
                 float dx = tx - _touchStartX[slot];
                 float dy = ty - _touchStartY[slot];
-                if (dx * dx + dy * dy <= 28f * 28f && now - _touchStartTime[slot] <= 0.7f)
-                    interacted |= TryInteractScreen(pc, _touchStartX[slot], _touchStartY[slot]);
+                if ((target is null or < 0) && Pal5ExplorationInput.IsTap(dx, dy, now - _touchStartTime[slot]))
+                    target = Pick(_touchStartX[slot], _touchStartY[slot]);
             }
         }
 
-        if (interacted)
-        {
-            _remoteSeconds = 0;
-            _manualRoad = false;
-            _stick.Tick(pc, false, false);
-        }
-        return interacted;
+        return target;
     }
 
     private string InteractInfo()

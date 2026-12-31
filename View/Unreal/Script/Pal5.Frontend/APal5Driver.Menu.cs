@@ -91,6 +91,7 @@ public partial class APal5Driver
             }
             else menu.Main();
             _pauseMenu = menu;
+            Array.Clear(_touchWasDown);
             _hud?.SetVisible(false);
             _remoteSeconds = 0;
             if (UGameplayStatics.GetPlayerController(0) is { } pc) _stick.Tick(pc, false, false);

@@ -273,6 +273,8 @@ namespace Pal5.Core.Game
 
         public void ResetFinished()
         {
+            // All entry points (NPC, map, debug) transfer control before Lua runs.
+            if (CanExplore) PlayerStop();
             Finished = false;
             _handoff = null;
         }
@@ -570,6 +572,7 @@ namespace Pal5.Core.Game
 
         public void PlayerControl(double on)
         {
+            if (on == 0 && CanExplore) PlayerStop();
             PlayerControlled = on != 0;
             // A nested map change can hand control back before the caller
             // runs its own func_end with coordinates from the previous map.
@@ -651,15 +654,7 @@ namespace Pal5.Core.Game
                 }
             }
             var point = new Vector2(actor.Position.X, actor.Position.Z);
-            Vector2 travel = new(point.X - old.X, point.Y - old.Z);
-            if (travel.LengthSquared() > 0.000001f)
-            {
-                actor.Facing = Vector2.Normalize(travel);
-                int anim = input.LengthSquared() > 0.36f ? 202 : 201;
-                if (!actor.MovingAnimation || actor.Animation != anim)
-                    PlayAnimation(actor, anim, moving: true);
-            }
-            else if (actor.MovingAnimation) PlayAnimation(actor, actor.IdleAnimation);
+            UpdateLocomotion(actor, point - new Vector2(old.X, old.Z), input.LengthSquared() > .36f);
 
             // A stationary or wall-blocked leader can still have a trailing party.
             if (_players.Count > 1 && _playerMoveTarget == null && !WideScreen && dt > 0)
@@ -830,16 +825,23 @@ namespace Pal5.Core.Game
                     step > 0 && Vector2.Dot(motion, toward) > 0.1f * step * distance;
                 member.BlockedSeconds = !progress && (crowded || excess > 12f || Math.Abs(delta.Y) >= spacing)
                     ? member.BlockedSeconds + dt : 0;
-                if (motion.LengthSquared() < 0.000001f)
-                {
-                    if (member.MovingAnimation) PlayAnimation(member, member.IdleAnimation);
-                    continue;
-                }
-                member.Facing = Vector2.Normalize(motion);
-                int animation = leader.Animation == 201 && excess < 12f ? 201 : 202;
-                if (!member.MovingAnimation || member.Animation != animation)
-                    PlayAnimation(member, animation, moving: true);
+                UpdateLocomotion(member, motion, leader.Animation != 201 || excess >= 12f);
             }
+        }
+
+        // Animate only real travel after collision and trail constraints. A stationary
+        // frame may end locomotion but must never replace a script-owned pose.
+        private void UpdateLocomotion(Pal5PlayerState actor, Vector2 travel, bool run)
+        {
+            if (travel.LengthSquared() <= .000001f)
+            {
+                if (actor.MovingAnimation) PlayAnimation(actor, actor.IdleAnimation);
+                return;
+            }
+            actor.Facing = Vector2.Normalize(travel);
+            int animation = run ? 202 : 201;
+            if (!actor.MovingAnimation || actor.Animation != animation)
+                PlayAnimation(actor, animation, moving: true);
         }
 
         private bool TryRegroup(Pal5Scene scene, Pal5PlayerState leader, Pal5PlayerState member, float spacing)

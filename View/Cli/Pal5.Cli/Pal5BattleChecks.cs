@@ -22,6 +22,22 @@ internal static class Pal5BattleChecks
     {
         using var story = new Pal5StoryController(data, new NoWrites()) { InteractiveBattles = true };
         CheckFieldEncounters(story);
+        story.Restore(data.StorySnapshots[0].Snapshot!);
+        var leadActor = story.Context.Players[story.Context.MainPlayerId];
+        story.TickExploration(new(Vector2.UnitY), .03f);
+        var beforePractice = leadActor.Position;
+        var practiceFrame = story.TickExploration(new(Vector2.UnitY, Practice: true), .03f);
+        Check(practiceFrame.StartedBattle && story.Battle?.Practice == true && leadActor.Position == beforePractice &&
+            leadActor.Animation == leadActor.IdleAnimation, "practice takes priority and stops locomotion");
+        Check(story.LeaveBattle(), "return from practice");
+        story.Restore(data.StorySnapshots[data.Profile == Pal5Profile.Prequel ? 7 : 2].Snapshot!);
+        var authored = story.Context.Npcs.Values.Where(n => n.Roamer != null).Select(n => n.Handle).Order().ToArray();
+        Check(story.Context.SpawnTestRoamers() == 3 &&
+            story.Context.Npcs.Values.Count(n => n.Handle >= 900000 && n.Roamer != null) >= 3,
+            "debug spawns use native roamer state");
+        var saved = Pal5Save.Parse(data, story.Director.CaptureSave().Serialize());
+        Check(authored.Length > 0 && saved.Monsters!.Select(m => m.Actor.Id).Order().SequenceEqual(authored) &&
+            saved.Npcs.All(n => n.Id < 900000), "debug spawns never enter normal save slots");
         foreach (int id in new[] { 1203, 1206, 595, 596, 597 })
             Check(data.LoadSound(id) is { Length: > 44 }, $"combat sound {id}");
         var first = data.StorySnapshots[0].Snapshot!;
@@ -291,11 +307,11 @@ internal static class Pal5BattleChecks
                     if (gateFps == 10)
                     {
                         // Even with a monster on top of the summit trigger, Lua goes first.
-                        for (int i = 0; i < 20; i++) story.Move(Vector2.Zero, .1f);
+                        for (int i = 0; i < 20; i++) story.TickExploration(default, .1f);
                         story.Context.NpcSetPos(6, 2763, 2569);
                     }
                     story.Context.PlayerSetPos(2763, 2569);
-                    Check(story.Move(Vector2.Zero, 1f / 30) == script, "summit map event");
+                    Check(story.TickExploration(default, 1f / 30).Script == script, "summit map event");
                 }
                 else Check(story.StartScript(script, false), "start script");
                 for (int i = 0; i < 16000 && !director.Finished && story.Battle == null; i++)
@@ -370,7 +386,7 @@ internal static class Pal5BattleChecks
         void Tick()
         {
             story.Director.Update(1f / 30);
-            story.Move(Vector2.Zero, 1f / 30);
+            story.TickExploration(default, 1f / 30);
         }
         void Reload() => story.Restore(Pal5Save.Parse(story.Data, story.Director.CaptureSave().Serialize()));
         foreach (bool escape in new[] { true, false })
@@ -433,7 +449,7 @@ internal static class Pal5BattleChecks
                 for (int i = 0; i < 1502; i++)
                 {
                     story.Director.Update(.1f);
-                    story.Move(Vector2.Zero, .1f);
+                    story.TickExploration(default, .1f);
                 }
                 Check(restored.Visible && restored.Roamer.RespawnIn == 0 && story.CanControl, "respawn");
             }

@@ -23,7 +23,7 @@ internal sealed class Pal5BattleHud : IDisposable
     public void Draw(Pal5Battle battle, bool paused, Vector2? target, Vector2? damagePoint)
     {
         float dpi = (float)Math.Max(.001, UWidgetLayoutLibrary.ViewportScale);
-        _presenter.Draw(battle, paused, false, target / dpi, damagePoint / dpi);
+        _presenter.Draw(battle, paused, battle.FieldMonster != null, target / dpi, damagePoint / dpi);
     }
 
     public void ShowFailure() => _presenter.ShowFailure();

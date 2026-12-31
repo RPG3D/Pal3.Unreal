@@ -233,6 +233,19 @@ foreach (var variable in new[] { "PAL5_DATA", "PAL5Q_DATA" })
     session.ShowFailure();
     Check(!screen.Shown("actions") && screen.Shown("result") && !screen.Shown("damage") && !screen.Shown("focus")
         && !page.TryConsumeClick(out _), "failure recovery");
+    var feedback = new Pal5BattlePresentation();
+    feedback.Reset(model);
+    bool paused = false;
+    Check(!feedback.HandleMenu(story, "battle_pause", ref paused) && paused, "shared battle pause");
+    Check(!feedback.HandleMenu(story, "battle_resume", ref paused) && !paused, "shared battle resume");
+    model.Tick(.05f, new BattleInput(Vector2.Zero, BattleAction.Attack));
+    Check(feedback.ReadCues(model).Action == 504 && feedback.ReadCues(model) == (0, 0),
+        "one attack sound per revision");
+    Check(!feedback.HandleMenu(story, "battle_leave", ref paused) && story.Battle != null,
+        "ignore leave while fighting");
+    paused = true;
+    Check(!feedback.HandleMenu(story, "battle_leave", ref paused) && story.CanControl,
+        "practice returns to exploration");
     int effects = 0, mapNames = 0;
     for (int id = 1; id <= 4096; id++)
     {
